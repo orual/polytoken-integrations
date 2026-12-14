@@ -1,0 +1,24 @@
+[package]
+name = "polytoken-attach-acp"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+agent-client-protocol = { version = "5.9", features = ["stdio"] }
+anyhow = "1"
+base64 = "0.22"
+eventsource-stream = "0.2"
+futures = "0.3"
+libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-std", "macros", "process", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tiny_http = "0.12"
