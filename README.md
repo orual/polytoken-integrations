@@ -7,12 +7,79 @@ doesn't stop the daemon or cancel a running turn.
 
 ## Build and install
 
-On x86-64 or ARM64 Linux, `nix build` produces
-`./result/bin/polytoken-attach-acp`. Use `nix profile install .` for a stable
+On x86-64 or ARM64 Linux, `nix build` produces `polytoken-attach-acp` and
+`petal-acp` in `./result/bin`. Both package names refer to the same build;
+`nix run .#petal-acp -- --help` selects the wrapper. Use `nix profile install .` for a stable
 path in your profile, or `nix develop` for a Rust development shell.
 Without Nix, run `cargo install --locked --path .` to install with Cargo.
 Both builds use the `polytoken` CLI on the editor's `PATH`; the adapter
-doesn't bundle Polytoken or its configuration.
+doesn't bundle Polytoken or its configuration. The wrapper needs `petal` on `PATH`.
+
+## Home Manager
+
+Add an input alongside your existing `nixpkgs`, Home Manager and Petal inputs
+(replace `home` with your Home Manager input name):
+
+```nix
+inputs.polytoken-integrations = {
+  url = "github:orual/polytoken-integrations";
+  inputs.nixpkgs.follows = "nixpkgs";
+  inputs.home-manager.follows = "home";
+  inputs.petal.follows = "petal";
+};
+```
+
+Then in your home configuration:
+
+```nix
+{
+  imports = [
+    inputs.polytoken-integrations.homeManagerModules.default
+    inputs.petal.homeManagerModules.default
+  ];
+
+  programs.polytoken = {
+    enable = true;
+    acp = {
+      enable = true;
+      petal.enable = true;
+      zed.enable = true;
+      # petal.projectMemory = true; # allow same-project history in Zed's Petal entry
+    };
+  };
+  programs.petal.enable = true;
+  programs.zed-editor.enable = true;
+}
+```
+
+Import each module once. When migrating from a local `programs.polytoken`
+module, **replace** that import; keep your existing `programs.polytoken.settings`
+and Petal settings. `homeModules` aliases `homeManagerModules`. Use `.polytoken`
+for the [CLI and writable YAML module](modules/polytoken/README.md) alone.
+`.acp` and `.default` include that module. The CLI module runs the official
+installer or updater at activation; the adapters themselves are Nix-built.
+
+- For direct ACP only, omit the Petal and Zed imports/settings and enable
+  `programs.polytoken` and `programs.polytoken.acp`. Set `acp.mcpBridge.enable`
+  to forward editor MCP servers. This defaults on with `acp.petal.enable`
+  and owns the `petal` and `acp` server commands in Polytoken's YAML.
+- Enable `acp.petal.enable` **after** configuring a working Polytoken model.
+  Activation runs `--print-petal-config` after the CLI and Petal settings
+  are ready. It replaces the `polytoken` account's model list with the
+  live catalogue, including `polytoken/default`, while preserving other
+  accounts and embedding settings. A failed catalogue read fails activation
+  rather than writing an empty list. Keep `programs.petal.mutableSettings`
+  enabled and leave `programs.petal.settings.accounts` unset if you maintain
+  other accounts manually: Petal's own settings merge replaces declared arrays.
+- `acp.zed.enable` adds `Polytoken` and, with Petal enabled, `Petal` to
+  `programs.zed-editor.userSettings.agent_servers`. Leave it off if you
+  manage Zed manually. `acp.petal.projectMemory` adds `--project-memory`
+  only to the managed Petal entry; see [project memory](#petal-wrapper-and-optional-project-memory).
+
+Like other writable settings, generated accounts and MCP servers persist
+when disabled. Remove them manually before garbage-collecting the package.
+`nix flake check` builds both binaries and tests activation in temporary
+homes, using a fixture installer and catalogue instead of a live account.
 
 ## Try it in Zed
 
@@ -50,7 +117,7 @@ The **Notifications** selector controls new notices above the composer:
 - **Important** (default) keeps goal and permission changes, recovery events,
   warnings and errors.
 - **Warnings & errors** omits informational notices.
-- **Off** routes even warnings and errors to the transcript instead.
+- **Off** hides informational notices. Warnings and errors still appear in the thread.
 
 Other display settings in the same menu:
 
@@ -125,7 +192,8 @@ interpret them.
 
 Query results and errors appear in the thread. Daemon events such as model
 changes, goal transitions and completed compactions use ACP notices when
-enabled and supported, otherwise inline text. Local command output isn't added to the
+enabled and supported. Only warnings and errors fall back to inline text.
+Local command output isn't added to the
 model's context or the daemon's historical transcript. Commands that require
 confirmation won't proceed if the client can't display ACP forms. The
 adapter asks before clearing context or a goal, rewinding, deleting todos,
@@ -153,8 +221,24 @@ entry to one **running** session from `polytoken sessions`. In this mode
 `session/new` attaches without replay instead of starting a new session.
 To access the same session in the terminal, use `polytoken attach SESSION_ID`.
 
-Don't prompt concurrently from the editor, TUI or Discord. If another client wins a race, Polytoken may
-queue your message; check the session before retrying.
+**Stop or queue:** During a tool call such as `job_block`, send another
+message to wait for the current turn, or press Stop **before** sending it to
+interrupt the turn. Stop cancels the turn and discards messages already
+waiting in the adapter. It interrupts the wait, not the underlying background
+job. Messages sent after Stop run in order, each as a separate turn.
+
+Model picker changes and `/model NAME` share the prompt queue. For example,
+`message A` → `/model second` → `message B` runs A on the current model and
+B on `second`. Facet, reasoning effort and model option changes also wait
+their turn. The picker responds when the switch finishes, not when it's
+queued. Stop clears pending switches. If a switch fails, the adapter cancels
+requests waiting behind it rather than sending them to the wrong model.
+
+Both adapters hold up to eight waiting requests per session in memory. They
+don't survive disconnects. Stop targets the session's active turn, including
+when you reattach to a busy daemon. Avoid prompting simultaneously from
+other clients: if another client wins admission, Polytoken may queue the
+message itself. Check the session before retrying.
 
 ## Run Polytoken through Petal
 
@@ -187,6 +271,44 @@ For a Zed thread routed through Petal, use
 after adding the account. `["acp","antigravity/default"]` starts Antigravity
 instead. To let a Polytoken parent use Petal's delegation and search tools,
 enable the optional bridge below.
+
+### Petal wrapper and optional project memory
+
+`petal-acp` runs `petal acp` from PATH and accepts its arguments. For
+example, add a separate Zed agent entry for sessions where you want models
+to have access to previous conversations:
+
+```json
+{
+  "type": "custom",
+  "command": "petal-acp",
+  "args": ["--project-memory", "polytoken/default"]
+}
+```
+
+Without `--project-memory`, the wrapper adds **no model tools**. Either way,
+`/project-search TEXT` searches locally in the editor without submitting a
+prompt. With the flag first, the wrapper supplies a `petal_history` stdio
+MCP server to each session. The harness must accept editor-supplied servers;
+Polytoken needs the `--remaining petal` bridge below.
+
+- `project_search(query)` returns up to 20 recent literal phrase matches.
+- `project_open(reference)` reads up to 8,192 characters of one message by
+  numeric reference. No search is required to read a known reference.
+
+The tools read Petal's local index for the session's exact working directory,
+including user, assistant and tool messages across accounts and sessions,
+not system messages. **Retrieved text can reach your model provider.** This
+doesn't change Petal's own session-scoped search or add embeddings, and
+native transcripts missing from Petal's index aren't searchable here.
+
+On ACP clients with subagent support, the wrapper also reads Petal's journal
+for delegated threads, including nested Polytoken tool cards. `/subagents`
+lists observed threads unless the harness provides its own directory.
+For the `antigravity` account it also checks local Antigravity CLI logs for
+matching parent, child, task and workspace records, displaying tool names
+and replies rather than private thinking or raw tool results. These are
+read-only views, not resumable sessions.
 
 Petal's delegation, activity, model and history tools get readable cards.
 On clients that support ACP subagents, `delegate` also creates a read-only
@@ -319,6 +441,8 @@ not mirrored live. Reopen the session to see their user messages.
 ## Development
 
 Run `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`.
+With Petal and Python 3 on PATH, `cargo test --locked --test sessions project_memory_through_petal -- --ignored`
+checks opt-in, retrieval and project isolation with temporary conversations.
 The default tests don't require an account or running daemon. With Polytoken
 and Python 3 installed, `cargo test --locked -- --include-ignored` also compares the ACP
 menu to `polytoken print slash-commands` and runs real daemons against a

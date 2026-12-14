@@ -455,19 +455,63 @@ impl Daemon {
         Ok((status, body))
     }
 
-    pub async fn post(&self, path: &str, mut body: Value) -> Result<Value> {
-        // A human may take longer to answer than the daemon's operation window.
+    pub async fn cancel(&self, prompt: Option<&str>) -> Result<Option<String>> {
+        // Attached sessions and notification-driven follow-ups can be active
+        // without an outstanding ACP request. Never send an untargeted stop.
+        let (id, generation) = if let Some(id) = prompt {
+            (id.to_owned(), None)
+        } else {
+            let snapshot = self.get("/sync").await?;
+            let turn = &snapshot["turn"];
+            if turn.is_null() || turn["phase"] == "idle" {
+                return Ok(None);
+            }
+            let id = turn["prompt_id"]
+                .as_str()
+                .context("Missing active prompt ID")?;
+            let generation = turn["generation"]
+                .as_u64()
+                .context("Missing turn generation")?;
+            (id.to_owned(), Some(generation))
+        };
+        let target = json!({"prompt_id":id,"generation":generation});
+        let reply = Self::json(self.request(Method::POST, "/turn/cancel").json(&target)).await?;
+        ensure!(reply["prompt_id"] == id, "Unexpected cancellation target");
+        match reply["status"].as_str() {
+            Some("cancel_requested") => Ok(Some(id)),
+            Some("already_terminal") => Ok(None),
+            _ => bail!("Unrecognized cancellation response"),
+        }
+    }
+
+    pub async fn idle_snapshot(&self) -> Result<Option<Value>> {
         let snapshot = self.get("/sync").await?;
+        let turn = &snapshot["turn"];
+        // The sync authority can be idle while the turn slot is still
+        // locked. Posting in that window admits a coalescible daemon input,
+        // not an independent ACP turn with its own outcome.
+        if (!turn.is_null() && turn["phase"] != "idle")
+            || self.get("/state").await?["turn_in_flight"] == true
+        {
+            return Ok(None);
+        }
+        Ok(Some(snapshot))
+    }
+
+    pub async fn prompt(&self, body: Value, snapshot: Value) -> Result<Value> {
+        self.post_synced("/prompt", body, snapshot).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
+        // A human may take longer to answer than the daemon's operation window.
+        self.post_synced(path, body, self.get("/sync").await?).await
+    }
+
+    async fn post_synced(&self, path: &str, mut body: Value, snapshot: Value) -> Result<Value> {
         ensure!(
             snapshot["version"] == 1,
             "Unrecognized Polytoken sync protocol"
         );
-        if path == "/prompt" {
-            ensure!(
-                snapshot["turn"].is_null() || snapshot["turn"]["phase"] == "idle",
-                "Session busy; finish the current turn before prompting from Zed"
-            );
-        }
         let operation = uuid::Uuid::new_v4().to_string();
         let window = &snapshot["operation_window"];
         if !window.is_null() {

@@ -4,6 +4,15 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
+default-run = "polytoken-attach-acp"
+
+[[bin]]
+name = "polytoken-attach-acp"
+path = "src/polytoken.rs"
+
+[[bin]]
+name = "petal-acp"
+path = "src/petal_acp.rs"
 
 [dependencies]
 agent-client-protocol = { version = "5.9", features = ["stdio"] }

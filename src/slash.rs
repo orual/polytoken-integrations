@@ -337,12 +337,15 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    pub fn changes_model(&self) -> bool {
+        matches!(self.name, "/model" | "/facet" | "/model-option") && !self.args.is_empty()
+    }
+
     pub fn while_busy(&self) -> bool {
         match self.name {
             "/goal" => !matches!(self.args.split_whitespace().next(), Some("set" | "resume")),
-            "/quit" | "/clear" | "/rewind" | "/reset-shell" | "/model" | "/facet"
-            | "/model-option" => false,
-            _ => true,
+            "/quit" | "/clear" | "/rewind" | "/reset-shell" => false,
+            _ => !self.changes_model(),
         }
     }
 }

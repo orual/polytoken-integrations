@@ -1,4 +1,5 @@
 mod activity;
+mod agy;
 mod compaction;
 mod config;
 mod daemon;
@@ -8,17 +9,22 @@ mod history;
 mod inspect_commands;
 mod lifecycle;
 mod mcp;
+mod nested;
 mod permissions;
 mod petal;
 mod petal_journal;
 mod plans;
 mod presentation;
+mod project_memory;
 mod questions;
 mod retries;
 mod settings_commands;
 mod slash;
 mod snapshot;
 mod tools;
+mod wrapper;
+
+pub use wrapper::run as run_petal;
 
 use agent_client_protocol::{
     Agent, Client, Error, Stdio,
@@ -31,7 +37,7 @@ use eventsource_stream::Eventsource;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -42,10 +48,62 @@ use tokio::{
 
 type Reply = agent_client_protocol::v1::Responder<acp::PromptResponse>;
 
+const QUEUE_LIMIT: usize = 8;
+
+struct Turn {
+    id: String,
+    reply: Box<Reply>,
+}
+
+type ConfigReply = agent_client_protocol::v1::Responder<acp::SetSessionConfigOptionResponse>;
+
+enum Queued {
+    Prompt {
+        body: Value,
+        reply: Box<Reply>,
+        goal_changed: bool,
+    },
+    Switch(slash::Invocation, Box<Reply>),
+    Config(acp::SetSessionConfigOptionRequest, Box<ConfigReply>),
+}
+
+impl Queued {
+    fn reject(self, err: Error) -> Result<(), Error> {
+        match self {
+            Self::Prompt { reply, .. } | Self::Switch(_, reply) => reply.respond_with_error(err),
+            Self::Config(_, reply) => reply.respond_with_error(err),
+        }
+    }
+
+    fn cancel(self) -> Result<()> {
+        match self {
+            Self::Prompt { reply, .. } | Self::Switch(_, reply) => {
+                reply.respond(acp::PromptResponse::new(acp::StopReason::Cancelled))?;
+            }
+            Self::Config(_, reply) => reply.respond_with_error(Error::request_cancelled())?,
+        }
+        Ok(())
+    }
+}
+
 enum Command {
-    Prompt(Value, Box<Reply>),
+    Enqueue(Queued),
     Slash(slash::Invocation, Box<Reply>),
     Cancel,
+}
+
+impl Command {
+    fn send(self, tx: &mpsc::Sender<Self>) -> Result<(), Error> {
+        let Err(rejected) = tx.try_send(self) else {
+            return Ok(());
+        };
+        let err = Error::internal_error().data("Session unavailable");
+        match rejected.into_inner() {
+            Self::Enqueue(item) => item.reject(err),
+            Self::Slash(_, reply) => reply.respond_with_error(err),
+            Self::Cancel => Err(err),
+        }
+    }
 }
 
 fn prompt_body(blocks: Vec<acp::ContentBlock>) -> Result<Value> {
@@ -257,11 +315,10 @@ impl Session<'_> {
     }
 
     fn status(&self, kind: &str, severity: acp::NoticeSeverity, text: String) -> Result<()> {
-        if self.show_notice(kind, &severity) {
-            self.notify(acp::SessionUpdate::Notice(acp::Notice::new(severity, text)))
-        } else {
-            self.message(&format!("\n\n{text}\n\n"))
+        if let Some(update) = status_update(self.show_notice(kind, &severity), severity, text) {
+            self.notify(update)?;
         }
+        Ok(())
     }
 
     async fn refresh_config(&self) -> Result<()> {
@@ -271,8 +328,8 @@ impl Session<'_> {
         ))
     }
 
-    async fn submit(&self, body: Value) -> Result<String> {
-        let accepted = self.daemon.post("/prompt", body).await?;
+    async fn submit(&self, body: Value, snapshot: Value) -> Result<String> {
+        let accepted = self.daemon.prompt(body, snapshot).await?;
         ensure!(accepted["session_id"] == self.id, "Wrong daemon session");
         ensure!(
             accepted["queued_item"].is_null(),
@@ -284,6 +341,65 @@ impl Session<'_> {
             .to_owned())
     }
 
+    async fn dispatch(
+        &self,
+        queue: &mut VecDeque<Queued>,
+        snapshot: Result<Value>,
+    ) -> Result<Option<Turn>> {
+        let item = queue.pop_front().context("Missing queued operation")?;
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                item.reject(error(err))?;
+                for pending in queue.drain(..) {
+                    pending.cancel()?;
+                }
+                return Ok(None);
+            }
+        };
+        // Resolve a selection against the catalogue and assignments at the
+        // head of the queue, not those in effect when the user picked it.
+        match item {
+            Queued::Prompt {
+                body,
+                reply,
+                goal_changed,
+            } => {
+                match self.submit(body, snapshot).await {
+                    Ok(id) => return Ok(Some(Turn { id, reply })),
+                    Err(err) if goal_changed => {
+                        self.message(&format!("Goal changed, but the prompt could not be confirmed: {err}. Check `/goal` before retrying."))?;
+                        reply.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
+                    }
+                    Err(err) => reply.respond_with_error(error(err))?,
+                }
+                return Ok(None);
+            }
+            Queued::Switch(call, reply) => {
+                match settings_commands::run(self.daemon, call.name, &call.args).await {
+                    Ok(text) => {
+                        self.message(&text)?;
+                        reply.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
+                        return Ok(None);
+                    }
+                    Err(err) => reply.respond_with_error(error(err))?,
+                }
+            }
+            Queued::Config(request, reply) => match config::set(self.daemon, request).await {
+                Ok(options) => {
+                    reply.respond(acp::SetSessionConfigOptionResponse::new(options))?;
+                    return Ok(None);
+                }
+                Err(err) => reply.respond_with_error(error(err))?,
+            },
+        }
+        // Do not send later prompts to a provider the user just switched away from.
+        for pending in queue.drain(..) {
+            pending.cancel()?;
+        }
+        Ok(None)
+    }
+
     // Keep one subscription across turns: a worker may finish after its parent.
     async fn run(
         &self,
@@ -292,8 +408,9 @@ impl Session<'_> {
         replayed_children: history::Children,
     ) -> Result<()> {
         let mut stream = events.bytes_stream().eventsource();
-        let mut prompt: Option<String> = None;
-        let mut reply: Option<Reply> = None;
+        let mut turn: Option<Turn> = None;
+        let mut queue = VecDeque::<Queued>::new();
+        let mut next_attempt = tokio::time::Instant::now();
         let mut activity = activity::Activity::new(&self.daemon.root);
         activity.seed_children(self.id, replayed_children.native);
         activity.petal = replayed_children.petal;
@@ -303,7 +420,7 @@ impl Session<'_> {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(300));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh_state(&mut activity, &mut display).await?;
-        let mut cancelling = false;
+        let mut cancelling: Option<String> = None;
         let mut forms = JoinSet::new();
         // Keep processing the daemon stream while a command waits for a form.
         let mut local = FuturesUnordered::new();
@@ -318,11 +435,20 @@ impl Session<'_> {
             let automatic =
                 preferences.borrow().petal_monitoring == config::PetalMonitoring::Automatic;
             let frame = tokio::select! {
+                // A turn outcome may arrive before Polytoken releases its slot.
+                // Only retry the idle check, never a submitted POST.
+                _ = tokio::time::sleep_until(next_attempt), if turn.is_none() && local_reply.is_none() && !queue.is_empty() && commands.is_empty() => {
+                    match self.daemon.idle_snapshot().await.transpose() {
+                        Some(snapshot) => turn = self.dispatch(&mut queue,snapshot).await?,
+                        None => next_attempt = tokio::time::Instant::now() + std::time::Duration::from_millis(300),
+                    }
+                    continue;
+                }
                 _ = tick.tick(), if automatic && journal.is_empty() && activity.petal.monitoring() => {
                     let pending = activity.petal.pending();
                     let root = self.daemon.root.clone();
                     let parent = self.id.to_owned();
-                    journal.spawn_blocking(move || petal_journal::poll(&root, &parent, pending));
+                    journal.spawn_blocking(move || petal_journal::poll(&root, petal_journal::Parent::Native(&parent), pending));
                     continue;
                 }
                 Some(result) = journal.join_next(), if !journal.is_empty() => {
@@ -345,7 +471,7 @@ impl Session<'_> {
                     match command {
                         None => return Ok(()),
                         Some(Command::Slash(call, responder)) => {
-                            if local_reply.is_some() || (reply.is_some() && !call.while_busy()) {
+                            if local_reply.is_some() || ((turn.is_some() || !queue.is_empty()) && !call.while_busy()) {
                                 responder.respond_with_error(Error::invalid_params().data("Wait for the current operation to finish"))?;
                             } else {
                                 local_reply = Some(responder);
@@ -355,26 +481,32 @@ impl Session<'_> {
                                 });
                             }
                         }
-                        Some(Command::Prompt(_, responder)) if reply.is_some() || local_reply.is_some() => {
-                            responder.respond_with_error(Error::invalid_params().data("Already prompting"))?;
+                        Some(Command::Enqueue(item)) if queue.len() >= QUEUE_LIMIT => {
+                            item.reject(Error::invalid_params().data("Session queue full; request not submitted"))?;
                         }
-                        Some(Command::Prompt(body, responder)) => match self.submit(body).await {
-                            Ok(id) => {
-                                prompt = Some(id);
-                                reply = Some(*responder);
-                                cancelling = false;
+                        Some(Command::Enqueue(item)) => queue.push_back(item),
+                        Some(Command::Cancel) => {
+                            let local_only = local_reply.is_some() || !queue.is_empty();
+                            if let Some(responder) = local_reply.take() {
+                                local.clear();
+                                responder.respond(acp::PromptResponse::new(acp::StopReason::Cancelled))?;
                             }
-                            Err(err) => responder.respond_with_error(error(err))?,
-                        },
-                        Some(Command::Cancel) => if let Some(responder) = local_reply.take() {
-                            local.clear();
-                            responder.respond(acp::PromptResponse::new(acp::StopReason::Cancelled))?;
-                        } else if let Some(id) = &prompt && !cancelling {
-                            forms.abort_all();
-                            pending.clear();
-                            self.daemon.post("/turn/cancel", json!({"prompt_id":id})).await?;
-                            cancelling = true;
-                        },
+                            for queued in queue.drain(..) {
+                                queued.cancel()?;
+                            }
+                            if cancelling.is_none() && (turn.is_some() || !local_only) {
+                                match self.daemon.cancel(turn.as_ref().map(|t|t.id.as_str())).await {
+                                    Ok(Some(id)) => {
+                                        forms.abort_all();
+                                        pending.clear();
+                                        cancelling=Some(id);
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => self.status("cancel", acp::NoticeSeverity::Warning,
+                                        format!("Could not confirm cancellation: {err}. Check Polytoken before retrying."))?,
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -396,23 +528,13 @@ impl Session<'_> {
                         }
                         slash::Outcome::Prompt {message,text} => {
                             self.message(&format!("{message}\n\n"))?;
-                            match self.submit(json!({"content":text})).await {
-                                Ok(id) => {
-                                    prompt = Some(id);
-                                    reply = Some(*responder);
-                                    cancelling = false;
-                                }
-                                Err(err) => {
-                                    self.message(&format!("Goal changed, but the prompt could not be confirmed: {err}. Check `/goal` before retrying."))?;
-                                    responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
-                                }
-                            }
+                            queue.push_front(Queued::Prompt{body:json!({"content":text}),reply:responder,goal_changed:true});
                         }
                         slash::Outcome::Detach(message) => {
                             self.message(&message)?;
                             responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
-                            if let Some(active) = reply.take() {
-                                active.respond(acp::PromptResponse::new(acp::StopReason::Cancelled))?;
+                            if let Some(active) = turn.take() {
+                                active.reply.respond(acp::PromptResponse::new(acp::StopReason::Cancelled))?;
                             }
                             return Ok(());
                         }
@@ -508,7 +630,7 @@ impl Session<'_> {
             // A notification can wake the parent with a new prompt ID after the
             // editor's turn ends. Visibility is session-wide; only the matching
             // turn can resolve the editor's outstanding request.
-            let current = prompt.is_some() && event["prompt_id"].as_str() == prompt.as_deref();
+            let current = turn.as_ref().is_some_and(|t| event["prompt_id"] == t.id);
             activity.display = *self.daemon.display.borrow();
             for update in activity.updates(self.id, self.capabilities.subagents.is_some(), event) {
                 send_activity(&self.client, serde_json::from_value(update)?)?;
@@ -541,19 +663,12 @@ impl Session<'_> {
                 self.status(kind, severity, text)?;
             }
             match kind {
-                "notifications_drained" if !child && !current && prompt.is_none() => {
-                    if self.show_notice(kind, &acp::NoticeSeverity::Info) {
-                        self.client
-                            .send_notification(acp::SessionNotification::new(
-                                self.id.to_owned(),
-                                acp::SessionUpdate::Notice(acp::Notice::new(
-                                    acp::NoticeSeverity::Info,
-                                    "Polytoken is following up on background activity.",
-                                )),
-                            ))?;
-                    } else {
-                        self.message("\n\n**Background follow-up**\n\n")?;
-                    }
+                "notifications_drained" if !child && turn.is_none() => {
+                    self.status(
+                        kind,
+                        acp::NoticeSeverity::Info,
+                        "Polytoken is following up on background activity.".into(),
+                    )?;
                 }
                 "content_block_delta" if !child && event["delta"]["type"] == "text" => {
                     self.message(
@@ -569,7 +684,7 @@ impl Session<'_> {
                         handle.abort();
                     }
                 }
-                "ask_user_question" | "interrogative" if !cancelling => {
+                "ask_user_question" | "interrogative" if cancelling.is_none() => {
                     if !child
                         && self.capabilities.plan.is_some()
                         && let Some(update) = display.plans.review(&event["plan_handoff"])
@@ -604,19 +719,28 @@ impl Session<'_> {
                         pending.insert(id.to_owned(), task);
                     }
                 }
-                "turn_outcome_v1" if !child && current => {
+                "turn_outcome_v1" | "session_idle" if !child => {
+                    next_attempt = tokio::time::Instant::now();
+                    let cancelled = cancelling
+                        .as_ref()
+                        .is_some_and(|id| event["prompt_id"] == *id);
+                    if cancelled {
+                        cancelling = None;
+                    }
+                    if !current || (kind == "session_idle" && !cancelled) {
+                        continue;
+                    }
                     let result =
                         match event["outcome"].as_str() {
+                            _ if cancelled => Ok(acp::StopReason::Cancelled),
                             Some("completed") => Ok(acp::StopReason::EndTurn),
                             Some("cancelled") => Ok(acp::StopReason::Cancelled),
                             _ => Err(Error::internal_error()
                                 .data("Turn failed; inspect the Polytoken TUI")),
                         };
-                    prompt = None;
-                    cancelling = false;
-                    reply
-                        .take()
+                    turn.take()
                         .context("Missing prompt responder")?
+                        .reply
                         .respond_with_result(result.map(acp::PromptResponse::new))?;
                 }
                 _ => {}
@@ -687,7 +811,7 @@ impl Bridge {
         } else {
             history::Children::default()
         };
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = mpsc::channel(QUEUE_LIMIT);
         let daemon = Arc::new(daemon);
         {
             let mut sessions = self.sessions.lock().await;
@@ -730,8 +854,7 @@ impl Bridge {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+pub async fn run_adapter() -> Result<()> {
     if std::env::args().skip(1).eq(["--print-petal-config"]) {
         return petal::print_config().await;
     }
@@ -827,6 +950,12 @@ async fn main() -> Result<()> {
         )
         .on_receive_request(
             async move |req: acp::SetSessionConfigOptionRequest, responder, _| {
+                if config::changes_model(&req.config_id.0) {
+                    let Some(tx) = configure.sender(&req.session_id.0).await else {
+                        return responder.respond_with_error(Error::invalid_params());
+                    };
+                    return Command::Enqueue(Queued::Config(req, Box::new(responder))).send(&tx);
+                }
                 let daemon = configure
                     .sessions
                     .lock()
@@ -853,24 +982,25 @@ async fn main() -> Result<()> {
                 let command = if let [acp::ContentBlock::Text(text)] = req.prompt.as_slice()
                     && let Some(command) = slash::parse(&text.text)
                 {
-                    Command::Slash(command, Box::new(responder))
+                    if command.changes_model() {
+                        Command::Enqueue(Queued::Switch(command, Box::new(responder)))
+                    } else {
+                        Command::Slash(command, Box::new(responder))
+                    }
                 } else {
                     match prompt_body(req.prompt) {
-                        Ok(body) => Command::Prompt(body, Box::new(responder)),
+                        Ok(body) => Command::Enqueue(Queued::Prompt {
+                            body,
+                            reply: Box::new(responder),
+                            goal_changed: false,
+                        }),
                         Err(err) => {
                             return responder
                                 .respond_with_error(Error::invalid_params().data(err.to_string()));
                         }
                     }
                 };
-                if let Err(err) = tx.try_send(command)
-                    && let Command::Prompt(_, responder) | Command::Slash(_, responder) =
-                        err.into_inner()
-                {
-                    return responder
-                        .respond_with_error(Error::internal_error().data("Session unavailable"));
-                }
-                Ok(())
+                command.send(&tx)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -891,9 +1021,49 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn status_update(
+    show_notice: bool,
+    severity: acp::NoticeSeverity,
+    text: String,
+) -> Option<acp::SessionUpdate> {
+    if show_notice {
+        Some(acp::SessionUpdate::Notice(acp::Notice::new(severity, text)))
+    } else if matches!(
+        severity,
+        acp::NoticeSeverity::Warning | acp::NoticeSeverity::Error
+    ) {
+        Some(acp::SessionUpdate::AgentMessageChunk(
+            acp::ContentChunk::new(format!("\n\n{text}\n\n").into()),
+        ))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_statuses_only_fall_back_to_chat_for_warnings_and_errors() {
+        use acp::NoticeSeverity::{Error, Info, Warning};
+        let (severity, text) = slash::notice(&json!({
+            "type":"permission_monitor_switch","to_monitor":{"type":"standard"}
+        }))
+        .unwrap();
+        assert!(status_update(false, severity, text).is_none());
+        assert!(status_update(false, Info, "background activity".into()).is_none());
+        assert!(matches!(
+            status_update(true, Info, "visible".into()),
+            Some(acp::SessionUpdate::Notice(_))
+        ));
+        for severity in [Warning, Error] {
+            assert!(matches!(
+                status_update(false, severity, "problem".into()),
+                Some(acp::SessionUpdate::AgentMessageChunk(_))
+            ));
+        }
+    }
 
     #[test]
     fn inline_images_preserve_order_with_or_without_text() {

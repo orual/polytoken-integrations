@@ -48,6 +48,10 @@ impl Snapshot {
 }
 
 fn read(root: &Path, relative: &Path) -> std::io::Result<String> {
+    read_bounded(root, relative, 256 * 1024)
+}
+
+pub(crate) fn read_bounded(root: &Path, relative: &Path, limit: u64) -> std::io::Result<String> {
     use rustix::fs::{Mode, OFlags, openat};
     use std::{
         fs::File,
@@ -64,14 +68,13 @@ fn read(root: &Path, relative: &Path) -> std::io::Result<String> {
         }
         file = File::from(openat(&file, part.as_os_str(), flags, Mode::empty())?);
     }
-    const LIMIT: u64 = 256 * 1024;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > LIMIT {
+    if !meta.is_file() || meta.len() > limit {
         return Err(Error::from(ErrorKind::InvalidData));
     }
     let mut text = String::new();
-    file.take(LIMIT + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > LIMIT || text.contains('\0') {
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit || text.contains('\0') {
         return Err(Error::from(ErrorKind::InvalidData));
     }
     Ok(text)

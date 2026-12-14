@@ -197,12 +197,20 @@ impl Editor {
     }
 }
 
-fn mock_model(root: &Path, calls: Vec<(&'static str, Value)>) {
+fn mock_model(
+    root: &Path,
+    calls: Vec<(&'static str, Value)>,
+) -> mpsc::Receiver<tiny_http::Request> {
     // Sandboxed test runners can deny the daemon's directory fchmod.
-    configure_model(root, calls, false);
+    configure_model(root, calls, false)
 }
 
-fn configure_model(root: &Path, calls: Vec<(&'static str, Value)>, scratch: bool) {
+fn configure_model(
+    root: &Path,
+    calls: Vec<(&'static str, Value)>,
+    scratch: bool,
+) -> mpsc::Receiver<tiny_http::Request> {
+    let (hold, held) = mpsc::channel();
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let dir = root.join(".config/polytoken");
     fs::create_dir_all(&dir).unwrap();
@@ -260,6 +268,7 @@ models:
         });
         let mut reported_progress = false;
         let mut unavailable = true;
+        let mut held_once = false;
         while let Ok(Some(mut request)) = server.recv_timeout(Duration::from_secs(30)) {
             // Background title inference must not consume the next scripted tool.
             let payload: Value = serde_json::from_reader(request.as_reader()).unwrap();
@@ -271,6 +280,17 @@ models:
                 continue;
             }
             let tools = payload["tools"].as_array().map_or(&[][..], Vec::as_slice);
+            if !held_once
+                && !tools.is_empty()
+                && !tools.iter().any(|t| t["name"] == "_infer_title")
+                && payload["messages"]
+                    .to_string()
+                    .contains("hold for interrupt")
+            {
+                held_once = true;
+                hold.send(request).unwrap();
+                continue;
+            }
             if payload["messages"].to_string().contains("exercise MCP")
                 && !tools.is_empty()
                 && !tools.iter().any(|t| t["name"] == "_infer_title")
@@ -285,7 +305,7 @@ models:
                 assert!(tools.iter().any(|t| t["name"] == "mcp__petal__models"));
                 assert!(!tools.iter().any(|t| t["name"] == "mcp__acp__petal_models"));
             }
-            let response = if !reported_progress
+            let mut response = if !reported_progress
                 && tools.iter().any(|t| t["name"] == "progress_update")
             {
                 reported_progress = true;
@@ -299,6 +319,28 @@ models:
             } else {
                 events.clone()
             };
+            if response[1]["content_block"]["type"] == "text"
+                && payload["messages"]
+                    .to_string()
+                    .contains("report selected model")
+            {
+                response[2]["delta"]["text"] = payload["model"].clone();
+            }
+            if response[1]["content_block"]["name"] == "job_block" {
+                let messages = payload["messages"].to_string();
+                let id = messages
+                    .split_once("backgrounded as job ")
+                    .expect("missing background job handle")
+                    .1
+                    .split_once(". Use")
+                    .unwrap()
+                    .0;
+                let mut args: Value =
+                    serde_json::from_str(response[2]["delta"]["partial_json"].as_str().unwrap())
+                        .unwrap();
+                args["job_id"] = json!(id);
+                response[2]["delta"]["partial_json"] = json!(args.to_string());
+            }
             let body: String = response
                 .iter()
                 .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
@@ -312,6 +354,239 @@ models:
             );
         }
     });
+    held
+}
+
+#[test]
+#[ignore = "requires polytoken on PATH"]
+fn interrupt_then_prompt() {
+    exercise_interrupt(Scenario::Provider);
+}
+
+#[test]
+#[ignore = "requires polytoken on PATH"]
+fn interrupt_after_resume() {
+    exercise_interrupt(Scenario::Resume);
+}
+
+#[test]
+#[ignore = "requires polytoken and a shell on PATH"]
+fn interrupt_job_block() {
+    exercise_interrupt(Scenario::Job);
+}
+
+#[test]
+#[ignore = "requires polytoken, petal and a shell on PATH"]
+fn interrupt_job_block_through_petal() {
+    exercise_interrupt(Scenario::PetalJob);
+}
+
+#[test]
+#[ignore = "requires polytoken and a shell on PATH"]
+fn queue_during_job_block() {
+    exercise_interrupt(Scenario::Queue);
+}
+
+#[test]
+#[ignore = "requires polytoken and a shell on PATH"]
+fn queue_model_switch() {
+    exercise_interrupt(Scenario::Model);
+}
+
+#[test]
+#[ignore = "requires polytoken, petal and a shell on PATH"]
+fn queue_model_switch_through_petal() {
+    exercise_interrupt(Scenario::PetalModel);
+}
+
+#[derive(PartialEq)]
+enum Scenario {
+    Provider,
+    Resume,
+    Job,
+    PetalJob,
+    Queue,
+    Model,
+    PetalModel,
+}
+
+fn exercise_interrupt(scenario: Scenario) {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    let job = !matches!(scenario, Scenario::Provider | Scenario::Resume);
+    let switch = matches!(scenario, Scenario::Model | Scenario::PetalModel);
+    let interrupt = !switch && scenario != Scenario::Queue;
+    let wait = if interrupt { 20 } else { 1 };
+    let held = mock_model(
+        root,
+        if job {
+            vec![
+                (
+                    "shell_exec",
+                    json!({"command":"sleep 25","background":true,"name":"fixture-wait"}),
+                ),
+                (
+                    "job_block",
+                    json!({"wait_seconds":wait,"timeout_seconds":25}),
+                ),
+            ]
+        } else {
+            vec![]
+        },
+    );
+    let mut editor = if matches!(scenario, Scenario::PetalJob | Scenario::PetalModel) {
+        let file = root.join("petal.toml");
+        fs::write(
+            &file,
+            include_str!("../petal.example.toml").replace(
+                "polytoken-attach-acp",
+                env!("CARGO_BIN_EXE_polytoken-attach-acp"),
+            ),
+        )
+        .unwrap();
+        let mut cmd = project.command(env!("CARGO_BIN_EXE_petal-acp"));
+        cmd.args(["polytoken/default", "--account", "polytoken", "--config"])
+            .arg(file);
+        Editor::launch(cmd)
+    } else {
+        Editor::open(&project)
+    };
+    let new = editor.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let id = new["sessionId"].as_str().unwrap();
+    let input = editor.process.stdin.as_mut().unwrap();
+    let prompt = |key: u64, text: &str| {
+        json!({"jsonrpc":"2.0","id":key,"method":"session/prompt",
+        "params":{"sessionId":id,"prompt":[{"type":"text","text":text}]}})
+    };
+    writeln!(
+        input,
+        "{}",
+        prompt(
+            2,
+            if job {
+                "wait on fixture job"
+            } else {
+                "hold for interrupt"
+            }
+        )
+    )
+    .unwrap();
+    let mut started = false;
+    let mut slow = None;
+    if job {
+        while let Ok(msg) = editor.messages.recv_timeout(Duration::from_secs(8)) {
+            if msg["method"] == "session/request_permission" {
+                assert!(msg["params"]["toolCall"].to_string().contains("sleep 25"));
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":msg["id"],"result":{
+                        "outcome":{"outcome":"selected","optionId":"grant"}
+                    }})
+                )
+                .unwrap();
+            } else if msg["id"] == 2 {
+                break;
+            } else if msg["params"]["update"]["name"] == "job_block" {
+                started = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(300));
+    } else {
+        slow = held.recv_timeout(Duration::from_secs(10)).ok();
+        started = slow.is_some();
+    }
+    if scenario == Scenario::Resume {
+        drop(editor);
+        editor = Editor::open(&project);
+        editor.request(
+            "session/resume",
+            json!({"cwd":root,"sessionId":id,"mcpServers":[]}),
+        );
+    }
+    let input = editor.process.stdin.as_mut().unwrap();
+    let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}});
+    let mut expected = Vec::new();
+    if scenario == Scenario::Provider {
+        writeln!(input, "{}", prompt(5, "discard before stop")).unwrap();
+        expected.push((5, "cancelled"));
+    }
+    if scenario != Scenario::Resume {
+        expected.push((2, if interrupt { "cancelled" } else { "end_turn" }));
+    }
+    if interrupt {
+        writeln!(input, "{cancel}").unwrap();
+    }
+    if switch {
+        let select = json!({"jsonrpc":"2.0","method":"session/set_config_option","id":5,
+            "params":{"sessionId":id,"configId":"model","value":"mocktest"}});
+        for request in [
+            prompt(3, "/model second"),
+            prompt(4, "report selected model"),
+            select,
+            prompt(6, "report selected model again"),
+        ] {
+            writeln!(input, "{request}").unwrap();
+        }
+        expected.extend([
+            (3, "end_turn"),
+            (4, "end_turn"),
+            (5, "mocktest"),
+            (6, "end_turn"),
+        ]);
+    } else {
+        writeln!(
+            input,
+            "{}\n{}",
+            prompt(3, "replacement"),
+            prompt(4, "follow up")
+        )
+        .unwrap();
+        expected.extend([(3, "end_turn"), (4, "end_turn")]);
+    }
+    let mut models = Vec::new();
+    let mut replies = Vec::new();
+    while let Ok(msg) = editor.messages.recv_timeout(Duration::from_secs(8)) {
+        if let Some(model @ ("second" | "test")) =
+            msg["params"]["update"]["content"]["text"].as_str()
+        {
+            models.push(model.to_owned());
+        }
+        if msg["id"].is_number() {
+            replies.push(msg);
+            if replies.len() == expected.len() {
+                break;
+            }
+        }
+    }
+    drop(slow);
+    drop(editor);
+    let route = serde_json::from_str::<[String; 3]>(id).ok();
+    project.stop(route.as_ref().map_or(id, |r| &r[2]));
+    assert!(started, "turn did not reach the blocking operation");
+    let outcomes: Vec<_> = replies
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_u64().unwrap(),
+                r["result"]["stopReason"]
+                    .as_str()
+                    .or_else(|| {
+                        r["result"]["configOptions"]
+                            .as_array()?
+                            .iter()
+                            .find(|o| o["id"] == "model")?["currentValue"]
+                            .as_str()
+                    })
+                    .unwrap_or("missing"),
+            )
+        })
+        .collect();
+    assert_eq!(outcomes, expected, "{replies:?}");
+    if switch {
+        assert_eq!(models, ["second", "test"]);
+    }
 }
 
 #[test]
@@ -346,6 +621,146 @@ fn mcp_bridge_without_an_adapter_has_no_tools() {
     assert_eq!(reply["result"]["tools"], json!([]));
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires petal and python3 on PATH"]
+fn project_memory_through_petal() {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    let harness = root.join("agent.py");
+    fs::write(
+        &harness,
+        r#"
+import json, sys, uuid
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    result = {}
+    if req['method'] == 'initialize':
+        result = {'protocolVersion':1,'agentCapabilities':{}}
+    if req['method'] == 'session/new':
+        with open(req['params']['cwd']+'/servers.json','w') as f:
+            json.dump(req['params'].get('mcpServers',[]),f)
+        result = {'sessionId':str(uuid.uuid4())}
+    if req['method'] == 'session/prompt':
+        result = {'stopReason':'end_turn'}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#,
+    )
+    .unwrap();
+    let config = root.join("petal.toml");
+    fs::write(&config,format!("[[accounts]]\nname='fixture'\n[[accounts.models]]\nid='fixture/test'\ncommand=['python3',{harness:?}]\n")).unwrap();
+    let run = |memory: bool, cwd: &Path| {
+        let mut cmd = project.command(env!("CARGO_BIN_EXE_petal-acp"));
+        if memory {
+            cmd.arg("--project-memory");
+        }
+        cmd.args(["fixture/test", "--account", "fixture", "--config"])
+            .arg(&config);
+        let mut editor = Editor::launch(cmd);
+        let new = editor.request("session/new", json!({"cwd":cwd,"mcpServers":[]}));
+        let servers: Vec<Value> =
+            serde_json::from_slice(&fs::read(cwd.join("servers.json")).unwrap()).unwrap();
+        let prompt = if memory {
+            "/project-search orchard"
+        } else if cwd == root {
+            "orchard violet"
+        } else {
+            "orchard indigo"
+        };
+        editor.request(
+            "session/prompt",
+            json!({"sessionId":new["sessionId"],"prompt":[{"type":"text","text":prompt}]}),
+        );
+        if memory {
+            assert!(
+                json!(editor.updates).to_string().contains(if cwd == root {
+                    "violet"
+                } else {
+                    "indigo"
+                }),
+                "{:?}",
+                editor.updates
+            );
+        }
+        editor.process.stdin.take();
+        assert!(editor.process.wait().unwrap().success());
+        servers.into_iter().find(|s| s["name"] == "petal_history")
+    };
+    assert!(run(false, root).is_none());
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(run(false, &other).is_none());
+    for cwd in [root, other.as_path()] {
+        let spec = run(true, cwd).unwrap();
+        let mut child = project
+            .command(spec["command"].as_str().unwrap())
+            .args(
+                spec["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap()),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut rpc = |method: &str, params: Value| {
+            writeln!(
+                input,
+                "{}",
+                json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+            )
+            .unwrap();
+            let reply: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+            assert!(reply["error"].is_null(), "{reply}");
+            if method == "initialize" {
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+                )
+                .unwrap();
+            }
+            reply["result"].clone()
+        };
+        rpc(
+            "initialize",
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}),
+        );
+        assert_eq!(
+            rpc("tools/list", json!({}))["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let hits = rpc(
+            "tools/call",
+            json!({"name":"project_search","arguments":{"query":"orchard"}}),
+        );
+        let opened = rpc(
+            "tools/call",
+            json!({"name":"project_open","arguments":{"reference":1}}),
+        );
+        assert_eq!(hits.to_string().contains("violet"), cwd == root, "{hits}");
+        assert_eq!(
+            opened.to_string().contains("orchard indigo"),
+            cwd != root,
+            "{opened}"
+        );
+        assert_eq!(
+            opened.to_string().contains("orchard violet"),
+            cwd == root,
+            "{opened}"
+        );
+        drop(input);
+        assert!(child.wait().unwrap().success());
+    }
 }
 
 #[test]

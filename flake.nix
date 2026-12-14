@@ -1,17 +1,44 @@
 {
-  description = "ACP adapter for local Polytoken daemon sessions";
+  description = "Polytoken and Petal ACP adapters and Home Manager modules";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    petal = {
+      url = "github:alyraffauf/petal";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+    };
+  };
 
-  outputs = {nixpkgs, ...}: let
+  outputs = inputs @ {
+    self,
+    nixpkgs,
+    ...
+  }: let
     forLinux = nixpkgs.lib.genAttrs ["x86_64-linux" "aarch64-linux"];
     manifest = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
     package = pkgs:
       pkgs.rustPlatform.buildRustPackage {
         pname = manifest.name;
         inherit (manifest) version;
-        src = pkgs.lib.cleanSource ./.;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./src
+            ./tests/sessions.rs
+            ./mcp-bridge.example.yaml
+            ./petal.example.toml
+          ];
+        };
         cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [pkgs.pkg-config];
+        buildInputs = [pkgs.sqlite];
         meta = {
           description = "Connect ACP editors to local Polytoken sessions";
           license = pkgs.lib.licenses.asl20;
@@ -21,14 +48,31 @@
   in {
     packages = forLinux (system: rec {
       polytoken-attach-acp = package nixpkgs.legacyPackages.${system};
+      petal-acp =
+        polytoken-attach-acp
+        // {
+          meta = polytoken-attach-acp.meta // {mainProgram = "petal-acp";};
+        };
       default = polytoken-attach-acp;
+    });
+
+    homeManagerModules = {
+      polytoken = ./modules/polytoken;
+      acp = import ./modules/acp.nix self;
+      default = self.homeManagerModules.acp;
+    };
+    homeModules = self.homeManagerModules;
+
+    checks = forLinux (system: {
+      inherit (self.packages.${system}) polytoken-attach-acp;
+      home-manager = import ./tests/polytoken.nix {inherit inputs system;};
     });
 
     devShells = forLinux (system: let
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       default = pkgs.mkShell {
-        packages = with pkgs; [cargo clippy rustc rustfmt];
+        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite];
       };
     });
   };

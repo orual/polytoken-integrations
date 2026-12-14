@@ -103,9 +103,26 @@ struct Child {
     terminal: bool,
     journal_cursor: Option<u64>,
     tools: HashSet<String>,
+    nested: crate::nested::Nested,
 }
 
 impl Children {
+    pub fn session_for(&self, id: &str) -> Option<&str> {
+        self.0.get(id).map(|c| c.session.as_str())
+    }
+
+    pub fn discover(&mut self, parent: &str, id: String, task: String) -> Vec<Value> {
+        let mut updates = Vec::new();
+        self.register(
+            parent,
+            id,
+            Some(task),
+            SubagentDisplay::Native,
+            &mut updates,
+        );
+        updates
+    }
+
     pub fn monitoring(&self) -> bool {
         self.0
             .values()
@@ -159,9 +176,10 @@ impl Children {
     }
 
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
-        self.0
-            .values()
-            .map(|c| (c.session.as_str(), c.title.as_str(), c.status.as_str()))
+        self.0.values().flat_map(|c| {
+            std::iter::once((c.session.as_str(), c.title.as_str(), c.status.as_str()))
+                .chain(c.nested.entries())
+        })
     }
 
     // Called only for successful MCP results, both live and during replay.
@@ -175,7 +193,21 @@ impl Children {
     ) -> Vec<Value> {
         let Observation { id, task, page } = event;
         let mut updates = vec![];
-        let child = self.0.entry(id.clone()).or_insert_with(|| {
+        let child = self.register(parent, id, task, display, &mut updates);
+        link(card, &child.session);
+        child.apply_page(parent, &page, display, &mut updates);
+        updates
+    }
+
+    fn register(
+        &mut self,
+        parent: &str,
+        id: String,
+        task: Option<String>,
+        display: SubagentDisplay,
+        updates: &mut Vec<Value>,
+    ) -> &mut Child {
+        self.0.entry(id.clone()).or_insert_with(|| {
             let session = format!("petal-child:{}:{parent}:{id}", parent.len());
             let title = format!("Petal · {}", child_label(&id).0);
             updates.push(params(
@@ -205,11 +237,9 @@ impl Children {
                 terminal: false,
                 journal_cursor,
                 tools: HashSet::new(),
+                nested: crate::nested::Nested::default(),
             }
-        });
-        link(card, &child.session);
-        child.apply_page(parent, &page, display, &mut updates);
-        updates
+        })
     }
 }
 
@@ -232,8 +262,7 @@ impl Child {
                 continue;
             }
             let data = &event["data"];
-            // Only project known, display-safe fields. Nested ACP envelopes
-            // must not be able to steer the parent or create further sessions.
+            // Only project display fields. Never dispatch nested ACP requests.
             let text = match event["kind"].as_str() {
                 Some("agent_message") => {
                     let text = data["text"].as_str();
@@ -257,6 +286,9 @@ impl Child {
                         {
                             update["status"] = json!(status);
                         }
+                        child
+                            .nested
+                            .project(&child.session, data, &mut update, updates);
                         updates.push(params(&child.session, update));
                         continue;
                     }
@@ -295,6 +327,7 @@ impl Child {
         };
         child.terminal = state["state"] == "idle";
         if child.terminal {
+            child.nested.finish(&child.session, updates);
             let summary = answer
                 .or_else(|| result["data"]["error"].as_str())
                 .filter(|s| !s.is_empty());

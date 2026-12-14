@@ -17,6 +17,11 @@ const MODE: &str = "mode";
 const MODEL: &str = "model";
 const EFFORT: &str = "thought_level";
 
+// Facets can select a model and effort is a mutation of the current model.
+pub fn changes_model(id: &str) -> bool {
+    matches!(id, MODEL | MODE | EFFORT)
+}
+
 // Each local selector's wire values, labels and validation share one definition.
 macro_rules! display_options {
     ($($field:ident: $ty:ident, $label:literal, $description:literal, {
