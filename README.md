@@ -65,6 +65,8 @@ Other display settings in the same menu:
   doesn't affect images you send to the model.
 - **Subagent display:** Native cards (default), Compact summaries, or Cards
   and summaries. Compact mode preserves child links and `/subagents`.
+- **Petal monitoring:** Automatic (default) or MCP only. The latter disables
+  local journal monitoring for the attachment.
 
 These settings last for this adapter attachment. Changes affect the panel,
 title and new activity, not already rendered transcript entries. Dismiss
@@ -88,7 +90,8 @@ doesn't delete it.
 ### Slash commands
 
 Type `/` in a Polytoken thread or send `/help`. The adapter advertises the
-29 public commands and nine aliases from Polytoken 0.10.3 plus `/pins` and `/subagents`. `/help goal` shows
+29 public commands and nine aliases from Polytoken 0.10.3 plus `/pins`,
+`/subagents` and `/model-refs`. `/help goal` shows
 the syntax for one command. Send commands as standalone text, without
 attachments. The adapter handles them locally instead of asking the model to
 interpret them.
@@ -100,6 +103,9 @@ interpret them.
 - **Settings:** `/model`, `/model-option`, `/facet`, `/permissions`, `/mcp`.
   Try `/facet plan`, `/model MODEL`, or `/model-option status`. The same
   selections are used by the running daemon and the ACP config selectors.
+  `/model-refs FILTER` lists copyable `@model:` references from the live
+  catalog without switching models. ACP v1 supports argument hints, not
+  interactive completion of partially typed arguments or mentions.
 - **Inspect:** `/todo`, `/jobs`, `/subagents`, `/pins`, `/plugins`, `/lsp`, `/fyi`, `/version`.
   Expand `/subagents` in Zed for a snapshot of named child threads, active
   workers first. Session buttons reopen existing children without resending
@@ -121,7 +127,11 @@ Query results and errors appear in the thread. Daemon events such as model
 changes, goal transitions and completed compactions use ACP notices when
 enabled and supported, otherwise inline text. Local command output isn't added to the
 model's context or the daemon's historical transcript. Commands that require
-confirmation won't proceed if the client can't display ACP forms.
+confirmation won't proceed if the client can't display ACP forms. The
+adapter asks before clearing context or a goal, rewinding, deleting todos,
+resetting the shell, stopping the daemon, or sending feedback externally.
+MCP changes and permission changes (including bypass modes) take effect
+without a second prompt. Polytoken's own approval policy still applies.
 
 ### Open existing work
 
@@ -146,10 +156,104 @@ To access the same session in the terminal, use `polytoken attach SESSION_ID`.
 Don't prompt concurrently from the editor, TUI or Discord. If another client wins a race, Polytoken may
 queue your message; check the session before retrying.
 
-For a separate Petal thread, use `{"type":"custom","command":"petal","args":["acp"]}`.
-To start on Antigravity, use `["acp","antigravity/default"]`. This is independent
-of the Polytoken adapter. The adapter doesn't install Petal's MCP servers into
-a running daemon, or forward editor-provided servers or credentials.
+## Run Polytoken through Petal
+
+With `polytoken` and `polytoken-attach-acp` on `PATH`, try the custom route
+without changing your Petal configuration:
+
+```sh
+petal --config "$PWD/petal.example.toml"
+```
+
+Choose `polytoken/default` in **new session**. To keep the route, add the
+account in [petal.example.toml](petal.example.toml) to `~/.config/petal/config.toml`.
+Use an absolute adapter path if your editor has a different `PATH`.
+
+To expose each Polytoken model to Petal's picker and delegation tools, run
+`polytoken-attach-acp --print-petal-config` from the installed binary. It
+prints a TOML account using that binary's absolute path. Replace just the
+`polytoken` account and its model entries, preserving other accounts and
+`[history.embeddings]`. Restart Petal after updating the file. Regenerate
+when the catalog changes; Petal doesn't dynamically discover custom routes.
+
+`polytoken/default` follows the configured default. A route such as
+`polytoken/codex/gpt-6.1-terra` launches `--model codex/gpt-6.1-terra` for
+new sessions. Reasoning effort remains a session setting. Use the Polytoken
+`/model` command for an in-place change; switching Petal routes can start a
+different daemon session.
+
+For a Zed thread routed through Petal, use
+`{"type":"custom","command":"petal","args":["acp","polytoken/default"]}`
+after adding the account. `["acp","antigravity/default"]` starts Antigravity
+instead. To let a Polytoken parent use Petal's delegation and search tools,
+enable the optional bridge below.
+
+Petal's delegation, activity, model and history tools get readable cards.
+On clients that support ACP subagents, `delegate` also creates a read-only
+child view linked from the tool and `/subagents`. Automatic monitoring checks
+Petal's per-project `index.sqlite` in the XDG state directory every 300 ms
+while a delegated child is active. It reads tool activity, permission state
+and final replies, not a live token stream. The adapter opens the database
+read-only, verifies the project and parent session, and never acknowledges a
+result or consumes a completion wake.
+
+Petal's journal is an internal format. A missing or incompatible journal,
+invalid data or a binding mismatch disables journal reads for that child.
+Temporary SQLite locks are retried. MCP `activity` and `wait` results still
+populate the same view, including during replay. In MCP-only mode, status
+reflects the last report; ask the parent to fetch outstanding results.
+
+### Forward client-provided stdio MCP servers
+
+Merge the two entries from [mcp-bridge.example.yaml](mcp-bridge.example.yaml)
+into Polytoken's `mcp_servers` map, using the **absolute installed adapter
+path** for both commands. Do not overwrite existing servers. Start a new
+Polytoken session through the ACP client and use `/mcp` to check connections.
+For example, ask the model to call `mcp__petal__models` from a Petal session.
+
+- `--mcp-bridge --server petal` forwards one server's stdio unchanged. Use
+  the same name as the Polytoken config key to preserve `mcp__petal__delegate`.
+  This works with other server names too.
+- `--mcp-bridge --remaining petal` aggregates tools from all other supplied
+  servers. List every dedicated server after `--remaining` to exclude it;
+  omit the names if this is the only entry. The `acp` entry exposes e.g.
+  `mcp__github__search` as `mcp__acp__github_search`. Descriptions include
+  the original tool name. Ambiguous aliases fail rather than silently routing
+  to the wrong server. This route snapshots tools on connection, not resources
+  or prompts; use a dedicated entry for other MCP features.
+
+Only use this with trusted clients and projects. The adapter starts the
+client's absolute executable paths in the project directory, with the
+supplied arguments and environment plus `HOME`, `PATH`, `LANG` and `TMPDIR`
+when set. The adapter doesn't write these definitions to disk. The daemon
+receives a private per-launch Unix socket path via `POLYTOKEN_ACP_SOCKET`.
+Tools are available to the daemon session, not just one editor. Treat other
+processes running as your user as trusted. Sessions without a socket offer
+no tools through these entries.
+
+**Restarting the editor or Petal:** Reopen the same session with the MCP
+servers configured. When the previous adapter has exited, the new one can
+reclaim the socket and ask Polytoken to reconnect the bridge entries. Use
+the dedicated server's name as its config key and `acp` for `--remaining`.
+Reconnection is asynchronous; check `/mcp` before relying on the tools.
+The adapter checks Polytoken's recorded MCP choices before recovering a
+relay disabled by a transport failure. It skips explicitly disabled servers,
+leaves them disabled if history cannot be verified, and does not take over
+from a live adapter.
+
+This requires a daemon started or resumed with this version and the same
+runtime directory. A private lock file under `$XDG_RUNTIME_DIR/pt-acp-<uid>`
+(temporary directory fallback) stores only a random socket ID and relay
+names. The lookup is scoped to the authenticated daemon's session and
+process lifetime. If that record is lost, reopen the session through Petal
+and run `/mcp petal enable` and `/mcp acp enable` for the affected entries.
+On Linux, relaunched helpers can find the adapter via a same-user socket
+for the daemon PID. This requires a daemon originally launched with the
+bridge socket environment. Otherwise start a new daemon.
+The client supplies fresh server definitions and credentials. The old
+stdio processes, their in-memory state and in-flight calls cannot be
+restored. The adapter never retries interrupted tool calls.
+HTTP and SSE server definitions are not supported.
 
 ## What crosses the bridge
 
@@ -216,13 +320,15 @@ not mirrored live. Reopen the session to see their user messages.
 
 Run `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`.
 The default tests don't require an account or running daemon. With Polytoken
-installed, `cargo test --locked -- --include-ignored` also compares the ACP
+and Python 3 installed, `cargo test --locked -- --include-ignored` also compares the ACP
 menu to `polytoken print slash-commands` and runs real daemons against a
 loopback mock model under temporary homes. It exercises creation, commands,
 model and facet changes, goals, plans, child sessions, images, file creation,
 discovery, history replay and stopped-session resumption. For protocol changes,
 compare `polytoken print openapi` and `polytoken print event-schema` against the
 installed version. The daemon API can change independently of ACP.
+Run `TEST_PETAL=1 cargo test --locked --test sessions mcp_bridge -- --ignored`
+to exercise Petal's real model catalog alongside a mock stdio server.
 If the test sandbox denies directory `fchmod`, use `--include-ignored --skip scratch_write`
 and run `cargo test --locked --test sessions scratch_write -- --ignored`
 in a normal terminal.

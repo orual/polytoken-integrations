@@ -1,0 +1,6 @@
+[[accounts]]
+name = "polytoken"
+
+[[accounts.models]]
+id = "polytoken/default"
+command = ["polytoken-attach-acp"]

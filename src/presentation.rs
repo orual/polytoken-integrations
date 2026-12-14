@@ -27,7 +27,7 @@ pub fn usage(state: &Value) -> Option<agent_client_protocol::v1::schema::UsageUp
     ))
 }
 
-fn first_line(text: &str, limit: usize) -> String {
+pub(crate) fn first_line(text: &str, limit: usize) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
     let mut short = line.chars().take(limit).collect::<String>();
     if short.len() < line.len() {
@@ -66,7 +66,7 @@ pub fn session_title(state: &Value) -> Option<String> {
     }
 }
 
-fn fields(value: &Value, skip: &[&str]) -> String {
+pub(crate) fn fields(value: &Value, skip: &[&str]) -> String {
     let Some(object) = value.as_object() else {
         return readable(value);
     };
@@ -86,7 +86,7 @@ fn fields(value: &Value, skip: &[&str]) -> String {
         .join("\n\n")
 }
 
-fn readable(value: &Value) -> String {
+pub(crate) fn readable(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Array(items) => items.iter().map(readable).collect::<Vec<_>>().join("\n\n"),
@@ -167,6 +167,11 @@ pub fn file_link(path: &str) -> String {
 }
 
 pub fn card(name: &str, input: &Value, output: &Value) -> (String, String) {
+    if let Some(tool) = crate::petal::tool_name(name)
+        && let Some(card) = crate::petal::card(tool, input, output)
+    {
+        return card;
+    }
     let text = output.as_str().unwrap_or_default();
     let parsed = if matches!(name, "ask_user_question" | "subagent") {
         serde_json::from_str::<Value>(text).ok()
@@ -243,6 +248,8 @@ pub fn card(name: &str, input: &Value, output: &Value) -> (String, String) {
                 "path",
                 "pattern",
                 "query",
+                "search",
+                "model",
                 "url",
                 "operation",
                 "description",

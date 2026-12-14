@@ -20,7 +20,7 @@ fn safe_token(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-fn safe_page_token(s: &str) -> bool {
+pub(super) fn safe_page_token(s: &str) -> bool {
     let Some((claims, mac)) = s.split_once('.') else {
         return false;
     };

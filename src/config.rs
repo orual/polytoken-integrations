@@ -90,6 +90,10 @@ display_options! {
         Compact => "compact", "Compact summaries";
         Both => "both", "Cards and summaries";
     }
+    petal_monitoring: PetalMonitoring, "Petal monitoring", "Read local child activity when available, or use only MCP tool results.", {
+        #[default] Automatic => "auto", "Automatic";
+        McpOnly => "mcp", "MCP only";
+    }
 }
 
 impl Notifications {

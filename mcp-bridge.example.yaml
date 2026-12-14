@@ -1,0 +1,15 @@
+# Merge these entries into your existing Polytoken configuration.
+# Replace both command paths with the absolute path of the adapter.
+mcp_servers:
+  petal:
+    transport: stdio
+    command: /absolute/path/to/polytoken-attach-acp
+    args: ["--mcp-bridge", "--server", "petal"]
+    pass_env: [POLYTOKEN_ACP_SOCKET]
+    log_stderr: false
+  acp:
+    transport: stdio
+    command: /absolute/path/to/polytoken-attach-acp
+    args: ["--mcp-bridge", "--remaining", "petal"]
+    pass_env: [POLYTOKEN_ACP_SOCKET]
+    log_stderr: false

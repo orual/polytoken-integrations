@@ -278,7 +278,7 @@ fn permission_mode(value: &str) -> Option<&'static str> {
     }
 }
 
-fn safe_segment(value: &str) -> bool {
+pub(crate) fn safe_segment(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
         && value != "."

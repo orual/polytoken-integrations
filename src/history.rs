@@ -26,13 +26,19 @@ const PAGE_SIZE: usize = 128;
 const CHILD_PAGE_SIZE: usize = 256;
 const CHILD_MAX_ITEMS: usize = 4096;
 
+#[derive(Default)]
+pub struct Children {
+    pub native: Vec<String>,
+    pub petal: crate::petal::Children,
+}
+
 /// Replay a consistent snapshot of a running native session to an ACP client.
 pub async fn replay(
     daemon: &crate::daemon::Daemon,
     id: &str,
     client: &ConnectionTo<Client>,
     capabilities: &agent_client_protocol::v1::schema::ClientCapabilities,
-) -> Result<Vec<String>> {
+) -> Result<Children> {
     let native_children = capabilities.subagents.is_some();
     let compactions = capabilities
         .session
@@ -62,9 +68,9 @@ pub async fn replay(
         session_dir.as_deref(),
     )?;
     for notification in notifications {
-        client.send_notification(notification)?;
+        crate::send_activity(client, notification)?;
     }
-    for handle in &children {
+    for handle in &children.native {
         // A missing, invalid or concurrently changing child log must not prevent
         // the parent session from loading.
         if let Ok(items) = child_history(daemon, handle).await {
@@ -81,7 +87,7 @@ pub async fn replay(
                 session_dir.as_deref(),
             )?;
             for notification in notifications {
-                client.send_notification(notification)?;
+                crate::send_activity(client, notification)?;
             }
         }
     }
@@ -90,6 +96,61 @@ pub async fn replay(
 
 pub async fn snapshot(daemon: &crate::daemon::Daemon, id: &str) -> Result<Vec<Value>> {
     Ok(snapshot_pages(daemon, id).await?.items)
+}
+
+// Polytoken reports both manual disables and dead stdio transports as
+// "disabled". Only the former have durable switch records. The ordinary
+// transcript projection omits those records, so use a public checkpoint.
+pub async fn disabled_mcp(daemon: &crate::daemon::Daemon) -> Result<HashSet<String>> {
+    let mut choices = HashMap::new();
+    let mut token = "fresh".to_owned();
+    let mut checkpoint = None;
+    let mut remaining = None;
+    for _ in 0..256 {
+        let page = daemon.get(&format!("/history?checkpoint={token}")).await?;
+        let id = page["checkpoint_id"]
+            .as_str()
+            .context("Missing checkpoint")?;
+        ensure!(
+            checkpoint.get_or_insert_with(|| id.to_owned()) == id,
+            "Changed checkpoint"
+        );
+        let count = page["total_items"].as_u64().context("Missing count")?;
+        let items = page["items"].as_array().context("Missing items")?;
+        let left = remaining
+            .unwrap_or(count)
+            .checked_sub(items.len() as u64)
+            .context("Invalid count")?;
+        remaining = Some(left);
+        for item in items {
+            let body = &item["body"];
+            if body["type"] != "mcp_server_switch" {
+                continue;
+            }
+            let name = body["server_name"].as_str().context("Missing MCP server")?;
+            let seq = body["action_seq"]
+                .as_u64()
+                .context("Missing MCP sequence")?;
+            let enabled = body["enabled"].as_bool().context("Missing MCP choice")?;
+            let entry = choices.entry(name.to_owned()).or_insert((seq, enabled));
+            if seq > entry.0 {
+                *entry = (seq, enabled);
+            }
+        }
+        if page["next_page"].is_null() {
+            ensure!(left == 0, "Incomplete MCP switch history");
+            return Ok(choices
+                .into_iter()
+                .filter_map(|(name, (_, enabled))| (!enabled).then_some(name))
+                .collect());
+        }
+        token = page["next_page"]
+            .as_str()
+            .filter(|s| history_images::safe_page_token(s))
+            .context("Invalid history cursor")?
+            .to_owned();
+    }
+    anyhow::bail!("MCP switch history too large")
 }
 
 async fn snapshot_pages(daemon: &crate::daemon::Daemon, id: &str) -> Result<HistoryPages> {
@@ -191,7 +252,7 @@ fn replay_updates(
     items: &[Value],
     root: &std::path::Path,
     native_children: bool,
-) -> Result<(Vec<SessionNotification>, Vec<String>)> {
+) -> Result<(Vec<SessionNotification>, Children)> {
     replay_updates_with_images(
         session,
         items,
@@ -212,7 +273,7 @@ fn replay_updates_with_images(
     options: ReplayOptions,
     images: &HashMap<usize, Value>,
     session_dir: Option<&std::path::Path>,
-) -> Result<(Vec<SessionNotification>, Vec<String>)> {
+) -> Result<(Vec<SessionNotification>, Children)> {
     let ReplayOptions {
         native_children,
         compactions,
@@ -220,29 +281,33 @@ fn replay_updates_with_images(
     } = options;
     let mut output = Vec::new();
     let mut calls = HashMap::new();
-    let mut children = Vec::new();
+    let mut children = Children::default();
     let mut announced = HashSet::new();
     let mut serial = 0usize;
-    let mut emit = |update: Value| -> Result<()> {
+    let mut emit = |recipient: &str, update: Value| -> Result<()> {
         output.push(serde_json::from_value(
-            json!({"sessionId": session, "update": update}),
+            json!({"sessionId": recipient, "update": update}),
         )?);
         Ok(())
     };
     for (index, item) in items.iter().enumerate() {
         if compactions && let Some(update) = crate::compaction::update(item) {
-            emit(serde_json::to_value(update)?)?;
+            emit(session, serde_json::to_value(update)?)?;
             continue;
         }
         match item["type"].as_str() {
             Some("image_reference") => {
                 if let Some(content) = images.get(&index) {
-                    emit(json!({"sessionUpdate":"user_message_chunk", "content":content}))?;
+                    emit(
+                        session,
+                        json!({"sessionUpdate":"user_message_chunk", "content":content}),
+                    )?;
                 }
             }
             Some("user") if item["kind"].is_null() || item["kind"] == "human" => {
                 if let Some(text) = item["content"].as_str().filter(|s| !s.is_empty()) {
                     emit(
+                        session,
                         json!({"sessionUpdate":"user_message_chunk", "content":{"type":"text", "text":text}}),
                     )?;
                 }
@@ -255,6 +320,7 @@ fn replay_updates_with_images(
                                 if let Some(text) = block["text"].as_str().filter(|s| !s.is_empty())
                                 {
                                     emit(
+                                        session,
                                         json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":text}}),
                                     )?;
                                 }
@@ -280,7 +346,7 @@ fn replay_updates_with_images(
                                         display,
                                     );
                                     calls.insert(id.to_owned(), (card, tool));
-                                    emit(update)?;
+                                    emit(session, update)?;
                                 }
                             }
                             _ => {}
@@ -302,14 +368,32 @@ fn replay_updates_with_images(
                     if let Some((card, tool)) = call_id.and_then(|id| calls.remove(id)) {
                         let delegation = tool.delegation(result);
                         let job = tool.job().map(str::to_owned);
-                        let (mut finished, message) = tool.finish(&card, result, session_dir);
+                        let (mut finished, message, petal) =
+                            tool.finish(&card, result, session_dir);
                         if native_children {
+                            if let Some(event) = petal {
+                                for mut notification in children.petal.observe(
+                                    session,
+                                    event,
+                                    &mut finished,
+                                    display.subagent_display,
+                                ) {
+                                    let update = notification["update"].take();
+                                    emit(
+                                        notification["sessionId"]
+                                            .as_str()
+                                            .context("Missing Petal session")?,
+                                        update,
+                                    )?;
+                                }
+                            }
                             if let Some((prompt, handles)) = delegation {
                                 for handle in handles.iter().filter(|h| child_path(h, 0).is_some())
                                 {
                                     let child = crate::activity::child_id(session, handle);
                                     if announced.insert(handle.to_owned()) {
                                         emit(
+                                            session,
                                             json!({"sessionUpdate":"subagent_update","sessionId":child,"title":crate::activity::child_title(handle,None)}),
                                         )?;
                                         let [mut sent, _] = crate::activity::delegation_messages(
@@ -321,9 +405,9 @@ fn replay_updates_with_images(
                                             .unwrap()
                                             .remove("recipientMessageId");
                                         if display.subagent_display != SubagentDisplay::Compact {
-                                            emit(sent["update"].take())?;
+                                            emit(session, sent["update"].take())?;
                                         }
-                                        children.push(handle.to_owned());
+                                        children.native.push(handle.to_owned());
                                     }
                                     crate::activity::link(&mut finished, &child);
                                 }
@@ -336,9 +420,9 @@ fn replay_updates_with_images(
                                 );
                             }
                         }
-                        emit(finished)?;
+                        emit(session, finished)?;
                         if let Some(message) = message {
-                            emit(message)?;
+                            emit(session, message)?;
                         }
                     }
                 }
@@ -465,6 +549,67 @@ mod tests {
     }
 
     #[test]
+    fn petal_replay_keeps_links_and_deduplicates_overlapping_pages() {
+        let id = r#"["antigravity","gemini","child-123"]"#;
+        let page = json!({"status":"completed","activities":[
+            {"kind":"tool_call","sequence":1,"data":{"title":"Check tests","rawInput":{"private":"secret"}}},
+            {"kind":"agent_message","sequence":2,"data":{"text":"Done"}}
+        ],"result":{"status":"completed","data":{"answer":"Done"}}});
+        let mut items = Vec::new();
+        for (call, name, input, result) in [
+            (
+                "1",
+                "mcp__petal__delegate",
+                json!({"task":"Review","model":"gemini"}),
+                json!({"childId":id}),
+            ),
+            (
+                "2",
+                "mcp__petal__activity",
+                json!({"child_id":id}),
+                page.clone(),
+            ),
+            ("3", "mcp__petal__wait", json!({"child_id":id}), page),
+        ] {
+            items.push(json!({"type":"assistant","blocks":[{"type":"tool_use","name":name,"id":call,"input":input}]}));
+            items.push(
+                json!({"type":"tool_result","call_id":call,"content":{"text":result.to_string()}}),
+            );
+        }
+        let (updates, children) =
+            replay_updates("parent", &items, std::path::Path::new("/project"), true).unwrap();
+        assert!(children.native.is_empty());
+        let (child, _, status) = children.petal.entries().next().unwrap();
+        assert_eq!(status, "completed");
+        let wire = serde_json::to_value(updates).unwrap();
+        let entries = wire.as_array().unwrap();
+        let answer_count = entries
+            .iter()
+            .filter(|n| {
+                n["sessionId"] == child
+                    && n["update"]["content"]["text"]
+                        .as_str()
+                        .is_some_and(|s| s.trim() == "Done")
+            })
+            .count();
+        assert_eq!(answer_count, 1);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|n| n["update"]["content"].as_array().is_some_and(|v| v
+                    .iter()
+                    .any(|c| c["type"] == "session" && c["sessionId"] == child)))
+                .count(),
+            3
+        );
+        assert!(!wire.to_string().contains("secret"));
+        let (fallback, children) =
+            replay_updates("parent", &items, std::path::Path::new("/project"), false).unwrap();
+        assert_eq!(fallback.len(), 6);
+        assert_eq!(children.petal.entries().count(), 0);
+    }
+
+    #[test]
     fn announces_children_before_references_and_preserves_card() {
         let items = vec![
             json!({"type":"assistant","blocks":[{"type":"tool_use","id":"x","name":"subagent",
@@ -478,7 +623,7 @@ mod tests {
             .into_iter()
             .map(|n| serde_json::to_value(n).unwrap())
             .collect();
-        assert_eq!(children, ["worker:one", "worker:two"]);
+        assert_eq!(children.native, ["worker:one", "worker:two"]);
         assert_eq!(wire[1]["update"]["sessionUpdate"], "subagent_update");
         assert_eq!(wire[2]["update"]["sessionUpdate"], "session_message");
         assert_eq!(wire[3]["update"]["sessionUpdate"], "subagent_update");
@@ -490,7 +635,7 @@ mod tests {
                 .iter()
                 .any(|c| c.to_string().contains("Review all tests"))
         );
-        for (i, handle) in children.iter().enumerate() {
+        for (i, handle) in children.native.iter().enumerate() {
             assert_eq!(content[i + 1]["type"], "session");
             assert_eq!(
                 content[i + 1]["sessionId"],
@@ -499,7 +644,7 @@ mod tests {
         }
         let (fallback, children) =
             replay_updates("parent", &items, std::path::Path::new("/project"), false).unwrap();
-        assert!(children.is_empty());
+        assert!(children.native.is_empty());
         assert_eq!(fallback.len(), 2);
     }
 

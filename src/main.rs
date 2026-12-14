@@ -7,7 +7,10 @@ mod edits;
 mod history;
 mod inspect_commands;
 mod lifecycle;
+mod mcp;
 mod permissions;
+mod petal;
+mod petal_journal;
 mod plans;
 mod presentation;
 mod questions;
@@ -79,6 +82,31 @@ struct Session<'a> {
     capabilities: &'a acp::ClientCapabilities,
 }
 
+/// Zed uses the parent's subagent label on the card, but reads the opened
+/// thread's title from the child's own session info. Announce the child first.
+fn send_activity(
+    client: &ConnectionTo<Client>,
+    notification: acp::SessionNotification,
+) -> Result<()> {
+    let child_title = match &notification.update {
+        acp::SessionUpdate::SubagentUpdate(child) => match &child.title {
+            agent_client_protocol::schema::MaybeUndefined::Value(title) => {
+                Some((child.session_id.clone(), title.clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    client.send_notification(notification)?;
+    if let Some((id, title)) = child_title {
+        client.send_notification(acp::SessionNotification::new(
+            id,
+            acp::SessionUpdate::SessionInfoUpdate(acp::SessionInfoUpdate::new().title(title)),
+        ))?;
+    }
+    Ok(())
+}
+
 async fn ask(
     client: ConnectionTo<Client>,
     session: String,
@@ -115,6 +143,7 @@ async fn ask(
 
 #[derive(Default)]
 struct DisplayState {
+    commands_sent: bool,
     plans: plans::Plans,
     last_summary: Option<String>,
     title: Option<String>,
@@ -130,8 +159,15 @@ impl Session<'_> {
         display: &mut DisplayState,
     ) -> Result<()> {
         let Ok(state) = self.daemon.get("/state").await else {
+            if !display.commands_sent {
+                self.notify(slash::advertisement(&Value::Null))?;
+            }
             return Ok(());
         };
+        if !display.commands_sent {
+            self.notify(slash::advertisement(&state))?;
+            display.commands_sent = true;
+        }
         activity.update_cwd(&state);
         if display.update_count.is_none() {
             for wait in retries::active(&state) {
@@ -253,16 +289,19 @@ impl Session<'_> {
         &self,
         events: reqwest::Response,
         mut commands: mpsc::Receiver<Command>,
-        replayed_children: Vec<String>,
+        replayed_children: history::Children,
     ) -> Result<()> {
         let mut stream = events.bytes_stream().eventsource();
         let mut prompt: Option<String> = None;
         let mut reply: Option<Reply> = None;
         let mut activity = activity::Activity::new(&self.daemon.root);
-        activity.seed_children(self.id, replayed_children);
+        activity.seed_children(self.id, replayed_children.native);
+        activity.petal = replayed_children.petal;
         let mut display = DisplayState::default();
         let mut preferences = self.daemon.display.subscribe();
-        self.notify(slash::advertisement())?;
+        let mut journal = JoinSet::new();
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(300));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh_state(&mut activity, &mut display).await?;
         let mut cancelling = false;
         let mut forms = JoinSet::new();
@@ -276,7 +315,28 @@ impl Session<'_> {
             .as_ref()
             .is_some_and(|s| s.compaction.is_some());
         loop {
+            let automatic =
+                preferences.borrow().petal_monitoring == config::PetalMonitoring::Automatic;
             let frame = tokio::select! {
+                _ = tick.tick(), if automatic && journal.is_empty() && activity.petal.monitoring() => {
+                    let pending = activity.petal.pending();
+                    let root = self.daemon.root.clone();
+                    let parent = self.id.to_owned();
+                    journal.spawn_blocking(move || petal_journal::poll(&root, &parent, pending));
+                    continue;
+                }
+                Some(result) = journal.join_next(), if !journal.is_empty() => {
+                    if automatic {
+                        let display = preferences.borrow().subagent_display;
+                        match result {
+                            Ok(batch) => for update in activity.petal.apply_journal(self.id, batch, display) {
+                                send_activity(&self.client, serde_json::from_value(update)?)?;
+                            },
+                            Err(_) => activity.petal.stop_monitoring(),
+                        }
+                    }
+                    continue;
+                }
                 Ok(()) = preferences.changed() => {
                     self.refresh_state(&mut activity, &mut display).await?;
                     continue;
@@ -323,7 +383,7 @@ impl Session<'_> {
                     let outcome = result.unwrap_or_else(|err| slash::Outcome::Message(format!("{}: {err:#}",call.name)));
                     match outcome {
                         slash::Outcome::Subagents(jobs) => {
-                            let update = inspect_commands::subagents(self.id, activity.handles(self.id), &jobs, self.capabilities.subagents.is_some());
+                            let update = inspect_commands::subagents(self.id, activity.handles(self.id), &jobs, self.capabilities.subagents.is_some(), &activity.petal);
                             self.notify(serde_json::from_value(update)?)?;
                             responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
                         }
@@ -363,7 +423,7 @@ impl Session<'_> {
                             if call.name == "/refresh" {
                                 display.plans = plans::Plans::default();
                                 display.title = None;
-                                self.notify(slash::advertisement())?;
+                                display.commands_sent = false;
                                 if let Err(err) = self.refresh_config().await {
                                     self.message(&format!("Could not refresh selectors: {err}\n\n"))?;
                                 }
@@ -419,7 +479,11 @@ impl Session<'_> {
                         )),
                     ))?;
             }
-            if display.plans.needs_refresh(event)
+            if !child && kind == "reload_completed" {
+                display.commands_sent = false;
+            }
+            if !display.commands_sent
+                || display.plans.needs_refresh(event)
                 || !child
                     && matches!(
                         kind,
@@ -447,9 +511,7 @@ impl Session<'_> {
             let current = prompt.is_some() && event["prompt_id"].as_str() == prompt.as_deref();
             activity.display = *self.daemon.display.borrow();
             for update in activity.updates(self.id, self.capabilities.subagents.is_some(), event) {
-                self.client.send_notification(
-                    serde_json::from_value::<acp::SessionNotification>(update)?,
-                )?;
+                send_activity(&self.client, serde_json::from_value(update)?)?;
             }
             if compactions && let Some(mut update) = compaction::update(event) {
                 if let Some(handle) = event["subagent_handle"].as_str() {
@@ -590,6 +652,7 @@ impl Bridge {
         self: &Arc<Self>,
         cwd: &Path,
         mode: Open<'_>,
+        servers: Vec<acp::McpServer>,
         client: ConnectionTo<Client>,
     ) -> Result<(String, Vec<acp::SessionConfigOption>)> {
         let caps = self
@@ -615,14 +678,14 @@ impl Bridge {
                 return Ok((id.to_owned(), config::options(&daemon).await?));
             }
         }
-        let (id, daemon, events) = self.launch.connect(cwd, requested).await?;
+        let (id, daemon, events) = self.launch.connect(cwd, requested, servers).await?;
         let options = config::options(&daemon)
             .await
             .with_context(|| format!("Failed to load selectors for {id}"))?;
         let children = if matches!(mode, Open::Load(_)) {
             history::replay(&daemon, &id, &client, caps).await?
         } else {
-            Vec::new()
+            history::Children::default()
         };
         let (tx, rx) = mpsc::channel(8);
         let daemon = Arc::new(daemon);
@@ -669,6 +732,12 @@ impl Bridge {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    if std::env::args().skip(1).eq(["--print-petal-config"]) {
+        return petal::print_config().await;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--mcp-bridge") {
+        return mcp::run(std::env::args().skip(2).collect()).await;
+    }
     let bridge = Arc::new(Bridge {
         launch: Launch::parse(std::env::args().skip(1))?,
         capabilities: OnceLock::new(),
@@ -705,7 +774,7 @@ async fn main() -> Result<()> {
         .on_receive_request(
             async move |req: acp::NewSessionRequest, responder, client| {
                 responder.respond_with_result(
-                    new.open(&req.cwd, Open::New, client)
+                    new.open(&req.cwd, Open::New, req.mcp_servers, client)
                         .await
                         .map(|(id, options)| {
                             acp::NewSessionResponse::new(id).config_options(options)
@@ -724,10 +793,15 @@ async fn main() -> Result<()> {
         .on_receive_request(
             async move |req: acp::LoadSessionRequest, responder, client| {
                 responder.respond_with_result(
-                    load.open(&req.cwd, Open::Load(&req.session_id.0), client)
-                        .await
-                        .map(|(_, options)| acp::LoadSessionResponse::new().config_options(options))
-                        .map_err(error),
+                    load.open(
+                        &req.cwd,
+                        Open::Load(&req.session_id.0),
+                        req.mcp_servers,
+                        client,
+                    )
+                    .await
+                    .map(|(_, options)| acp::LoadSessionResponse::new().config_options(options))
+                    .map_err(error),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -736,7 +810,12 @@ async fn main() -> Result<()> {
             async move |req: acp::ResumeSessionRequest, responder, client| {
                 responder.respond_with_result(
                     resume
-                        .open(&req.cwd, Open::Resume(&req.session_id.0), client)
+                        .open(
+                            &req.cwd,
+                            Open::Resume(&req.session_id.0),
+                            req.mcp_servers,
+                            client,
+                        )
                         .await
                         .map(|(_, options)| {
                             acp::ResumeSessionResponse::new().config_options(options)

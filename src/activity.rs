@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct Activity {
     pub display: DisplayOptions,
+    pub petal: crate::petal::Children,
     children: HashMap<(String, String), Child>,
     tools: HashMap<(String, String, String), crate::tools::Tool>,
     root: PathBuf,
@@ -81,7 +82,7 @@ fn session_messages(parent: &str, child: &str, prompt: &str, key: &str) -> [Valu
     [parent_view, params(child, outgoing)]
 }
 
-fn params(session: &str, update: Value) -> Value {
+pub(crate) fn params(session: &str, update: Value) -> Value {
     json!({ "sessionId": session, "update": update })
 }
 
@@ -582,9 +583,17 @@ impl Activity {
                     let native_parent = native_children && handle.is_none();
                     let delegation = native_parent.then(|| tool.delegation(event)).flatten();
                     let job = tool.job().filter(|_| native_parent).map(str::to_owned);
-                    let (mut result, message) =
+                    let (mut result, message, petal) =
                         tool.finish(&id, event, self.session_dir.as_deref());
                     let mut updates = Vec::new();
+                    if native_parent && let Some(event) = petal {
+                        updates.extend(self.petal.observe(
+                            session,
+                            event,
+                            &mut result,
+                            self.display.subagent_display,
+                        ));
+                    }
                     if let Some((prompt, handles)) = delegation {
                         for handle in handles {
                             let child = crate::activity::child_id(session, &handle);

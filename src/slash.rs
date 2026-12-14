@@ -60,6 +60,12 @@ const COMMANDS: &[Spec] = &[
     ),
     command("/model", "/models", "[MODEL]", "List or switch models"),
     command(
+        "/model-refs",
+        "",
+        "[FILTER]",
+        "Find @model: references without switching models",
+    ),
+    command(
         "/model-option",
         "/model-options",
         "[status | KEY VALUE | KEY unset]",
@@ -69,7 +75,7 @@ const COMMANDS: &[Spec] = &[
     command(
         "/permissions",
         "/permission",
-        "[MODE]",
+        "[standard | autonomous | bypass | bypass_plus]",
         "Inspect or change tool approval policy",
     ),
     command(
@@ -194,18 +200,40 @@ const COMMANDS: &[Spec] = &[
     command("/quit", "/exit", "", "Stop this Polytoken session"),
 ];
 
-pub fn advertisement() -> acp::SessionUpdate {
+pub fn advertisement(state: &Value) -> acp::SessionUpdate {
+    // ACP v1 exposes a hint, not a callback for editing the argument.
+    let servers = state["mcp_servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| server["server_name"].as_str())
+        .filter(|name| settings_commands::safe_segment(name))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mcp_hint = if servers.is_empty() || servers.iter().map(|s| s.len() + 3).sum::<usize>() > 90
+    {
+        "[SERVER [enable | disable]]".to_owned()
+    } else {
+        format!(
+            "[{}] [enable | disable]",
+            servers.into_iter().collect::<Vec<_>>().join(" | ")
+        )
+    };
     let commands = COMMANDS
         .iter()
         .flat_map(|spec| {
+            let hint = if spec.name == "/mcp" {
+                mcp_hint.as_str()
+            } else {
+                spec.hint
+            };
             [spec.name, spec.alias]
                 .into_iter()
                 .filter(|name| !name.is_empty())
                 .map(move |name| {
                     let mut entry = acp::AvailableCommand::new(&name[1..], spec.description);
-                    if !spec.hint.is_empty() {
+                    if !hint.is_empty() {
                         entry = entry.input(acp::AvailableCommandInput::Unstructured(
-                            acp::UnstructuredCommandInput::new(spec.hint),
+                            acp::UnstructuredCommandInput::new(hint),
                         ));
                     }
                     entry
@@ -362,27 +390,12 @@ fn confirmation(name: &str, args: &str) -> Option<String> {
         "/quit" => "Stop the daemon for this session, including for other attached clients?",
         "/reset-shell" => "Discard changes to this session's shell environment?",
         "/clear" => "Clear the working context of this Polytoken session?",
-        "/daemon-reload" => "Reload configuration, including permissions, hooks and MCP servers?",
-        "/export-session" => {
-            "Write the session transcript, including sensitive content, to a local HTML file?"
-        }
-        "/goal" if matches!(args.split_whitespace().next(), Some("clear" | "set")) => {
-            "Change the session goal? Setting a goal starts autonomous work."
-        }
-        "/permissions" if !args.is_empty() => {
-            "Change the daemon's approval policy for this session?"
-        }
-        "/mcp" if args.split_whitespace().count() > 1 => {
-            "Change this session's MCP server configuration?"
-        }
+        "/goal" if args.split_whitespace().next() == Some("clear") => "Clear the current goal?",
         "/todo" if args.split_whitespace().any(|s| s == "delete") => {
             "Delete this todo from Polytoken?"
         }
         "/feedback" if !args.is_empty() => {
             "Send this feedback text to Polytoken's external reporting service? No logs or screenshots will be attached."
-        }
-        AUTO_HANDOFF => {
-            "Toggle automatic plan approval? Enabling this allows plan handoff without asking for review."
         }
         _ => return None,
     };
@@ -552,7 +565,7 @@ pub async fn execute(session: &crate::Session<'_>, call: &Invocation) -> Result<
         "/fyi" if args=="open" => inspect_commands::run(daemon,name,"").await?,
         "/subagents" => return Ok(Outcome::Subagents(daemon.get("/jobs").await?)),
         "/jobs" => return inspect_commands::jobs(daemon,args).await,
-        "/pins"|"/todo"|"/fyi"|"/lsp"|"/plugins"|"/version" => inspect_commands::run(daemon,name,args).await?,
+        "/model-refs"|"/pins"|"/todo"|"/fyi"|"/lsp"|"/plugins"|"/version" => inspect_commands::run(daemon,name,args).await?,
         _ => return lifecycle::run(daemon,name,args).await,
     };
     Ok(Outcome::Message(message))
@@ -585,6 +598,37 @@ mod tests {
     }
 
     #[test]
+    fn only_destructive_commands_and_external_feedback_require_confirmation() {
+        for text in [
+            "/mcp petal enable",
+            "/mcp acp disable",
+            "/permissions standard",
+            "/permission autonomous",
+            "/permissions bypass",
+            "/permission bypass_plus",
+            "/goal set build",
+            "/goal resume",
+            "/reload",
+            "/export-session",
+            AUTO_HANDOFF,
+        ] {
+            let call = parse(text).unwrap();
+            assert!(confirmation(call.name, &call.args).is_none(), "{text}");
+        }
+        for text in [
+            "/new",
+            "/exit",
+            "/reset-shell",
+            "/goal clear",
+            "/todos delete 1",
+            "/feedback report",
+        ] {
+            let call = parse(text).unwrap();
+            assert!(confirmation(call.name, &call.args).is_some(), "{text}");
+        }
+    }
+
+    #[test]
     #[ignore = "requires polytoken on PATH"]
     fn advertised_commands_match_installed_polytoken() {
         let output = std::process::Command::new("polytoken")
@@ -593,7 +637,11 @@ mod tests {
             .unwrap();
         assert!(output.status.success());
         let catalog: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let mut expected = vec!["/pins".to_owned(), "/subagents".to_owned()];
+        let mut expected = vec![
+            "/pins".to_owned(),
+            "/subagents".to_owned(),
+            "/model-refs".to_owned(),
+        ];
         for command in catalog["commands"].as_array().unwrap() {
             expected.push(command["canonical"].as_str().unwrap().to_owned());
             expected.extend(
@@ -604,7 +652,7 @@ mod tests {
                     .map(|a| a.as_str().unwrap().to_owned()),
             );
         }
-        let wire = serde_json::to_value(advertisement()).unwrap();
+        let wire = serde_json::to_value(advertisement(&Value::Null)).unwrap();
         let mut actual: Vec<_> = wire["availableCommands"]
             .as_array()
             .unwrap()

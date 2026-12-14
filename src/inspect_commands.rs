@@ -12,6 +12,7 @@ const MAX_FIELD: usize = 300;
 pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Result<String> {
     let args = args.trim();
     match name {
+        "/model-refs" => Ok(model_refs(&daemon.get("/state").await?, args)),
         "/pins" => {
             ensure!(args.is_empty(), "Usage: /pins");
             Ok(pins(&daemon.get("/state").await?, true)
@@ -129,6 +130,32 @@ fn clean(s: &str) -> String {
     out
 }
 
+fn model_refs(state: &Value, filter: &str) -> String {
+    let query = filter
+        .strip_prefix("@model:")
+        .unwrap_or(filter)
+        .to_lowercase();
+    let mut labels = rows(state, "available_models")
+        .iter()
+        .filter_map(|entry| entry["label"].as_str())
+        .filter(|label| {
+            !label.is_empty() && !label.contains('`') && !label.chars().any(char::is_whitespace)
+        })
+        .filter(|label| label.to_lowercase().contains(&query))
+        .collect::<Vec<_>>();
+    labels.sort_unstable();
+    labels.dedup();
+    if labels.is_empty() {
+        return "No matching model references. Try `/model-refs` without a filter.".into();
+    }
+    let mut text = String::from("Model references (copy into a prompt):\n");
+    for label in labels.iter().take(MAX_ROWS) {
+        text.push_str(&format!("\n- `@model:{label}`"));
+    }
+    omitted(&mut text, labels.len());
+    text
+}
+
 fn field(v: &Value, key: &str) -> String {
     match &v[key] {
         Value::String(s) => clean(s),
@@ -201,6 +228,7 @@ pub fn subagents<'a>(
     handles: impl Iterator<Item = &'a str>,
     jobs: &'a Value,
     native: bool,
+    petal: &crate::petal::Children,
 ) -> Value {
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -218,27 +246,41 @@ pub fn subagents<'a>(
             workers.entry(handle).or_insert((false, job)).1 = job;
         }
     }
-    let mut rows = workers.into_iter().collect::<Vec<_>>();
-    rows.sort_by_key(|(_, (_, job))| {
-        !matches!(job_status(job).as_str(), "running" | "queued" | "reserved")
+    let mut rows = workers
+        .into_iter()
+        .map(|(handle, (known, job))| {
+            let name = crate::activity::child_title(handle, job["model"].as_str());
+            let status = if job.is_null() {
+                "history".into()
+            } else {
+                job_status(job)
+            };
+            let target = (native && known).then(|| crate::activity::child_id(session, handle));
+            (name, status, target, handle)
+        })
+        .collect::<Vec<_>>();
+    rows.extend(
+        petal.entries().map(|(id, name, status)| {
+            (name.to_owned(), status.to_owned(), Some(id.to_owned()), "")
+        }),
+    );
+    rows.sort_by_key(|(_, status, _, _)| {
+        !matches!(
+            status.as_str(),
+            "running" | "queued" | "reserved" | "needs_input"
+        )
     });
     let mut card = json!({"sessionUpdate":"tool_call","toolCallId":format!("subagents:{}",uuid::Uuid::new_v4()),
         "title":format!("Subagents ({})", rows.len()),"kind":"other","status":"completed","content":[]});
     let mut plain = String::new();
-    for (handle, (known, job)) in rows {
-        let name = crate::activity::child_title(handle, job["model"].as_str());
-        let status = if job.is_null() {
-            "history".into()
-        } else {
-            job_status(job)
-        };
+    for (name, status, target, handle) in rows {
         let line = format!("**{}** — {status}", clean(&name));
-        if native && known {
+        if let Some(target) = target {
             card["content"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"type":"content","content":{"type":"text","text":line}}));
-            crate::activity::link(&mut card, &crate::activity::child_id(session, handle));
+            crate::activity::link(&mut card, &target);
         } else {
             plain.push_str(&format!("\n- {line} · `/jobs {handle}`"));
         }
@@ -492,7 +534,7 @@ mod tests {
             {"handle":"build","kind":"shell"}
         ]);
         let known = ["worker:a", "worker:b", "worker:old"];
-        let card = subagents("s", known.into_iter(), &jobs, true);
+        let card = subagents("s", known.into_iter(), &jobs, true, &Default::default());
         assert_eq!(card["title"], "Subagents (4)");
         let links = card["content"]
             .as_array()
@@ -504,7 +546,7 @@ mod tests {
             links,
             ["worker:b", "worker:a", "worker:old"].map(|h| crate::activity::child_id("s", h))
         );
-        let text = subagents("s", known.into_iter(), &jobs, false);
+        let text = subagents("s", known.into_iter(), &jobs, false, &Default::default());
         assert_eq!(text["sessionUpdate"], "agent_message_chunk");
         assert!(
             text["content"]["text"]

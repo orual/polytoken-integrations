@@ -130,7 +130,11 @@ fn text_content(body: String) -> Value {
 
 impl Tool {
     fn card(&self, output: &Value, failed: bool) -> (String, String) {
-        let (title, mut body) = crate::presentation::card(&self.name, &detail(&self.input), output);
+        let (mut title, mut body) =
+            crate::presentation::card(&self.name, &detail(&self.input), output);
+        if failed && self.name.starts_with("mcp__") {
+            title.push_str(" · failed");
+        }
         match self.display.tool_detail {
             ToolDetail::Compact if !failed && body.len() > 512 => {
                 body.truncate(body.floor_char_boundary(512));
@@ -282,7 +286,7 @@ impl Tool {
         id: &str,
         result: &Value,
         session_dir: Option<&Path>,
-    ) -> (Value, Option<Value>) {
+    ) -> (Value, Option<Value>, Option<crate::petal::Observation>) {
         let failed = result["is_error"] == true;
         let mut update = json!({"sessionUpdate":"tool_call_update","toolCallId":id,
             "status": if failed {"failed"} else {"completed"}});
@@ -312,6 +316,16 @@ impl Tool {
                 .or(display)
                 .map(detail)
                 .unwrap_or_default()
+        };
+        // MCP transports often wrap structured results in a text block. Apply
+        // the same redaction to decoded fields as to native tool results.
+        let output = if self.name.starts_with("mcp__")
+            && let Some(text) = output.as_str()
+            && let Ok(parsed @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text)
+        {
+            detail(&parsed)
+        } else {
+            output
         };
         let message = if failed {
             None
@@ -360,13 +374,76 @@ impl Tool {
                 .unwrap()
                 .push(json!({"type":"content","content":block}));
         }
-        (update, message)
+        let petal = if failed {
+            None
+        } else {
+            crate::petal::Observation::new(&self.name, &self.input, output)
+        };
+        (update, message, petal)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn petal_cards_decode_delegation_and_activity_in_normal_mode() {
+        let child = r#"["antigravity","gemini-4-hydrogen-medium","d0165636-6d48-41af"]"#;
+        let task = "Explain progress events.\nDo not change files.";
+        let (tool, start) = Tool::start(
+            "d",
+            "mcp__petal__delegate",
+            &json!({"model":"gemini-4-hydrogen-medium","task":task}),
+            Path::new("/project"),
+            None,
+            Default::default(),
+        );
+        assert!(
+            start["title"]
+                .as_str()
+                .unwrap()
+                .contains("gemini-4-hydrogen-medium")
+        );
+        let result = json!({"childId":child,"model":"gemini-4-hydrogen-medium","next":"Use wait."});
+        let (card, _, _) = tool.finish(
+            "d",
+            &json!({"content_full":{"text":result.to_string()}}),
+            None,
+        );
+        let title = card["title"].as_str().unwrap();
+        assert!(
+            title.contains("antigravity")
+                && title.contains("d0165636")
+                && title.contains("Explain progress")
+        );
+        let text = card["content"][0]["content"]["text"].as_str().unwrap();
+        assert!(
+            text.contains(task) && text.contains("d0165636-6d48-41af") && !text.contains("childId")
+        );
+
+        let (tool, _) = Tool::start(
+            "w",
+            "mcp__acp__petal_wait",
+            &json!({"child_id":child,"timeout":10}),
+            Path::new("/project"),
+            None,
+            Default::default(),
+        );
+        let result = json!({"status":"completed","activities":[{"kind":"agent_message","data":{"text":"Final reply"}}],
+            "result":{"status":"completed","data":{"answer":"Final reply","api_key":"do-not-show"}},"nextAfter":2});
+        let (card, _, _) = tool.finish("w", &json!({"content":{"text":result.to_string()}}), None);
+        assert!(
+            card["title"]
+                .as_str()
+                .unwrap()
+                .contains("completed · 1 event")
+        );
+        let text = card["content"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.starts_with("**Final answer**"));
+        assert_eq!(text.matches("Final reply").count(), 1);
+        assert!(!text.contains("do-not-show"));
+    }
 
     #[test]
     fn compact_keeps_errors_and_disabled_previews_keep_text() {
@@ -386,7 +463,7 @@ mod tests {
         let long = json!("ä".repeat(500));
         assert!(tool.card(&long, false).1.contains("compact preview"));
         assert!(tool.card(&long, true).1.contains(long.as_str().unwrap()));
-        let (update, _) = tool.finish("t", &json!({"content":{"image":{"media_type":"image/png","data":"YWJj","text_fallback":"Screenshot"}}}), None);
+        let (update, _, _) = tool.finish("t", &json!({"content":{"image":{"media_type":"image/png","data":"YWJj","text_fallback":"Screenshot"}}}), None);
         assert!(update.to_string().contains("Screenshot"));
         assert!(!update.to_string().contains("YWJj"));
     }
@@ -408,7 +485,7 @@ mod tests {
                 None,
                 DisplayOptions::default(),
             );
-            let (update, _) = tool.finish("t", &result, None);
+            let (update, _, _) = tool.finish("t", &result, None);
             let wire: agent_client_protocol::v1::schema::SessionUpdate =
                 serde_json::from_value(update).unwrap();
             let wire = serde_json::to_value(wire).unwrap();

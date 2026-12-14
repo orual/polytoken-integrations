@@ -66,8 +66,7 @@ impl Launch {
         Ok(launch)
     }
 
-    async fn start(&self, cwd: &Path) -> Result<String> {
-        let mut command = Command::new("polytoken");
+    async fn start(&self, cwd: &Path, command: &mut Command) -> Result<String> {
         command
             .arg("--working-dir")
             .arg(cwd)
@@ -128,7 +127,12 @@ impl Launch {
         Ok(acp::ListSessionsResponse::new(sessions))
     }
 
-    async fn resume(&self, id: &str, cwd: &Path) -> Result<()> {
+    async fn resume(
+        &self,
+        id: &str,
+        cwd: &Path,
+        servers: &mut Vec<acp::McpServer>,
+    ) -> Result<Option<crate::mcp::Bridge>> {
         // Validate against the saved project before allowing `continue` to run
         // any project-specific startup logic.
         let row = self
@@ -137,44 +141,50 @@ impl Launch {
             .into_iter()
             .find(|row| row.session_id == id)
             .context("No matching session in this project")?;
-        if !row.is_live {
-            let output = Command::new("polytoken")
-                .args(["continue", "--no-attach", "--", id])
-                .stdin(std::process::Stdio::null())
-                .output()
-                .await?;
-            check_scratch_startup(&output)?;
-            ensure!(
-                output.status.success(),
-                "Could not resume {id}; check `polytoken sessions`"
-            );
-            ensure!(
-                started_id(std::str::from_utf8(&output.stdout)?)? == id,
-                "Unexpected resumed session"
-            );
+        if row.is_live {
+            return Ok(None);
         }
-        Ok(())
+        let mut command = Command::new("polytoken");
+        let bridge = crate::mcp::Bridge::prepare(&mut command, cwd, std::mem::take(servers))?;
+        let output = command
+            .args(["continue", "--no-attach", "--", id])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await?;
+        check_scratch_startup(&output)?;
+        ensure!(
+            output.status.success(),
+            "Could not resume {id}; check `polytoken sessions`"
+        );
+        ensure!(
+            started_id(std::str::from_utf8(&output.stdout)?)? == id,
+            "Unexpected resumed session"
+        );
+        Ok(bridge)
     }
 
     pub async fn connect(
         &self,
         cwd: &Path,
         requested: Option<&str>,
+        mut servers: Vec<acp::McpServer>,
     ) -> Result<(String, Daemon, Response)> {
         ensure!(
             cwd.is_absolute() && cwd.is_dir(),
             "Expected an absolute project directory"
         );
-        let id = match (requested, self.existing.as_ref()) {
-            (Some(id), _) => {
-                self.resume(id, cwd).await?;
-                id.to_owned()
+        let (id, bridge) = match (requested, self.existing.as_ref()) {
+            (Some(id), _) => (id.to_owned(), self.resume(id, cwd, &mut servers).await?),
+            (None, Some(id)) => (id.clone(), None),
+            (None, None) => {
+                let mut command = Command::new("polytoken");
+                let bridge =
+                    crate::mcp::Bridge::prepare(&mut command, cwd, std::mem::take(&mut servers))?;
+                (self.start(cwd, &mut command).await?, bridge)
             }
-            (None, Some(id)) => id.clone(),
-            (None, None) => self.start(cwd).await?,
         };
         let (daemon, events) = async {
-            let daemon = Daemon::attach(&id, cwd).await?;
+            let daemon = Daemon::attach(&id, cwd, bridge, servers).await?;
             if requested.is_none() && self.existing.is_none() {
                 Daemon::json(
                     daemon
@@ -261,6 +271,7 @@ fn credential(path: &Path) -> Result<String> {
 }
 
 pub struct Daemon {
+    _bridge: Option<crate::mcp::Bridge>,
     pub root: PathBuf,
     // Local to this adapter attachment; never mutate another client's preferences.
     pub display: tokio::sync::watch::Sender<crate::config::DisplayOptions>,
@@ -270,7 +281,12 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    async fn attach(id: &str, cwd: &Path) -> Result<Self> {
+    async fn attach(
+        id: &str,
+        cwd: &Path,
+        bridge: Option<crate::mcp::Bridge>,
+        servers: Vec<acp::McpServer>,
+    ) -> Result<Self> {
         let output = Command::new("polytoken")
             .args(["sessions", "--format", "json"])
             .output()
@@ -286,7 +302,8 @@ impl Daemon {
             cwd.is_absolute() && cwd.canonicalize()? == session.project_path.canonicalize()?,
             "Editor and Polytoken project roots must match"
         );
-        let daemon = Self {
+        let mut daemon = Self {
+            _bridge: bridge,
             root: cwd.canonicalize()?,
             display: tokio::sync::watch::Sender::new(Default::default()),
             client: Client::builder()
@@ -303,7 +320,70 @@ impl Daemon {
         };
         let health = daemon.get("/health").await?;
         ensure!(health["session_id"] == id, "Daemon session ID mismatch");
+        if let Some(bridge) = &mut daemon._bridge {
+            if bridge.publish(&health).is_err() {
+                eprintln!("Could not register MCP bridge for future reattachment");
+            }
+        } else if !servers.is_empty() {
+            match crate::mcp::Bridge::reclaim(cwd, servers, &health) {
+                Ok(Some((bridge, routes))) => {
+                    daemon._bridge = Some(bridge);
+                    daemon.reconnect_bridges(routes).await;
+                }
+                Ok(None) => {}
+                Err(_) => eprintln!("Could not reclaim MCP bridge; leaving existing servers alone"),
+            }
+        }
         Ok(daemon)
+    }
+
+    async fn reconnect_bridges(&self, routes: std::collections::BTreeSet<String>) {
+        if routes.is_empty() {
+            return;
+        }
+        let Ok(state) = self.get("/state").await else {
+            return;
+        };
+        let bridges = state["mcp_servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|server| {
+                let name = server["server_name"].as_str()?;
+                routes
+                    .contains(name)
+                    .then_some((name, server["status"].as_str()?))
+            })
+            .collect::<Vec<_>>();
+        let disabled = if bridges.iter().any(|(_, status)| *status == "disabled") {
+            tokio::time::timeout(Duration::from_secs(5), crate::history::disabled_mcp(self))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        } else {
+            None
+        };
+        for (name, status) in bridges {
+            let post = async |action: &str| {
+                self.control(Method::POST, &format!("/mcp/{name}/{action}"), None)
+                    .await
+            };
+            match status {
+                "connected" => {
+                    // A dead stdio pipe can still appear connected until the next call.
+                    if post("disconnect").await.is_err() {
+                        continue;
+                    }
+                }
+                "disconnected" => {}
+                // Fail closed when we couldn't verify the user's last choice.
+                "disabled" if disabled.as_ref().is_some_and(|names| !names.contains(name)) => {}
+                _ => continue,
+            }
+            if post("reconnect").await.is_err() {
+                eprintln!("Could not reconnect MCP bridge {name}");
+            }
+        }
     }
 
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {

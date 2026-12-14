@@ -67,6 +67,7 @@ struct Editor {
     process: Child,
     messages: mpsc::Receiver<Value>,
     updates: Vec<Value>,
+    titles: std::collections::HashMap<String, String>,
 }
 
 impl Drop for Editor {
@@ -79,8 +80,11 @@ impl Drop for Editor {
 
 impl Editor {
     fn open(project: &Project) -> Self {
-        let mut process = project
-            .command(env!("CARGO_BIN_EXE_polytoken-attach-acp"))
+        Self::launch(project.command(env!("CARGO_BIN_EXE_polytoken-attach-acp")))
+    }
+
+    fn launch(mut command: Command) -> Self {
+        let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -101,12 +105,27 @@ impl Editor {
             process,
             messages,
             updates: vec![],
+            titles: Default::default(),
         };
         editor.request(
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{"session":{"notices":{},"compaction":{}},"plan":{},"subagents":{},"elicitation":{"form":{}}}}),
         );
         editor
+    }
+
+    fn record_update(&mut self, msg: &Value) {
+        let params = &msg["params"];
+        let update = &params["update"];
+        if update["sessionUpdate"] == "session_info_update"
+            && let Some(title) = update["title"].as_str()
+        {
+            self.titles.insert(
+                params["sessionId"].as_str().unwrap().to_owned(),
+                title.to_owned(),
+            );
+        }
+        self.updates.push(update.clone());
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -119,16 +138,18 @@ impl Editor {
                 .recv_timeout(Duration::from_secs(20))
                 .expect("missing ACP reply");
             if msg["method"] == "session/update" {
-                self.updates.push(msg["params"]["update"].clone());
+                self.record_update(&msg);
             } else if msg["method"] == "elicitation/create" {
                 let review = &msg["params"];
                 if review["requestedSchema"]["properties"]["decision"]["oneOf"][0]["const"] == "no"
                 {
                     // Exercise confirmation without permitting external submissions.
                     let message = review["message"].as_str().unwrap();
-                    let approve = message.ends_with("/goal set fixture goal")
-                        || message.ends_with("/goal clear")
-                        || message.trim_end().ends_with("/export-session");
+                    assert!(
+                        message.ends_with("/goal clear") || message.trim_end().ends_with("/clear"),
+                        "unexpected confirmation: {message}"
+                    );
+                    let approve = message.ends_with("/goal clear");
                     let response = json!({"jsonrpc":"2.0","id":msg["id"],"result":{
                         "action":"accept","content":{"decision":if approve {"yes"} else {"no"}}
                     }});
@@ -150,9 +171,20 @@ impl Editor {
                 }});
                 writeln!(self.process.stdin.as_mut().unwrap(), "{response}").unwrap();
             } else if msg["method"] == "session/request_permission" {
-                // Only the fixture edit in the temporary project is expected.
                 let call = msg["params"]["toolCall"].to_string();
-                assert!(call.contains("sample.txt") || call.contains("sample.png"));
+                assert!(
+                    [
+                        "sample.txt",
+                        "sample.png",
+                        "mcp__petal__models",
+                        "mcp__petal__delegate",
+                        "mcp__petal__wait",
+                        "mcp__acp__fixture_probe"
+                    ]
+                    .iter()
+                    .any(|expected| call.contains(expected)),
+                    "{call}"
+                );
                 let response = json!({"jsonrpc":"2.0","id":msg["id"],"result":{
                     "outcome":{"outcome":"selected","optionId":"grant"}
                 }});
@@ -239,6 +271,20 @@ models:
                 continue;
             }
             let tools = payload["tools"].as_array().map_or(&[][..], Vec::as_slice);
+            if payload["messages"].to_string().contains("exercise MCP")
+                && !tools.is_empty()
+                && !tools.iter().any(|t| t["name"] == "_infer_title")
+            {
+                assert!(
+                    tools.iter().any(|t| t["name"] == "mcp__acp__fixture_probe"
+                        && t["description"]
+                            .as_str()
+                            .is_some_and(|d| d.contains("mcp__fixture__probe"))),
+                    "Missing original MCP name in the mock model's tool catalog"
+                );
+                assert!(tools.iter().any(|t| t["name"] == "mcp__petal__models"));
+                assert!(!tools.iter().any(|t| t["name"] == "mcp__acp__petal_models"));
+            }
             let response = if !reported_progress
                 && tools.iter().any(|t| t["name"] == "progress_update")
             {
@@ -266,6 +312,481 @@ models:
             );
         }
     });
+}
+
+#[test]
+fn mcp_bridge_without_an_adapter_has_no_tools() {
+    let project = Project(tempfile::tempdir().unwrap());
+    let mut child = project
+        .command(env!("CARGO_BIN_EXE_polytoken-attach-acp"))
+        .args(["--mcp-bridge", "--remaining"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    writeln!(input, "{}",json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}})).unwrap();
+    let reply: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    assert!(reply["result"]["capabilities"]["tools"].is_object());
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"tools/list","id":2})
+    )
+    .unwrap();
+    let reply: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    assert_eq!(reply["result"]["tools"], json!([]));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires polytoken and petal on PATH"]
+fn petal_model_route_selects_nondefault_model() {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    mock_model(root, vec![]);
+    let generated = project
+        .command(env!("CARGO_BIN_EXE_polytoken-attach-acp"))
+        .arg("--print-petal-config")
+        .output()
+        .unwrap();
+    assert!(generated.status.success());
+    let config = root.join("petal.toml");
+    fs::write(&config, generated.stdout).unwrap();
+    let mut command = project.command("petal");
+    command
+        .args([
+            "acp",
+            "polytoken/second",
+            "--account",
+            "polytoken",
+            "--config",
+        ])
+        .arg(config);
+    let mut editor = Editor::launch(command);
+    let new = editor.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let id = new["sessionId"].as_str().unwrap();
+    editor.request(
+        "session/prompt",
+        json!({"sessionId":id,"prompt":[{"type":"text","text":"/model"}]}),
+    );
+    let report = editor
+        .updates
+        .iter()
+        .filter_map(|u| u["content"]["text"].as_str())
+        .collect::<String>();
+    drop(editor);
+    let [_, _, native] = serde_json::from_str::<[String; 3]>(id).unwrap();
+    project.stop(&native);
+    assert!(report.contains("current: second"), "{report}");
+}
+
+#[test]
+#[ignore = "requires polytoken 0.10.3 and python3 on PATH; TEST_PETAL=1 uses real Petal"]
+fn mcp_bridge() {
+    exercise_bridge(
+        std::env::var_os("TEST_PETAL").is_some(),
+        false,
+        Restart::None,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Restart {
+    None,
+    Live,
+    LostRecord,
+    Disabled,
+}
+
+#[test]
+#[ignore = "requires polytoken and python3 on PATH"]
+fn reconnect_live_mcp_bridge() {
+    exercise_bridge(
+        std::env::var_os("TEST_PETAL").is_some(),
+        false,
+        Restart::Live,
+    );
+}
+
+#[test]
+#[ignore = "requires polytoken and python3 on PATH"]
+fn reconnect_missing_bridge_record() {
+    exercise_bridge(
+        std::env::var_os("TEST_PETAL").is_some(),
+        false,
+        Restart::LostRecord,
+    );
+}
+
+#[test]
+#[ignore = "requires polytoken and python3 on PATH"]
+fn reconnect_disabled_bridge() {
+    exercise_bridge(false, false, Restart::Disabled);
+}
+
+#[test]
+#[ignore = "requires polytoken, petal and python3 on PATH"]
+fn petal_journal_without_mcp_reads() {
+    exercise_bridge(true, true, Restart::None);
+}
+
+fn exercise_bridge(petal: bool, journal: bool, mode: Restart) {
+    let restart = mode != Restart::None;
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    let mut calls = vec![
+        ("mcp__petal__models", json!({})),
+        ("mcp__acp__fixture_probe", json!({"value":"round trip"})),
+    ];
+    if petal {
+        calls.push((
+            "mcp__petal__delegate",
+            json!({"model":"fixture/child","task":"Return the fixture reply"}),
+        ));
+    }
+    if petal && !journal {
+        calls.push((
+            "mcp__petal__wait",
+            json!({"child_id":r#"["polytoken","fixture/child","fixture-child"]"#,"timeout":5}),
+        ));
+        // Petal can publish the assistant message before the terminal result.
+        calls.push(("mcp__petal__wait", json!({"child_id":r#"["polytoken","fixture/child","fixture-child"]"#,"after":2,"timeout":5})));
+    }
+    mock_model(root, calls);
+    let exe = env!("CARGO_BIN_EXE_polytoken-attach-acp");
+    let path = root.join(".config/polytoken/config.yaml");
+    let bridge = include_str!("../mcp-bridge.example.yaml").replace(
+        "/absolute/path/to/polytoken-attach-acp",
+        &format!("{exe:?}"),
+    );
+    let config = format!("{}\n{bridge}", fs::read_to_string(&path).unwrap());
+    fs::write(&path, &config).unwrap();
+    let python = project
+        .command("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let python = std::str::from_utf8(&python.stdout).unwrap().trim();
+    let server = |name: &str, tool: &str| {
+        json!({
+        "name":name, "command":python, "env":[{"name":"FIXTURE_VALUE","value":"isolated"}],
+        "args":["-u","-c",r#"
+import json, os, sys
+name = sys.argv[1]
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    method = req['method']
+    result = {}
+    if method == 'initialize':
+        result = {'protocolVersion':req['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}
+    if method == 'tools/list':
+        result = {'tools':[{'name':name,'description':'Fixture','inputSchema':{'type':'object','properties':{'value':{'type':'string'}}}}]}
+    if method == 'tools/call':
+        assert req['params']['name'] == name
+        assert 'POLYTOKEN_ACP_SOCKET' not in os.environ
+        result = {'content':[{'type':'text','text':os.environ['FIXTURE_VALUE']+' '+name+' '+req['params']['arguments'].get('value','')}]}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}))
+"#,tool]})
+    };
+    let mut servers = vec![server("fixture", "probe")];
+    let file = root.join("petal.toml");
+    if petal {
+        let child = root.join("child.py");
+        fs::write(&child, r#"
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    method = req['method']
+    if method == 'initialize':
+        result = {'protocolVersion':1,'agentCapabilities':{}}
+    elif method == 'session/new':
+        result = {'sessionId':'fixture-child'}
+    elif method == 'session/prompt':
+        import time
+        update = {'sessionUpdate':'tool_call','toolCallId':'tool-1','title':'Check journal','status':'completed'}
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture-child','update':update}}),flush=True)
+        time.sleep(0.6)
+        update = {'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Petal child fixture reply'}}
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture-child','update':update}}))
+        result = {'stopReason':'end_turn'}
+    else:
+        result = {}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#).unwrap();
+        fs::write(
+            &file,
+            format!(
+                r#"[[accounts]]
+name = "polytoken"
+[[accounts.models]]
+id = "polytoken/default"
+command = [{exe:?}]
+[[accounts.models]]
+id = "fixture/child"
+command = [{python:?}, {child:?}]
+"#
+            ),
+        )
+        .unwrap();
+    } else {
+        servers.push(server("petal", "models"));
+    }
+    let open = || {
+        if petal {
+            let mut command = project.command("petal");
+            command
+                .args([
+                    "acp",
+                    "polytoken/default",
+                    "--account",
+                    "polytoken",
+                    "--config",
+                ])
+                .arg(&file);
+            Editor::launch(command)
+        } else {
+            Editor::open(&project)
+        }
+    };
+    let mut editor = open();
+    let new = editor.request("session/new", json!({"cwd":root,"mcpServers":servers}));
+    let id = new["sessionId"].as_str().unwrap();
+    if petal && !journal {
+        editor.request(
+            "session/set_config_option",
+            json!({"sessionId":id,"configId":"petal_monitoring","value":"mcp"}),
+        );
+    }
+    let prompt = |text: &str| json!({"sessionId":id,"prompt":[{"type":"text","text":text}]});
+    let connected = |editor: &mut Editor| {
+        let mut report = String::new();
+        for _ in 0..40 {
+            editor.request("session/prompt", prompt("/mcp"));
+            report = editor
+                .updates
+                .iter()
+                .filter_map(|u| u["content"]["text"].as_str())
+                .collect::<String>();
+            if report.contains("petal: connected") && report.contains("acp: connected") {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        eprintln!("MCP not ready: {report}");
+        false
+    };
+    let mut ready = connected(&mut editor);
+    if restart && ready {
+        let route = serde_json::from_str::<[String; 3]>(id).ok();
+        let native_id = route.as_ref().map_or(id, |r| &r[2]);
+        let pid = project.pid(native_id).unwrap();
+        if mode == Restart::Disabled {
+            editor.request("session/prompt", prompt("/mcp acp disable"));
+        }
+        drop(editor);
+        if mode == Restart::LostRecord {
+            let dir = root.join(format!("pt-acp-{}", unsafe { libc::geteuid() }));
+            let mut removed = false;
+            for f in fs::read_dir(dir).unwrap() {
+                let path = f.unwrap().path();
+                if path.extension().is_some_and(|e| e == "bridge") {
+                    fs::remove_file(path).unwrap();
+                    removed = true;
+                }
+            }
+            assert!(removed);
+        }
+        if matches!(mode, Restart::LostRecord | Restart::Disabled) {
+            // Trigger a failed stdio handshake without waiting for the two-minute
+            // keepalive. Unlike /disable, this doesn't record a manual choice.
+            let rows = project
+                .command("polytoken")
+                .args(["sessions", "--format", "json"])
+                .output()
+                .unwrap();
+            let rows: Vec<Value> = serde_json::from_slice(&rows.stdout).unwrap();
+            let row = rows.iter().find(|r| r["session_id"] == native_id).unwrap();
+            let secret: Value = serde_json::from_slice(
+                &fs::read(row["credential_file_path"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+            let base = format!("http://127.0.0.1:{}", row["port"]);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+                    for name in ["petal", "acp"] {
+                        if name == "acp" && mode == Restart::Disabled {
+                            continue;
+                        }
+                        for op in ["disconnect", "reconnect"] {
+                            client
+                                .post(format!("{base}/mcp/{name}/{op}"))
+                                .bearer_auth(secret["token"].as_str().unwrap())
+                                .send()
+                                .await
+                                .unwrap()
+                                .error_for_status()
+                                .unwrap();
+                        }
+                    }
+                    for _ in 0..50 {
+                        let state: Value = client
+                            .get(format!("{base}/state"))
+                            .bearer_auth(secret["token"].as_str().unwrap())
+                            .send()
+                            .await
+                            .unwrap()
+                            .json()
+                            .await
+                            .unwrap();
+                        if state["mcp_servers"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|entry| entry["status"] == "disabled")
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    panic!("Fixture did not reach disabled state")
+                });
+        }
+        for server in &mut servers {
+            server["env"][0]["value"] = json!("fresh");
+        }
+        editor = open();
+        editor.request(
+            "session/load",
+            json!({"cwd":root,"sessionId":id,"mcpServers":servers}),
+        );
+        assert_eq!(project.pid(native_id), Some(pid));
+        if mode == Restart::LostRecord {
+            editor.request("session/prompt", prompt("/mcp petal enable"));
+        }
+        if matches!(mode, Restart::LostRecord | Restart::Disabled) {
+            editor.request("session/prompt", prompt("/mcp"));
+            assert!(editor.updates.iter().any(|u| {
+                u["content"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("acp: disabled"))
+            }));
+            editor.request("session/prompt", prompt("/mcp acp enable"));
+        }
+        ready = connected(&mut editor);
+    }
+    if ready {
+        editor.request("session/prompt", prompt("exercise MCP"));
+    }
+    if journal && ready {
+        let until = std::time::Instant::now() + Duration::from_secs(4);
+        while !editor.updates.iter().any(|u| u["state"]["state"] == "idle") {
+            let Ok(msg) = editor
+                .messages
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+            else {
+                break;
+            };
+            editor.record_update(&msg);
+        }
+    }
+    let output = serde_json::to_string(&editor.updates).unwrap();
+    let activity = std::mem::take(&mut editor.updates);
+    if petal && ready {
+        editor.request("session/prompt", prompt("/subagents"));
+    }
+    let index = std::mem::take(&mut editor.updates);
+    let titles = std::mem::take(&mut editor.titles);
+    drop(editor);
+    let sessions = project
+        .command("polytoken")
+        .args(["sessions", "--format", "json"])
+        .output()
+        .unwrap();
+    for session in serde_json::from_slice::<Vec<Value>>(&sessions.stdout).unwrap() {
+        if session["project_path"] == json!(root) {
+            project.stop(session["session_id"].as_str().unwrap());
+        }
+    }
+    assert!(ready, "{output}");
+    if petal {
+        let child_id = activity
+            .iter()
+            .find(|u| u["sessionUpdate"] == "subagent_update" && u["state"]["state"] == "idle")
+            .and_then(|u| u["sessionId"].as_str())
+            .unwrap_or_else(|| panic!("Petal child did not complete: {output}"));
+        assert!(titles[child_id].starts_with("Petal · fixture/child · polytoken"));
+        if journal {
+            assert!(
+                activity
+                    .iter()
+                    .any(|u| u["sessionUpdate"] == "tool_call" && u["title"] == "Check journal")
+            );
+            assert!(!output.contains("mcp__petal__wait"));
+            assert_eq!(
+                activity
+                    .iter()
+                    .filter(|u| u["content"]["text"] == "fixture answer")
+                    .count(),
+                2,
+                "parent should still receive its completion wake"
+            );
+        }
+        assert!(activity.iter().any(
+            |u| u["sessionUpdate"] == "session_message" && u["recipientSessionId"] == child_id
+        ));
+        assert_eq!(
+            activity
+                .iter()
+                .filter(|u| u["content"]["text"]
+                    .as_str()
+                    .is_some_and(|s| s.trim() == "Petal child fixture reply"))
+                .count(),
+            1
+        );
+        assert!(
+            index
+                .iter()
+                .any(|u| u["content"].as_array().is_some_and(|items| items
+                    .iter()
+                    .any(|c| c["type"] == "session" && c["sessionId"] == child_id)))
+        );
+    }
+    assert!(
+        output.contains(if restart {
+            "fresh probe round trip"
+        } else {
+            "isolated probe round trip"
+        }),
+        "{output}"
+    );
+    assert!(
+        output.contains(if petal {
+            "polytoken/default"
+        } else if restart {
+            "fresh models"
+        } else {
+            "isolated models"
+        }),
+        "{output}"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), config);
+    assert!(!root.join(".polytoken").exists());
 }
 
 #[test]
@@ -495,11 +1016,13 @@ fn slash_commands() {
         ("/goal", "No active goal"),
         ("/version", "Daemon version"),
         ("/models", "mocktest"),
+        ("/model-refs mock", "@model:mocktest"),
         ("/model second", "second"),
         ("/model", "current: second"),
         ("/facet plan", "plan"),
         ("/facet execute", "execute"),
         ("/permissions", "Permission monitor"),
+        ("/permission standard", "Permission monitor: standard"),
         ("/plugins", "plugin"),
         ("/lsp", "Language servers"),
         ("/model-options", "Model request options"),
@@ -776,8 +1299,9 @@ fn delegation_links_and_progress() {
             .messages
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
-        editor.updates.push(msg["params"]["update"].clone());
+        editor.record_update(&msg);
     }
+    assert!(editor.titles[&child].starts_with("edge-case-review · critic"));
     assert!(editor.updates.iter().any(|u| {
         u["content"]["text"]
             .as_str()
@@ -820,6 +1344,7 @@ fn delegation_links_and_progress() {
         json!({"cwd":root,"mcpServers":[],"sessionId":id}),
     );
     let replay = link(&editor.updates);
+    assert_eq!(editor.titles[&child], "edge-case-review · critic");
     let child_replayed = editor
         .updates
         .iter()
