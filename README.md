@@ -5,10 +5,19 @@ Polytoken sessions**. Polytoken owns the conversation, model, tools and permissi
 editor is another client, not the owner of the daemon. Closing the adapter
 doesn't stop the daemon or cancel a running turn.
 
+## Build and install
+
+On x86-64 or ARM64 Linux, `nix build` produces
+`./result/bin/polytoken-attach-acp`. Use `nix profile install .` for a stable
+path in your profile, or `nix develop` for a Rust development shell.
+Without Nix, run `cargo install --locked --path .` to install with Cargo.
+Both builds use the `polytoken` CLI on the editor's `PATH`; the adapter
+doesn't bundle Polytoken or its configuration.
+
 ## Try it in Zed
 
-1. On Linux, build with `cargo build --locked`. Make sure `polytoken` is on
-   the editor's `PATH`. The adapter was tested with Polytoken 0.10.3.
+1. Install as above or build locally with `cargo build --locked` for the
+   debug path below. The adapter was tested with Polytoken 0.10.3.
 2. Complete Polytoken's normal setup in a terminal, including configuring a
    provider and model. No TUI or running session is required after setup.
 3. Merge this entry into `agent_servers` in Zed's settings, replacing the path:
