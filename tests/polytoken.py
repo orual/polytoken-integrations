@@ -120,6 +120,51 @@ class PolytokenModuleTest(unittest.TestCase):
             ],
         )
 
+    def test_petal_lists_one_history_for_all_model_routes(self):
+        names = [f"fixture/model-{i}" for i in range(60)]
+        (self.home / "catalogue.json").write_text(
+            json.dumps({"models": [{"name": name} for name in names]})
+        )
+        self.activate("integrated")
+        env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.binary.parent}:{os.environ['PATH']}",
+        }
+        with subprocess.Popen(
+            [MANIFEST["petal"], "acp", "--account", "polytoken"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env=env,
+        ) as proc:
+
+            def request(method, **params):
+                message = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": method,
+                    "params": params,
+                }
+                print(json.dumps(message), file=proc.stdin, flush=True)
+                reply = json.loads(proc.stdout.readline())
+                self.assertNotIn("error", reply)
+                return reply["result"]
+
+            request("initialize", protocolVersion=1, clientCapabilities={})
+            options = request("session/options")["configOptions"][0]["options"]
+            self.assertEqual(
+                {o["value"] for o in options},
+                {"polytoken/default", *("polytoken/" + name for name in names)},
+            )
+            page = request("session/list")
+            self.assertEqual(len(page["sessions"]), 1)
+            self.assertEqual(
+                json.loads(page["sessions"][0]["sessionId"]),
+                ["polytoken", "polytoken/default", "example"],
+            )
+            self.assertIsNone(page.get("nextCursor"))
+            self.assertEqual((self.home / "history-requests").read_text(), "list\n")
+
     def test_nested_merge_and_manual_update_settings_survive(self):
         manual = {
             "tui": {"theme": "light", "alternate-screen": "never"},

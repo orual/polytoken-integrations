@@ -36,6 +36,9 @@
     elif [[ "$*" = 'models --format json' ]]; then
       test -f "$HOME/.config/polytoken/config.yaml" || exit 1
       cat "$HOME/catalogue.json"
+    elif [[ "$*" = 'sessions --all --format json' ]]; then
+      echo list >> "$HOME/history-requests"
+      echo '[{"session_id":"example","project_path":"/tmp","last_activity_at":"2026-01-01T00:00:00Z","has_metadata":true,"is_live":false}]'
     else
       echo bootstrap-fixture
     fi
@@ -63,7 +66,11 @@
           {
             programs.petal = {
               enable = true;
-              settings.history.embeddings.model = "test-embedding";
+              settings.history.embeddings = {
+                provider = "openai-compatible";
+                base_url = "http://127.0.0.1:9/v1";
+                model = "test-embedding";
+              };
             };
             programs.zed-editor.enable = true;
           }
@@ -122,6 +129,7 @@
     inherit declared;
     filter = ../modules/polytoken/merge.jq;
     agents = homes.integrated.config.programs.zed-editor.userSettings.agent_servers;
+    petal = pkgs.lib.getExe homes.integrated.config.programs.petal.package;
     storeConfig = pkgs.writeText "polytoken-test-config.yaml" "{}";
   };
 in

@@ -25,6 +25,9 @@ const PAGE_SIZE: usize = 128;
 // Bound both requests and memory, even for a continuously growing session.
 const CHILD_PAGE_SIZE: usize = 256;
 const CHILD_MAX_ITEMS: usize = 4096;
+// Each location can cause the editor to load a buffer. Share this limit
+// across the entire session/load, not per page or per child.
+const REPLAY_SEARCH_LOCATIONS: usize = 50;
 
 #[derive(Default)]
 pub struct Children {
@@ -59,6 +62,7 @@ pub async fn replay(
     let images = history_images::rehydrate(daemon, id, pages.revision, pages.total, &items).await;
     // Fetch and validate every page before sending anything: a changing history
     // must not leave the client with a silently incomplete replay.
+    let mut remaining = REPLAY_SEARCH_LOCATIONS;
     let (notifications, children) = replay_updates_with_images(
         id,
         &items,
@@ -66,6 +70,7 @@ pub async fn replay(
         options,
         &images,
         session_dir.as_deref(),
+        &mut remaining,
     )?;
     for notification in notifications {
         crate::send_activity(client, notification)?;
@@ -85,6 +90,7 @@ pub async fn replay(
                 },
                 &HashMap::new(),
                 session_dir.as_deref(),
+                &mut remaining,
             )?;
             for notification in notifications {
                 crate::send_activity(client, notification)?;
@@ -263,6 +269,7 @@ fn replay_updates(
         },
         &HashMap::new(),
         None,
+        &mut { REPLAY_SEARCH_LOCATIONS },
     )
 }
 
@@ -273,6 +280,7 @@ fn replay_updates_with_images(
     options: ReplayOptions,
     images: &HashMap<usize, Value>,
     session_dir: Option<&std::path::Path>,
+    remaining: &mut usize,
 ) -> Result<(Vec<SessionNotification>, Children)> {
     let ReplayOptions {
         native_children,
@@ -368,8 +376,12 @@ fn replay_updates_with_images(
                     if let Some((card, tool)) = call_id.and_then(|id| calls.remove(id)) {
                         let delegation = tool.delegation(result);
                         let job = tool.job().map(str::to_owned);
-                        let (mut finished, message, petal) =
-                            tool.finish(&card, result, session_dir);
+                        let (mut finished, message, petal) = tool.finish_with_replay(
+                            &card,
+                            result,
+                            session_dir,
+                            Some((root, remaining)),
+                        );
                         if native_children {
                             if let Some(event) = petal {
                                 for mut notification in children.petal.observe(
@@ -469,6 +481,7 @@ mod tests {
             ReplayOptions::default(),
             &images,
             None,
+            &mut { REPLAY_SEARCH_LOCATIONS },
         )
         .unwrap();
         let wire: Vec<Value> = notifications
@@ -478,6 +491,37 @@ mod tests {
         assert_eq!(wire[0]["update"]["content"]["data"], "YWJj");
         assert_eq!(wire[1]["update"]["content"]["text"], "describe");
         assert!(!format!("{wire:?}").contains("/private"));
+    }
+
+    #[test]
+    fn replay_shares_search_budget_and_never_partially_links_a_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.rs"), "a").unwrap();
+        std::fs::write(root.join("b.rs"), "b").unwrap();
+        let replay = |session: &str, text: &str, remaining: &mut usize| {
+            let items = [
+                json!({"type":"assistant","blocks":[{"type":"tool_use","id":"1","name":"glob","input":{"pattern":"*.rs"}}]}),
+                json!({"type":"tool_result","call_id":"1","content":{"text":text}}),
+            ];
+            let (updates, _) = replay_updates_with_images(
+                session,
+                &items,
+                root,
+                ReplayOptions::default(),
+                &HashMap::new(),
+                None,
+                remaining,
+            )
+            .unwrap();
+            let done = serde_json::to_value(updates.last().unwrap()).unwrap();
+            done["update"]["locations"].as_array().map_or(0, Vec::len)
+        };
+        let mut remaining = 3;
+        assert_eq!(replay("parent", "a.rs\nb.rs", &mut remaining), 2);
+        assert_eq!(replay("child", "a.rs\nb.rs", &mut remaining), 0);
+        assert_eq!(replay("child", "b.rs", &mut remaining), 1);
+        assert_eq!(replay("child", "a.rs", &mut remaining), 0);
     }
 
     #[test]
@@ -499,6 +543,7 @@ mod tests {
             ReplayOptions::default(),
             &HashMap::new(),
             Some(std::path::Path::new("/session")),
+            &mut { REPLAY_SEARCH_LOCATIONS },
         )
         .unwrap();
         let wire = serde_json::to_value(updates).unwrap();

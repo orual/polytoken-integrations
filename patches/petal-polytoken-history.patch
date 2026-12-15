@@ -1,0 +1,18 @@
+Polytoken's --model selects a new session's model, not a history namespace.
+Deduplicate just the generated commands when enumerating editor history.
+Leave route commands, accounts, pagination and other adapter flags intact.
+
+--- a/internal/proxy/editor_history.go
++++ b/internal/proxy/editor_history.go
+@@ -7,1 +7,2 @@
+-	"maps"
++	"maps"
++	"path/filepath"
+@@ -27,1 +28,6 @@
+-			key, _ := json.Marshal(args)
++			if len(args) == 3 && filepath.Base(args[0]) == "polytoken-attach-acp" &&
++				args[1] == "--model" && model == "polytoken/"+args[2] &&
++				slices.Equal(a.Models["polytoken/default"], args[:1]) {
++				continue
++			}
++			key, _ := json.Marshal(args)

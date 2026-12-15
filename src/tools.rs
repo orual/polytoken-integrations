@@ -81,6 +81,67 @@ fn kind(name: &str) -> &'static str {
     }
 }
 
+// Zed opens each ACP location as a buffer, creating a worktree and recursive
+// watches for external directories. Never advertise a search root as a file.
+fn location(path: &Path) -> Option<Value> {
+    (path.is_absolute() && path.is_file()).then(|| json!({"path":path}))
+}
+
+fn search_locations(root: &Path, name: &str, text: &str, budget: Option<&mut usize>) -> Vec<Value> {
+    const LIMIT: usize = 10;
+    let (results, notes) = crate::presentation::search_output(text);
+    // Decide before doing any filesystem work, not after opening ten files.
+    let rows = results.lines().take(LIMIT + 1).count();
+    if !notes.is_empty() || rows > LIMIT {
+        return vec![];
+    }
+    // Charge candidates, not just successes, so replaying stale paths can't
+    // trigger an unbounded number of filesystem probes.
+    if let Some(remaining) = budget {
+        if rows > *remaining {
+            return vec![];
+        }
+        *remaining -= rows;
+    }
+    results
+        .lines()
+        .filter_map(|row| {
+            let (path, line) = if name == "grep" {
+                // Native matches use path:line:column:text; context lines don't.
+                let mut parts = row.splitn(4, ':');
+                let path = parts.next()?;
+                let line = parts.next()?.parse::<u32>().ok()?;
+                let column = parts.next()?.parse::<u32>().ok()?;
+                parts.next()?;
+                if line == 0 || column == 0 {
+                    return None;
+                }
+                (path, Some(line))
+            } else {
+                (row, None)
+            };
+            // Results are project-relative even when searching from a subdirectory.
+            let path = root.join(path);
+            if !path.starts_with(root)
+                || path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                return None;
+            }
+            let canonical = path.canonicalize().ok()?;
+            if !canonical.starts_with(root) {
+                return None;
+            }
+            let mut file = location(&canonical)?;
+            if let Some(line) = line {
+                file["line"] = json!(line);
+            }
+            Some(file)
+        })
+        .collect()
+}
+
 fn paths(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
     if name.starts_with("scratch_") || !cwd.is_absolute() {
         return vec![];
@@ -105,9 +166,7 @@ fn paths(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
                 }
             }
         }
-    } else if name.starts_with("file_")
-        || matches!(name, "grep" | "glob" | "lsp" | "flag_important")
-    {
+    } else if name.starts_with("file_") || matches!(name, "lsp" | "flag_important") {
         match &input["path"] {
             Value::String(path) => add(path),
             Value::Array(items) => items.iter().filter_map(Value::as_str).for_each(add),
@@ -119,6 +178,7 @@ fn paths(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
 
 pub struct Tool {
     display: DisplayOptions,
+    live_root: Option<PathBuf>,
     name: String,
     input: Value,
     before: Vec<crate::snapshot::Snapshot>,
@@ -130,8 +190,18 @@ fn text_content(body: String) -> Value {
 
 impl Tool {
     fn card(&self, output: &Value, failed: bool) -> (String, String) {
-        let (mut title, mut body) =
-            crate::presentation::card(&self.name, &detail(&self.input), output);
+        let input = detail(&self.input);
+        let (mut title, mut body) = if matches!(self.name.as_str(), "glob" | "grep") {
+            crate::presentation::search_card(
+                &self.name,
+                &input,
+                output,
+                self.live_root.is_none(),
+                failed,
+            )
+        } else {
+            crate::presentation::card(&self.name, &input, output)
+        };
         if failed && self.name.starts_with("mcp__") {
             title.push_str(" · failed");
         }
@@ -196,9 +266,16 @@ impl Tool {
         live_root: Option<&Path>,
         display: DisplayOptions,
     ) -> (Self, Value) {
-        let locations = paths(name, input, cwd);
+        // Never open historical tool inputs. Only bounded search results
+        // are eligible for replay locations, once the result is available.
+        let targets = if live_root.is_some() {
+            paths(name, input, cwd)
+        } else {
+            Vec::new()
+        };
         let mut tool = Self {
             name: name.to_owned(),
+            live_root: live_root.map(Path::to_owned),
             input: input.clone(),
             before: Vec::new(),
             display,
@@ -207,7 +284,7 @@ impl Tool {
         let mut update = json!({
             "sessionUpdate":"tool_call","toolCallId":id,"name":name,"title":title,
             "kind":kind(name),"status":"in_progress",
-            "locations":locations.iter().map(|path| json!({"path":path})).collect::<Vec<_>>()
+            "locations":targets.iter().filter_map(|path| location(path)).collect::<Vec<_>>()
         });
         if !body.trim().is_empty() {
             update["content"] = text_content(body);
@@ -220,7 +297,7 @@ impl Tool {
                 | "file_edit_hashline"
                 | "file_delete"
                 | "patch_edit",
-            ) => locations
+            ) => targets
                 .iter()
                 .take(16)
                 .filter_map(|path| crate::snapshot::Snapshot::capture(root, path))
@@ -287,6 +364,16 @@ impl Tool {
         result: &Value,
         session_dir: Option<&Path>,
     ) -> (Value, Option<Value>, Option<crate::petal::Observation>) {
+        self.finish_with_replay(id, result, session_dir, None)
+    }
+
+    pub fn finish_with_replay(
+        self,
+        id: &str,
+        result: &Value,
+        session_dir: Option<&Path>,
+        replay: Option<(&Path, &mut usize)>,
+    ) -> (Value, Option<Value>, Option<crate::petal::Observation>) {
         let failed = result["is_error"] == true;
         let mut update = json!({"sessionUpdate":"tool_call_update","toolCallId":id,
             "status": if failed {"failed"} else {"completed"}});
@@ -294,8 +381,10 @@ impl Tool {
             .as_str()
             .map(Path::new)
             .filter(|p| p.is_absolute());
-        if let Some(path) = target {
-            update["locations"] = json!([{"path":path}]);
+        if self.live_root.is_some()
+            && let Some(file) = target.and_then(location)
+        {
+            update["locations"] = json!([file]);
         }
         let display = result
             .get("content_full")
@@ -332,8 +421,10 @@ impl Tool {
         } else {
             self.file_result(&output, target, session_dir)
                 .and_then(|(label, path)| {
-                    if path.is_absolute() {
-                        update["locations"] = json!([{"path":path}]);
+                    if self.live_root.is_some()
+                        && let Some(file) = location(&path)
+                    {
+                        update["locations"] = json!([file]);
                     }
                     let link = crate::presentation::file_link(path.to_str()?);
                     Some(json!({"sessionUpdate":"agent_message_chunk","content":{
@@ -343,6 +434,22 @@ impl Tool {
         };
         let (title, body) = self.card(&output, failed);
         update["title"] = Value::String(title);
+        if !failed
+            && matches!(self.name.as_str(), "glob" | "grep")
+            && let Some(text) = output.as_str()
+        {
+            let locations = match replay {
+                Some((root, budget)) => search_locations(root, &self.name, text, Some(budget)),
+                None => self
+                    .live_root
+                    .as_deref()
+                    .map(|root| search_locations(root, &self.name, text, None))
+                    .unwrap_or_default(),
+            };
+            if !locations.is_empty() {
+                update["locations"] = Value::Array(locations);
+            }
+        }
         if !failed {
             let mut content: Vec<_> = self
                 .before
@@ -386,6 +493,176 @@ impl Tool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_searches_link_files_but_never_expand_large_or_partial_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let names = (1..=11).map(|n| format!("file{n}.rs")).collect::<Vec<_>>();
+        for name in &names {
+            std::fs::write(root.join(name), "example\n").unwrap();
+        }
+        let finish = |name: &str, text: &str, live: bool| {
+            let (tool, start) = Tool::start(
+                "call",
+                name,
+                &json!({"path":root,"pattern":"example"}),
+                &root.join("subdir"),
+                live.then_some(root),
+                Default::default(),
+            );
+            assert_eq!(start["locations"], json!([]));
+            let mut budget = 50;
+            let (done, _, _) = tool.finish_with_replay(
+                "call",
+                &json!({"content":{"text":text}}),
+                None,
+                (!live).then_some((root, &mut budget)),
+            );
+            serde_json::from_value::<agent_client_protocol::v1::schema::SessionUpdate>(
+                done.clone(),
+            )
+            .unwrap();
+            done
+        };
+        let ten = names[..10].join("\n");
+        assert_eq!(
+            finish("glob", &ten, true)["locations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
+        assert_eq!(
+            finish("glob", &ten, false)["locations"],
+            finish("glob", &ten, true)["locations"]
+        );
+        let large = finish("glob", &names.join("\n"), true);
+        assert!(large["locations"].is_null());
+        assert!(
+            large["content"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("file11.rs")
+        );
+        let hits = "file1.rs:3:2:example: text\nfile1.rs-4-context\nfile2.rs:42:1:example";
+        assert_eq!(
+            finish("grep", hits, true)["locations"],
+            json!([
+                {"path":root.join("file1.rs"),"line":3},{"path":root.join("file2.rs"),"line":42}
+            ])
+        );
+        assert_eq!(
+            finish("grep", hits, false)["locations"],
+            finish("grep", hits, true)["locations"]
+        );
+        assert!(
+            finish(
+                "grep",
+                &format!("{hits}\n\n(results truncated at 2 matches)"),
+                true
+            )["locations"]
+                .is_null()
+        );
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("outside")).unwrap();
+        assert!(
+            search_locations(
+                root,
+                "glob",
+                &format!("outside\n.\n{}", outside.path().display()),
+                None,
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_previews_keep_scope_and_limits_without_opening_results() {
+        let input = json!({"pattern":"**/*.rs","path":["/nix/store","lib"]});
+        let mut output = (1..=30)
+            .map(|i| format!("src/file{i}.rs"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        output.push_str(
+            "\n\n(12 more results not shown)\n\nwalk budget exhausted; results are partial",
+        );
+        for live in [Some(Path::new("/project")), None] {
+            let (tool, start) = Tool::start(
+                "g",
+                "glob",
+                &input,
+                Path::new("/project"),
+                live,
+                Default::default(),
+            );
+            assert_eq!(start["locations"], json!([]));
+            let (done, _, _) = tool.finish("g", &json!({"content":{"text":output}}), None);
+            let title = done["title"].as_str().unwrap();
+            let text = done["content"][0]["content"]["text"].as_str().unwrap();
+            assert!(
+                title.contains("**/*.rs")
+                    && title.contains("30 files")
+                    && title.contains("partial")
+            );
+            assert!(text.contains("/nix/store\nlib") && text.contains("src/file20.rs"));
+            assert!(text.contains("12 more results") && text.contains("walk budget exhausted"));
+            assert_eq!(text.contains("src/file21.rs"), live.is_some());
+            assert_eq!(text.contains("preview shortened"), live.is_none());
+            assert!(done.get("locations").is_none());
+        }
+    }
+
+    #[test]
+    fn replay_bounds_long_grep_lines_on_character_boundaries() {
+        let (tool, _) = Tool::start(
+            "g",
+            "grep",
+            &json!({"pattern":["alpha","beta"],"include":"*.rs"}),
+            Path::new("/project"),
+            None,
+            Default::default(),
+        );
+        let (title, body) = tool.card(&json!("界".repeat(5000)), false);
+        assert!(title.contains("alpha | beta") && body.contains("*.rs"));
+        assert!(body.contains("preview shortened") && body.len() < 4500);
+    }
+
+    #[test]
+    fn only_live_file_tools_open_regular_files() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path();
+        std::fs::write(cwd.join("source.rs"), "").unwrap();
+        std::os::unix::fs::symlink(cwd, cwd.join("linked-dir")).unwrap();
+        for live in [Some(cwd), None] {
+            for name in ["glob", "grep", "file_read"] {
+                let (_, card) = Tool::start(
+                    "call",
+                    name,
+                    &json!({"path":[cwd, "linked-dir", "missing", "source.rs"]}),
+                    cwd,
+                    live,
+                    Default::default(),
+                );
+                if name == "file_read" && live.is_some() {
+                    assert_eq!(card["locations"], json!([{"path":cwd.join("source.rs")}]));
+                } else {
+                    assert_eq!(card["locations"], json!([]));
+                }
+            }
+            let (tool, card) = Tool::start(
+                "call",
+                "flag_important",
+                &json!({"path":cwd,"mode":"referenced"}),
+                cwd,
+                live,
+                Default::default(),
+            );
+            assert_eq!(card["locations"], json!([]));
+            let (done, _, _) = tool.finish("call", &json!({"write_target":cwd}), None);
+            assert!(done.get("locations").is_none());
+        }
+    }
 
     #[test]
     fn petal_cards_decode_delegation_and_activity_in_normal_mode() {

@@ -166,6 +166,102 @@ pub fn file_link(path: &str) -> String {
     }
 }
 
+fn search_values(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(s) => vec![s],
+        Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Polytoken appends up to two notices: a result cap and a walk budget.
+pub fn search_output(text: &str) -> (&str, &str) {
+    let mut results = text.trim_end_matches('\n');
+    for _ in 0..2 {
+        let Some((before, note)) = results.rsplit_once("\n\n") else {
+            break;
+        };
+        if note.len() < 100
+            && !note.contains('\n')
+            && (note == "walk budget exhausted; results are partial"
+                || note.starts_with("(results truncated at ")
+                || note.ends_with(" more results not shown)"))
+        {
+            results = before.trim_end_matches('\n');
+        } else {
+            break;
+        }
+    }
+    (results, text[results.len()..].trim())
+}
+
+pub fn search_card(
+    name: &str,
+    input: &Value,
+    output: &Value,
+    replay: bool,
+    failed: bool,
+) -> (String, String) {
+    let patterns = search_values(&input["pattern"]);
+    let roots = search_values(&input["path"]);
+    let mut title = format!("{name}: {}", first_line(&patterns.join(" | "), 72));
+    if let Some(root) = roots.first() {
+        title.push_str(&format!(" in {}", first_line(root, 48)));
+        if roots.len() > 1 {
+            title.push_str(&format!(" +{}", roots.len() - 1));
+        }
+    }
+    let mut body = format!("**Pattern**\n\n{}", code(&patterns.join("\n")));
+    if !roots.is_empty() {
+        body.push_str(&format!("\n\n**Search in**\n\n{}", code(&roots.join("\n"))));
+    }
+    let options = fields(input, &["pattern", "path"]);
+    if !options.is_empty() {
+        body.push_str(&format!("\n\n{options}"));
+    }
+    if output.is_null() {
+        return (title, body);
+    }
+    let text = readable(output);
+    let (results, notes) = search_output(&text);
+    let count = results.lines().count();
+    let unit = if name == "glob" {
+        "file"
+    } else {
+        "result line"
+    };
+    let summary = format!("{count} {unit}{}", if count == 1 { "" } else { "s" });
+    if failed {
+        title.push_str(" · failed");
+        body.push_str("\n\n**Error**");
+    } else {
+        title.push_str(&format!(" · {summary}"));
+        if !notes.is_empty() {
+            title.push_str(" (partial)");
+        }
+        body.push_str(&format!("\n\n**Returned: {summary}**"));
+    }
+    let preview = if replay {
+        let end = results
+            .match_indices('\n')
+            .nth(19)
+            .map_or(results.len(), |(i, _)| i);
+        &results[..results.floor_char_boundary(end.min(4096))]
+    } else {
+        results
+    };
+    if !preview.is_empty() {
+        body.push_str(&format!("\n\n{}", code(preview)));
+    }
+    if preview.len() < results.len() {
+        body.push_str("\n\n… Replay preview shortened.");
+    }
+    if !notes.is_empty() {
+        body.push_str(&format!("\n\n{}", code(notes)));
+    }
+    (title, body)
+}
+
 pub fn card(name: &str, input: &Value, output: &Value) -> (String, String) {
     if let Some(tool) = crate::petal::tool_name(name)
         && let Some(card) = crate::petal::card(tool, input, output)
@@ -270,15 +366,12 @@ pub fn card(name: &str, input: &Value, output: &Value) -> (String, String) {
         }
     };
     if !result.is_null() {
-        let rendered = if (name.starts_with("shell_")
-            || name.starts_with("file_read")
-            || matches!(name, "grep" | "glob"))
-            && !text.is_empty()
-        {
-            code(text)
-        } else {
-            readable(result)
-        };
+        let rendered =
+            if (name.starts_with("shell_") || name.starts_with("file_read")) && !text.is_empty() {
+                code(text)
+            } else {
+                readable(result)
+            };
         if !rendered.is_empty() {
             if !body.trim().is_empty() {
                 body.push_str("\n\n---\n\n");

@@ -1240,6 +1240,61 @@ fn transient_provider_failure() {
 
 #[test]
 #[ignore = "requires polytoken 0.10.3 on PATH"]
+fn small_searches_link_the_same_files_live_and_on_replay() {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    fs::write(root.join("sample.txt"), "first\nneedle\n").unwrap();
+    mock_model(
+        root,
+        vec![
+            ("glob", json!({"path":".","pattern":"sample.txt"})),
+            (
+                "grep",
+                json!({"path":".","include":"*.txt","pattern":"needle"}),
+            ),
+        ],
+    );
+    let mut editor = Editor::open(&project);
+    let new = editor.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let id = new["sessionId"].as_str().unwrap();
+    editor.request(
+        "session/prompt",
+        json!({"sessionId":id,"prompt":[{"type":"text","text":"Find the needle in sample.txt"}]}),
+    );
+    let live = std::mem::take(&mut editor.updates);
+    editor.request(
+        "session/load",
+        json!({"sessionId":id,"cwd":root,"mcpServers":[]}),
+    );
+    let replay = std::mem::take(&mut editor.updates);
+    drop(editor);
+    project.stop(id);
+    let locations = |updates: &[Value]| {
+        updates
+            .iter()
+            .filter_map(|u| u["locations"].as_array())
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        locations(&live),
+        vec![
+            json!({"path":root.join("sample.txt")}),
+            json!({"path":root.join("sample.txt"),"line":2})
+        ],
+        "{live:?}"
+    );
+    assert_eq!(locations(&replay), locations(&live));
+    assert!(
+        replay
+            .iter()
+            .any(|u| u["content"].to_string().contains("sample.txt:2:1:needle"))
+    );
+}
+
+#[test]
+#[ignore = "requires polytoken 0.10.3 on PATH"]
 fn pinned_files() {
     let project = Project(tempfile::tempdir().unwrap());
     let root = project.0.path();

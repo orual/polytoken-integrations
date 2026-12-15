@@ -71,6 +71,11 @@ installer or updater at activation; the adapters themselves are Nix-built.
   rather than writing an empty list. Keep `programs.petal.mutableSettings`
   enabled and leave `programs.petal.settings.accounts` unset if you maintain
   other accounts manually: Petal's own settings merge replaces declared arrays.
+  The integration defaults `programs.petal.package` to this flake's `petal`
+  build. It lists the shared Polytoken history once per account instead of
+  starting an adapter for each generated `--model` route. All picker and
+  delegation targets remain available; selecting a route can still start a
+  backend. An explicit `programs.petal.package` overrides this default.
 - `acp.zed.enable` adds `Polytoken` and, with Petal enabled, `Petal` to
   `programs.zed-editor.userSettings.agent_servers`. Leave it off if you
   manage Zed manually. `acp.petal.projectMemory` adds `--project-memory`
@@ -403,7 +408,17 @@ HTTP and SSE server definitions are not supported.
   subagent prompts, model overrides and question answers. Treat the editor
   transcript as sensitive: common credential keys are masked, but commands,
   output and file contents can still contain secrets.
-- File tools report locations. For live edits the adapter samples up to 16
+- `glob` and `grep` show the pattern, search roots, returned file or line
+  count and output in the card. Replays preview up to 20 lines or 4 KiB per
+  search and retain Polytoken's truncation and partial-walk notices.
+  Complete searches with at most 10 result lines also link to regular
+  files inside the project, including matched line numbers for `grep`.
+  Replay shares a budget of 50 candidate lines across the thread and its
+  children. Cards that don't fit, larger searches and partial results stay
+  text-only. Search roots
+  are never ACP locations: Zed would scan external directories as hidden worktrees.
+- Other file tools report locations only for existing regular files during
+  live turns. For live edits the adapter samples up to 16
   in-project text files (256 KiB each) before and after an operation and
   sends native ACP diffs when possible. It does not write to editor buffers.
   Concurrent edits can affect the snapshots. Without a complete snapshot,

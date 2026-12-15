@@ -48,6 +48,18 @@
   in {
     packages = forLinux (system: rec {
       polytoken-attach-acp = package nixpkgs.legacyPackages.${system};
+      petal = inputs.petal.packages.${system}.petal.overrideAttrs (old: {
+        patches = (old.patches or []) ++ [./patches/petal-polytoken-history.patch];
+        # The property test's deadline includes seeding five SQLite archives
+        # and starting fixture subprocesses. Allow for slow build volumes.
+        preCheck =
+          (old.preCheck or "")
+          + ''
+            substituteInPlace internal/livesession/project_lifecycle_fuzz_test.go \
+              --replace-fail 'context.WithTimeout(t.Context(), 3*time.Second)' \
+                'context.WithTimeout(t.Context(), 15*time.Second)'
+          '';
+      });
       petal-acp =
         polytoken-attach-acp
         // {

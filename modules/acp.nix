@@ -1,6 +1,7 @@
 self: {
   config,
   lib,
+  options,
   pkgs,
   ...
 }: let
@@ -78,6 +79,11 @@ in {
         petal = bridge ["--server" "petal"];
         acp = bridge ["--remaining" "petal"];
       };
+    })
+    (lib.optionalAttrs (options.programs ? petal) {
+      programs.petal.package = lib.mkIf cfg.petal.enable (
+        lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.petal
+      );
     })
     (lib.mkIf cfg.petal.enable {
       home.activation.polytokenPetal = lib.hm.dag.entryAfter ["polytokenBootstrap" "petalSettings"] (
