@@ -16,9 +16,42 @@
     "config.yml"
   ];
   binaryPath = "${config.home.homeDirectory}/.local/bin/polytoken";
+  declared = cfg.settings.mcp_servers or {};
+  shared =
+    if cfg.enableMcpIntegration && config.programs.mcp.enable
+    then
+      lib.filterAttrs (_: server: lib.hm.mcp.resolveEnabled server != false)
+      (removeAttrs config.programs.mcp.servers (cfg.excludedMcpServers ++ builtins.attrNames declared))
+    else {};
+  settings =
+    cfg.settings
+    // lib.optionalAttrs (shared != {}) {
+      mcp_servers = declared // lib.mapAttrs (import ./mcp.nix {inherit lib pkgs;}) shared;
+    };
+  # Never carry credentials or arguments from a previous server into a
+  # new shared command or URL of the same name.
+  merge =
+    builtins.readFile ./merge.jq
+    + lib.optionalString (shared != {}) ''
+      | reduce (${builtins.toJSON (builtins.attrNames shared)}[]) as $name
+          (.; .mcp_servers[$name] = $static.mcp_servers[$name])
+    '';
 in {
   options.programs.polytoken = {
     enable = lib.mkEnableOption "Polytoken";
+    enableMcpIntegration = lib.mkEnableOption ''
+      importing enabled stdio and HTTP servers from programs.mcp.servers.
+      Explicit programs.polytoken.settings.mcp_servers entries win by name
+    '';
+    excludedMcpServers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [];
+      example = ["exa" "tavily"];
+      description = ''
+        Shared server names to skip when importing programs.mcp.servers.
+        Explicit Polytoken settings and other clients are unaffected.
+      '';
+    };
     settings = lib.mkOption {
       type = yaml.type;
       default = {};
@@ -38,7 +71,7 @@ in {
   };
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
-    (lib.mkIf (cfg.settings != {}) {
+    (lib.mkIf (settings != {}) {
       home.activation.checkPolytokenConfig = lib.hm.dag.entryBefore ["writeBoundary"] ''
         for other in ${lib.escapeShellArgs (map (name: "${configDirectory}/${name}") otherConfigNames)}; do
           if [[ -e "$other" || -L "$other" ]]; then
@@ -54,8 +87,8 @@ in {
           empty = "{}";
           mode = "600";
           path = configPath;
-          staticSettings = yaml.generate "polytoken-settings.yaml" cfg.settings;
-          jqOperation = builtins.readFile ./merge.jq;
+          staticSettings = yaml.generate "polytoken-settings.yaml" settings;
+          jqOperation = merge;
         }
       );
     })
@@ -63,7 +96,7 @@ in {
       home.sessionPath = ["${config.home.homeDirectory}/.local/bin"];
       home.activation.polytokenBootstrap =
         lib.hm.dag.entryAfter
-        (["writeBoundary"] ++ lib.optional (cfg.settings != {}) "polytokenSettings")
+        (["writeBoundary"] ++ lib.optional (settings != {}) "polytokenSettings")
         ''
           target=${lib.escapeShellArg binaryPath}
           if [[ -e "$target" || -L "$target" ]]; then

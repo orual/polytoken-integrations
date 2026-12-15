@@ -47,6 +47,41 @@
     INSTALLER
   '';
   testPkgs = pkgs // {curl = installerCurl;};
+  shared = {
+    enable = true;
+    servers = {
+      local = {
+        command = "example";
+        args = ["--format" "$HOME" "$(literal)"];
+        env = {
+          MODE = "test";
+          API_KEY = "{env:LOCAL_KEY}";
+        };
+      };
+      wrapped = {
+        command = "${pkgs.coreutils}/bin/printenv";
+        args = ["TEST_TOKEN"];
+        env.TEST_TOKEN.file = "runtime-token";
+      };
+      remote = {
+        url = "https://example.org/mcp";
+        type = "http";
+        headers = {
+          Authorization = "Bearer {env:REMOTE_TOKEN}";
+          X-Client = "polytoken";
+        };
+      };
+      off = {
+        command = "disabled";
+        enabled = false;
+      };
+      skipped = {
+        url = "https://example.org/unused";
+        type = "sse";
+        disabled = true;
+      };
+    };
+  };
   mkHome = options:
     inputs.home-manager.lib.homeManagerConfiguration {
       pkgs = testPkgs;
@@ -58,7 +93,8 @@
             home.username = "polytoken-test";
             home.homeDirectory = "/@POLYTOKEN_TEST_HOME@";
             home.stateVersion = "24.11";
-            programs.polytoken = options;
+            programs.mcp = options.mcp or {};
+            programs.polytoken = removeAttrs options ["mcp"];
           }
         ]
         ++ pkgs.lib.optionals (options.acp.petal.enable or false) [
@@ -95,6 +131,31 @@
     };
     integrated = mkHome {
       enable = true;
+      enableMcpIntegration = true;
+      excludedMcpServers = ["exa" "tavily"];
+      settings.integrations.search.providers = {
+        exa.enabled = true;
+        tavily.enabled = true;
+      };
+      mcp = {
+        enable = true;
+        servers = {
+          acp.command = "unwanted";
+          petal.url = "https://example.org/unwanted";
+          local.command = "imported";
+          search.command = "search-mcp";
+          exa.command = "exa-mcp";
+          tavily.url = "https://example.org/tavily";
+          off = {
+            command = "disabled";
+            enabled = false;
+          };
+        };
+      };
+      settings.mcp_servers.local = {
+        transport = "http";
+        url = "https://example.org/explicit";
+      };
       acp = {
         enable = true;
         petal.enable = true;
@@ -105,10 +166,34 @@
     direct = mkHome {
       enable = true;
       acp.enable = true;
+      mcp = shared;
+    };
+    sharedOnly = mkHome {
+      enable = true;
+      enableMcpIntegration = true;
+      mcp = shared;
+    };
+    sharedOff = mkHome {
+      enable = true;
+      enableMcpIntegration = true;
+      mcp = shared // {enable = false;};
     };
     empty = mkHome {enable = true;};
     disabled = mkHome {settings = declared;};
   };
+  rejected = name: server: let
+    translate = import ../modules/polytoken/mcp.nix {
+      inherit pkgs;
+      inherit (pkgs) lib;
+    };
+    result = translate name ({
+        command = null;
+        headers = {};
+        url = "https://example.org/mcp";
+      }
+      // server);
+  in
+    !(builtins.tryEval (builtins.deepSeq result true)).success;
   script = name: home:
     pkgs.writeShellScript "polytoken-${name}-activation" ''
       set -euo pipefail
@@ -133,8 +218,13 @@
     storeConfig = pkgs.writeText "polytoken-test-config.yaml" "{}";
   };
 in
+  assert rejected "bad__name" {};
+  assert rejected "legacy" {type = "sse";};
+  assert rejected "broken" {headers.Authorization = "{env:bad-ref}";};
   assert !(homes.direct.config.home.activation ? polytokenPetal);
   assert !(homes.direct.config.home.activation ? polytokenSettings);
+  assert !(homes.sharedOff.config.home.activation ? polytokenSettings);
+  assert builtins.all (a: a.assertion) homes.sharedOnly.config.assertions;
   assert pkgs.lib.elem "petalSettings" homes.integrated.config.home.activation.polytokenPetal.after;
   assert pkgs.lib.elem "polytokenBootstrap" homes.integrated.config.home.activation.polytokenPetal.after;
   assert builtins.all (a: a.assertion) homes.integrated.config.assertions;

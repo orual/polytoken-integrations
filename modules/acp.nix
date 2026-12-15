@@ -8,6 +8,13 @@ self: {
   cfg = config.programs.polytoken.acp;
   adapter = lib.getExe' cfg.package "polytoken-attach-acp";
   wrapper = lib.getExe' cfg.package "petal-acp";
+  # Skip all enabled shared names, even excludedMcpServers: a forwarded
+  # copy would otherwise bypass Polytoken's import filter.
+  sharedNames =
+    lib.optionals (config.programs.polytoken.enableMcpIntegration && config.programs.mcp.enable)
+    (builtins.attrNames (lib.filterAttrs (name: server:
+      !(builtins.elem name ["acp" "petal"]) && lib.hm.mcp.resolveEnabled server != false)
+    config.programs.mcp.servers));
   bridge = args: {
     transport = "stdio";
     command = adapter;
@@ -77,7 +84,7 @@ in {
     (lib.mkIf cfg.mcpBridge.enable {
       programs.polytoken.settings.mcp_servers = {
         petal = bridge ["--server" "petal"];
-        acp = bridge ["--remaining" "petal"];
+        acp = bridge (["--remaining" "petal"] ++ sharedNames);
       };
     })
     (lib.optionalAttrs (options.programs ? petal) {

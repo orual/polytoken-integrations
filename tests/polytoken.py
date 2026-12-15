@@ -59,6 +59,64 @@ class PolytokenModuleTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
         self.assertEqual(self.read_config(), MANIFEST["declared"])
 
+    def test_shared_servers_without_other_settings(self):
+        self.config.write_text(
+            json.dumps(
+                {
+                    "mcp_servers": {
+                        "manual": {"transport": "stdio", "command": "keep"},
+                        "remote": {
+                            "transport": "http",
+                            "url": "https://old.example.org",
+                            "headers": {"X-Old": "stale"},
+                        },
+                        "local": {
+                            "command": "old",
+                            "args": ["old"],
+                            "env": {"OLD": "stale"},
+                        },
+                    }
+                }
+            )
+        )
+        self.activate("sharedOnly")
+        servers = self.read_config()["mcp_servers"]
+        self.assertEqual(set(servers), {"local", "wrapped", "remote", "manual"})
+        self.assertEqual(servers["manual"]["command"], "keep")
+        self.assertEqual(
+            servers["local"],
+            {
+                "transport": "stdio",
+                "command": "example",
+                "args": ["--format", "$$HOME", "$$(literal)"],
+                "env": {"MODE": "test", "API_KEY": "${LOCAL_KEY}"},
+            },
+        )
+        self.assertEqual(
+            servers["remote"],
+            {
+                "transport": "http",
+                "url": "https://example.org/mcp",
+                "headers": {
+                    "Authorization": "Bearer ${REMOTE_TOKEN}",
+                    "X-Client": "polytoken",
+                },
+            },
+        )
+        wrapped = servers["wrapped"]
+        self.assertEqual(wrapped["args"], [])
+        self.assertEqual(wrapped["env"], {})
+        token = self.home / "runtime-token"
+        for value in ["first fixture", "rotated fixture"]:
+            token.write_text(value)
+            output = subprocess.check_output(
+                [wrapped["command"]], cwd=self.home, text=True
+            )
+            self.assertEqual(output.strip(), value)
+            self.assertNotIn(value, self.config.read_text())
+        self.activate("sharedOnly")
+        self.assertEqual(self.read_config()["mcp_servers"], servers)
+
     def test_petal_routes_and_bridges(self):
         petal = self.home / ".config/petal/config.toml"
         petal.parent.mkdir()
@@ -68,7 +126,7 @@ class PolytokenModuleTest(unittest.TestCase):
             '[[accounts.models]]\nid = "polytoken/retired"\n'
         )
         self.config.write_text(
-            "mcp_servers:\n  acp:\n    args: [stale]\n  local: {enabled: true}\n"
+            "mcp_servers:\n  acp:\n    args: [stale]\n  manual: {transport: stdio, command: keep}\n"
         )
         catalog = self.home / "catalogue.json"
         catalog.write_text('{"models":[{"name":"fixture/model"}]}')
@@ -76,16 +134,31 @@ class PolytokenModuleTest(unittest.TestCase):
         self.assertFalse(self.binary.exists())
         self.assertIn("retired", petal.read_text())
         self.activate("integrated")
-        servers = self.read_config()["mcp_servers"]
-        self.assertEqual(servers["local"], {"enabled": True})
+        config = self.read_config()
+        servers = config["mcp_servers"]
+        self.assertIn("search", servers)
+        for name in ("exa", "tavily"):
+            self.assertNotIn(name, servers)
+            self.assertTrue(
+                config["integrations"]["search"]["providers"][name]["enabled"]
+            )
+        self.assertEqual(servers["manual"]["command"], "keep")
+        self.assertEqual(
+            servers["local"],
+            {"transport": "http", "url": "https://example.org/explicit"},
+        )
         agents = MANIFEST["agents"]
         adapter = agents["Polytoken"]["command"]
         self.assertTrue(os.access(adapter, os.X_OK))
         self.assertTrue(os.access(agents["Petal"]["command"], os.X_OK))
         self.assertEqual(agents["Petal"]["args"], ["--project-memory"])
         for name, flag in [("acp", "--remaining"), ("petal", "--server")]:
+            self.assertNotIn("url", servers[name])
             self.assertEqual(servers[name]["command"], adapter)
-            self.assertEqual(servers[name]["args"], ["--mcp-bridge", flag, "petal"])
+            excluded = ["exa", "local", "search", "tavily"] if name == "acp" else []
+            self.assertEqual(
+                servers[name]["args"], ["--mcp-bridge", flag, "petal", *excluded]
+            )
             self.assertEqual(servers[name]["pass_env"], ["POLYTOKEN_ACP_SOCKET"])
         doc = tomllib.loads(petal.read_text())
         self.assertEqual(doc["history"]["embeddings"]["model"], "test-embedding")

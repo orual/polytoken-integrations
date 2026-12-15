@@ -59,6 +59,10 @@ for the [CLI and writable YAML module](modules/polytoken/README.md) alone.
 `.acp` and `.default` include that module. The CLI module runs the official
 installer or updater at activation; the adapters themselves are Nix-built.
 
+- `programs.polytoken.enableMcpIntegration = true;` imports enabled
+  [shared Home Manager MCP servers](modules/polytoken/README.md#shared-mcp-servers)
+  directly into Polytoken, including terminal sessions. This is separate
+  from forwarding MCP servers through ACP.
 - For direct ACP only, omit the Petal and Zed imports/settings and enable
   `programs.polytoken` and `programs.polytoken.acp`. Set `acp.mcpBridge.enable`
   to forward editor MCP servers. This defaults on with `acp.petal.enable`
