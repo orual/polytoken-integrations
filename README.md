@@ -7,7 +7,8 @@ doesn't stop the daemon or cancel a running turn.
 
 ## Build and install
 
-On x86-64 or ARM64 Linux, `nix build` produces `polytoken-attach-acp` and
+The flake follows Petal's supported systems: x86-64 and ARM64 Linux, and
+Apple Silicon macOS. `nix build` produces `polytoken-attach-acp` and
 `petal-acp` in `./result/bin`. Both package names refer to the same build;
 `nix run .#petal-acp -- --help` selects the wrapper. Use `nix profile install .` for a stable
 path in your profile, or `nix develop` for a Rust development shell.
@@ -378,8 +379,9 @@ runtime directory. A private lock file under `$XDG_RUNTIME_DIR/pt-acp-<uid>`
 names. The lookup is scoped to the authenticated daemon's session and
 process lifetime. If that record is lost, reopen the session through Petal
 and run `/mcp petal enable` and `/mcp acp enable` for the affected entries.
-On Linux, relaunched helpers can find the adapter via a same-user socket
-for the daemon PID. This requires a daemon originally launched with the
+Relaunched helpers can find the adapter via a same-user socket for the
+daemon PID (an abstract socket on Linux, a socket in the private runtime
+directory on macOS). This requires a daemon originally launched with the
 bridge socket environment. Otherwise start a new daemon.
 The client supplies fresh server definitions and credentials. The old
 stdio processes, their in-memory state and in-flight calls cannot be

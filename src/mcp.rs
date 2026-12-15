@@ -48,11 +48,15 @@ impl Drop for Bridge {
 }
 
 // A new relay launched by a still-running daemon can rendezvous even if the
-// original pathname was lost. Linux abstract sockets vanish with their owner.
-fn recovery_socket(pid: u32) -> PathBuf {
-    PathBuf::from(format!("\0polytoken-acp-{}-{pid}", unsafe {
-        libc::geteuid()
-    }))
+// original pathname was lost. Linux abstract sockets vanish with their owner;
+// on macOS use the same private directory and cleanup as normal sockets.
+fn recovery_socket(pid: u32) -> Result<PathBuf> {
+    if cfg!(target_os = "linux") {
+        let uid = unsafe { libc::geteuid() };
+        Ok(PathBuf::from(format!("\0polytoken-acp-{uid}-{pid}")))
+    } else {
+        Ok(runtime_dir()?.join(format!("recovery-{pid}")))
+    }
 }
 
 fn valid_name(s: &str) -> bool {
@@ -154,7 +158,7 @@ impl Bridge {
                 let (mut file, temp) = tempfile::NamedTempFile::new_in(&dir)?.into_parts();
                 file.try_lock()?;
                 writeln!(file, "recovery")?;
-                let socket = recovery_socket(serde_json::from_value(health["pid"].clone())?);
+                let socket = recovery_socket(serde_json::from_value(health["pid"].clone())?)?;
                 let bridge = Self::listen(cwd, servers, socket, file)?;
                 temp.persist_noclobber(path)?;
                 return Ok(Some((bridge, BTreeSet::new())));
@@ -180,7 +184,7 @@ impl Bridge {
         let tag = lines.next().context("Missing MCP socket ID")?;
         let routes = lines.filter(|s| valid_name(s)).map(str::to_owned).collect();
         let socket = if tag == "recovery" {
-            recovery_socket(serde_json::from_value(health["pid"].clone())?)
+            recovery_socket(serde_json::from_value(health["pid"].clone())?)?
         } else {
             dir.join(uuid::Uuid::parse_str(tag)?.simple().to_string())
         };
@@ -455,7 +459,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            UnixStream::connect(recovery_socket(std::os::unix::process::parent_id())).await?
+            UnixStream::connect(recovery_socket(std::os::unix::process::parent_id())?).await?
         }
         Err(e) => return Err(e.into()),
     };
@@ -533,7 +537,7 @@ mod tests {
     async fn active_owner_and_other_daemon_generations_are_not_replaced() {
         let cwd = Path::new("/");
         let servers = || vec![McpServer::Stdio(McpServerStdio::new("demo", "/unused"))];
-        let mut health = serde_json::json!({"session_id":uuid::Uuid::new_v4().to_string(), "pid":1234,"started_at":"original"});
+        let mut health = serde_json::json!({"session_id":uuid::Uuid::new_v4().to_string(), "pid":std::process::id(),"started_at":"original"});
         let mut bridge = Bridge::prepare(&mut Command::new("polytoken"), cwd, servers())
             .unwrap()
             .unwrap();
@@ -546,6 +550,12 @@ mod tests {
         let (fallback, routes) = Bridge::reclaim(cwd, servers(), &health).unwrap().unwrap();
         assert!(routes.is_empty());
         assert_ne!(fallback.socket, bridge.socket);
+        let address = recovery_socket(std::process::id()).unwrap();
+        UnixStream::connect(&address).await.unwrap();
+        drop(fallback);
+        if address.is_absolute() {
+            assert!(!address.exists());
+        }
         fs::remove_file(record(&dir, &health).unwrap()).unwrap();
         fs::remove_file(path).unwrap();
     }

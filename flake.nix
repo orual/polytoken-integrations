@@ -19,7 +19,7 @@
     nixpkgs,
     ...
   }: let
-    forLinux = nixpkgs.lib.genAttrs ["x86_64-linux" "aarch64-linux"];
+    forSystems = nixpkgs.lib.genAttrs (builtins.attrNames inputs.petal.packages);
     manifest = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
     package = pkgs:
       pkgs.rustPlatform.buildRustPackage {
@@ -46,7 +46,7 @@
         };
       };
   in {
-    packages = forLinux (system: rec {
+    packages = forSystems (system: rec {
       polytoken-attach-acp = package nixpkgs.legacyPackages.${system};
       petal = inputs.petal.packages.${system}.petal.overrideAttrs (old: {
         patches = (old.patches or []) ++ [./patches/petal-polytoken-history.patch];
@@ -75,12 +75,12 @@
     };
     homeModules = self.homeManagerModules;
 
-    checks = forLinux (system: {
+    checks = forSystems (system: {
       inherit (self.packages.${system}) polytoken-attach-acp;
       home-manager = import ./tests/polytoken.nix {inherit inputs system;};
     });
 
-    devShells = forLinux (system: let
+    devShells = forSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       default = pkgs.mkShell {

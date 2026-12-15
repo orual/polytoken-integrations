@@ -87,8 +87,10 @@ native search providers, or other clients.
 
 ## Binary
 
-Activation runs the official installer if `~/.local/bin/polytoken` is missing,
-or `~/.local/bin/polytoken update` if it exists. Updater settings are unchanged.
+Activation runs the official installer if `~/.local/bin/polytoken` is missing.
+It detects the host OS and architecture at activation, downloads the matching
+Linux or macOS executable and verifies its SHA-256 checksum. Later activations
+run `~/.local/bin/polytoken update`. Updater settings are unchanged.
 
 ## Check
 
