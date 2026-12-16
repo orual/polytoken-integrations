@@ -5,7 +5,8 @@
   import Diff from "./Diff.svelte";
   import UserAvatar from "./UserAvatar.svelte";
 
-  let { messages, streaming, openFile, githubId, model, models, rewind, autoHideThoughts }: {
+  let { messages, streaming, openFile, githubId, model, models, rewind, autoHideThoughts, promptImages }: {
+    promptImages?: Record<string, string[]>;
     autoHideThoughts: AutoHideThoughts;
     rewind?: (promptId: string) => void;
     model?: string;
@@ -97,7 +98,10 @@
       <article class="message" aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
         {#if message.kind === "user"}
           <UserAvatar {githubId} />
-          <div class="prompt-text">{message.text}</div>
+          {@const images = message.promptId ? promptImages?.[message.promptId] : undefined}
+          <div class="prompt-text">{message.text}{#each images ?? [] as image, index}
+            {#if image}<img class="prompt-image" src={image} loading="lazy" alt={`Attachment ${index + 1}`} />{:else}[Image unavailable]{/if}
+          {/each}</div>
         {:else}
           {@render agentAvatar(message.model ?? model)}
           <Markdown text={message.text} />

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { isAbsolute } from "node:path";
 import type { Session, SessionInfo } from "../native";
 
 export const native: typeof import("../native") = require("../native/polytoken.node");
@@ -23,7 +24,7 @@ export async function chooseProject() {
 export function openTui(ref: SessionRef) {
   vscode.window.createTerminal({
     name: `Polytoken · ${ref.sessionId}`,
-    cwd: workspace(ref.projectPath).uri,
+    cwd: vscode.Uri.file(ref.projectPath),
     shellPath: "polytoken",
     shellArgs: ["continue", "--", ref.sessionId],
     location: vscode.TerminalLocation.Editor,
@@ -34,21 +35,51 @@ export type Entry = SessionRef & vscode.QuickPickItem & { live: boolean; updated
 
 export class Sessions {
   private readonly recent = new Map<string, string>();
+  private readonly approved = new Map<string, string>();
+  private all = false;
+
+  get showAll() { return this.all; }
+
+  toggleScope() {
+    this.all = !this.all;
+    void vscode.commands.executeCommand("setContext", "polytoken.showAllSessions", this.all);
+    this.refresh();
+  }
+
+  inWorkspace(project: string) {
+    return vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === project) ?? false;
+  }
+
+  canBrowse(ref: SessionRef) {
+    return this.inWorkspace(ref.projectPath) || this.approved.get(ref.sessionId) === ref.projectPath;
+  }
 
   focused(ref: SessionRef) {
     this.recent.set(ref.projectPath, ref.sessionId);
   }
 
-  async destination(projectPath?: string): Promise<SessionRef | undefined> {
-    const rows = await this.getChildren();
+  private async picker(destination: boolean, projectPath?: string): Promise<SessionRef | undefined> {
     const rank = (row: Entry) => (row.projectPath === projectPath ? 2 : 0) +
       Number(this.recent.get(row.projectPath) === row.sessionId);
-    rows.sort((a, b) => rank(b) - rank(a));
-    const create = { label: "$(add) New Polytoken session", sessionId: "", projectPath: "" };
-    const selected = await vscode.window.showQuickPick([...rows, create], {
-      title: "Polytoken · Choose destination", matchOnDescription: true,
-      placeHolder: "Select a conversation for this feedback",
-    });
+    let all = this.all;
+    for (;;) {
+      const rows = await this.getChildren(all);
+      if (destination) rows.sort((a, b) => rank(b) - rank(a));
+      const scope = { label: all ? "$(folder) Show workspace sessions only" : "$(globe) Show all sessions on this host", alwaysShow: true };
+      const create = { label: "$(add) New Polytoken session", sessionId: "", projectPath: "" };
+      const selected = await vscode.window.showQuickPick([...rows, ...(destination ? [create] : []), scope], {
+        title: `Polytoken · ${all ? "All sessions on this host" : "Workspace sessions"}`,
+        matchOnDescription: true,
+        placeHolder: `${destination ? "Choose a destination" : "Choose a session"} · Type “show” to change scope`,
+      });
+      if (!selected) return;
+      if ("sessionId" in selected) return { sessionId: selected.sessionId, projectPath: selected.projectPath };
+      all = !all;
+    }
+  }
+
+  async destination(projectPath?: string): Promise<SessionRef | undefined> {
+    const selected = await this.picker(true, projectPath);
     if (!selected || selected.sessionId) return selected;
     const folder = projectPath ? workspace(projectPath) : await chooseProject();
     if (!folder) return;
@@ -65,34 +96,38 @@ export class Sessions {
   dispose() { this.changes.dispose(); }
   refresh() { this.changes.fire(); }
 
-  async getChildren(): Promise<Entry[]> {
+  async getChildren(all = this.all): Promise<Entry[]> {
     const folders = vscode.workspace.workspaceFolders ?? [];
-    const groups = await Promise.all(folders.map(async folder => {
-      const projectPath = folder.uri.fsPath;
-      const rows = await native.listSessions(projectPath);
+    const list = async (folder?: vscode.WorkspaceFolder) => {
+      const rows = await native.listSessions(folder?.uri.fsPath);
       return rows.map((row: SessionInfo) => ({
-        projectPath,
-        sessionId: row.id,
-        label: row.title || row.id,
-        updatedAt: row.updatedAt,
-        description: [folders.length > 1 ? folder.name : "", row.isLive ? "Live" : "History", row.id]
+        projectPath: folder?.uri.fsPath ?? row.projectPath, sessionId: row.id,
+        label: row.title || row.id, updatedAt: row.updatedAt, live: row.isLive,
+        description: [all ? row.projectPath : folders.length > 1 ? folder?.name : "", row.isLive ? "Live" : "History", row.id]
           .filter(Boolean).join(" · "),
-        live: row.isLive,
       }));
-    }));
-    return groups.flat().sort((a, b) => Number(b.live) - Number(a.live));
+    };
+    const rows = all ? await list() : (await Promise.all(folders.map(list))).flat();
+    return rows.sort((a, b) => Number(b.live) - Number(a.live));
   }
 
   async pick(ref?: SessionRef) {
-    if (ref) {
-      workspace(ref.projectPath);
-      if (!ref.sessionId || typeof ref.sessionId !== "string") throw new Error("Invalid session ID.");
-      return ref;
+    const selected = ref ?? await this.picker(false);
+    if (!selected) return;
+    const { sessionId, projectPath } = selected;
+    if (!sessionId || typeof sessionId !== "string" || typeof projectPath !== "string" || !isAbsolute(projectPath)) {
+      throw new Error("Invalid Polytoken session.");
     }
-    return vscode.window.showQuickPick(await this.getChildren(), {
-      placeHolder: "Choose a Polytoken session",
-      matchOnDescription: true,
-    });
+    if (!this.canBrowse(selected)) {
+      const registered = (await native.listSessions()).some(row => row.id === sessionId && row.projectPath === projectPath);
+      if (!registered) throw new Error("This session is no longer available on this host.");
+      const answer = await vscode.window.showWarningMessage("Open a session outside this workspace?", {
+        modal: true, detail: `${projectPath}\n${sessionId}\n\nResuming can run this project's startup hooks. Only open projects you trust.`,
+      }, "Open session");
+      if (answer !== "Open session") return;
+      this.approved.set(sessionId, projectPath);
+    }
+    return { sessionId, projectPath };
   }
 }
 

@@ -6,8 +6,18 @@ The active session expands in the Polytoken sidebar. Use a session’s
 chevron to browse its files without opening the chat. The tree follows
 the selected agent’s registered Git or jj workspace, falling back to the
 project folder. Click a file to open it beside the conversation.
-Set `polytoken.groupSessionsByProject` to `true` for project headings,
-including workspace folders without sessions.
+Set `polytoken.groupSessionsByProject` to `true` to browse **Files** under
+each workspace folder, even before you start a session. Linked Git worktrees
+and jj workspaces have their own expandable rows. Each linked folder appears
+under the first project that lists it unless it has its own heading.
+
+Expand **Older sessions** to see inactive conversations last updated more
+than a week ago. Live sessions and the active conversation stay visible.
+
+Choose **Show All Sessions on This Host** in the picker or click the globe
+in the sidebar to include other projects. The picker changes scope for one
+selection. The sidebar sets the default for the window.
+
 Each new conversation gets a separate daemon and editor tab, even when you
 use the same model. Drag a tab into another editor group to work side by side.
 
@@ -64,12 +74,40 @@ The extension runs native `jj diff` on both colocated and non-colocated
 workspaces. This can snapshot the working copy. Counts refresh on open,
 send, and session idle, and three seconds after edits or saves.
 
-Press **Enter** to send or **Shift+Enter** for a newline. **Stop**
-targets the current turn. Closing the tab detaches without stopping the daemon.
+Type `@` to search files, directories, skills, models, model groups, and
+subagents together. Narrow the list with `@skill:` (`@s:`), `@model:` (`@m:`),
+`@modelgroup:` (`@mg:`), or `@subagent:` (`@a:`). Press **Tab** to insert a reference.
+With a model highlighted, press `[` or `]` to change the reasoning level for
+that reference only, for example `@model:provider/model(high)`.
+
+Press **Enter** to send or **Shift+Enter** for a newline. During a turn,
+**Queue** sends your next message to the daemon’s input queue. **Stop**
+still targets the current turn. Use **Withdraw newest** to bring the most
+recent queued message and its images back for editing. If another client
+changes the queue first, check the refreshed list before trying again.
+Closing the tab detaches without stopping the daemon.
 Use **Open TUI** to attach to the same session in a terminal for controls
 outside the editor.
 The editor supports one-time tool permissions. Review the proposed input
 before granting access.
+
+## Attach files
+
+Click the paperclip to browse files. In a remote window, choose **This device**
+for files on your client or **Workspace host** for files on the remote
+machine. Choosing local files transfers their contents to the extension host
+immediately. You can also drop files into the conversation or paste an image
+into the composer. Backspace immediately
+after a thumbnail removes it. You can also right-click **Remove Attachment**.
+Attach up to 16 files totalling 20 MiB per message.
+
+PNG, JPEG, GIF, and WebP images go directly to Polytoken. Use a model
+that supports images. For other files the extension writes a private copy
+inside the session directory on the workspace host when you send, and
+includes its path in the prompt. This works across SSH, tunnels, and WSL
+without adding files to the project. Staged copies remain with the session,
+including after withdrawal. Unsent attachments are held in memory until
+you close the tab.
 
 ## Send a selection or review several files
 

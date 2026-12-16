@@ -17,10 +17,7 @@ struct ReplayOptions {
     display: DisplayOptions,
 }
 
-#[path = "history_images.rs"]
-mod history_images;
-
-use polytoken_core::history::snapshot_pages;
+use polytoken_core::{history::snapshot_pages, history_images};
 // Raw child history has no revision or total and each request rereads its log.
 // Bound both requests and memory, even for a continuously growing session.
 const CHILD_PAGE_SIZE: usize = 256;

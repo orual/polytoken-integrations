@@ -9,18 +9,22 @@
 
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { parseHostMessage, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
+  import { maxAttachmentBytes, maxAttachments, parseHostMessage, type AttachmentInfo, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import Composer from "./Composer.svelte";
   import { commands, settingNames, type Settings } from "../src/commands";
   import Monitor from "./Monitor.svelte";
   import type { Activity } from "../src/monitor";
+  import type { FileMatches } from "../src/protocol";
   import type { Pending } from "../src/permissions";
   import type { Excerpt } from "../src/selection";
   import Decision from "./Decision.svelte";
   import { configureHighlighting, receiveHighlightResult } from "./highlight";
 
   const vscode = acquireVsCodeApi();
+  const remote = document.body.dataset.remote === "true";
+  let clientPicker = $state<HTMLInputElement>();
+  let fileSources = $state<HTMLDivElement>();
   configureHighlighting(message => vscode.postMessage(message));
   const narrowWindow = window.matchMedia("(max-width: 700px)");
   let drawer = $state(false);
@@ -45,11 +49,17 @@
   let result = $state("");
   let compaction = $state<Extract<HostMessage, { type: "compaction" }>>();
   let settings = $state<Settings>({});
+  let matches = $state<FileMatches>();
   const saved = vscode.getState();
   let draft = $state(typeof saved === "object" && saved && "draft" in saved && typeof saved.draft === "string" ? saved.draft : "");
   let savedDrafts = $state<string[]>(saved && typeof saved === "object" && "savedDrafts" in saved && Array.isArray(saved.savedDrafts)
     ? saved.savedDrafts.filter(text => typeof text === "string") : []);
   let excerpts = $state<(Excerpt & { id: number })[]>([]);
+  let files = $state<AttachmentInfo[]>([]);
+  let promptImages = $state<Record<string, string[]>>({});
+  let uploading = $state(false);
+  let withdrawing = $state(false);
+  let composer: Composer;
   let fileNotes = $state({ count: 0, submitting: false });
   $effect(() => {
     if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id, draft, savedDrafts: [...savedDrafts] });
@@ -90,25 +100,36 @@
   const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
   const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   const todoLabels = { pending: "To do", in_progress: "In progress", done: "Done", blocked: "Blocked" };
-  let canSend = $derived(!sending && draft.trim().length > 0 &&
-    (session?.status === "idle" || (session?.status === "busy" && /^\/[\w-]+(?:\s|$)/.test(draft.trim()))));
+  let slashCommand = $derived(/^\/(?:[\w-]+(?:\s|$)|$)/.test(draft.trim()));
+  let canSend = $derived(!sending && !uploading && !withdrawing && (!!draft.trim() || !!files.length || !!excerpts.length) &&
+    (session?.status === "idle" || (session?.status === "busy" && (session.canQueue || slashCommand))));
+
+  async function addFiles(incoming: File[]) {
+    if (uploading || sending || withdrawing || !incoming.length) return;
+    uploading = true;
+    try {
+      if (incoming.length + files.length > maxAttachments ||
+          [...incoming, ...files].reduce((sum, file) => sum + file.size, 0) > maxAttachmentBytes) {
+        throw new Error(`Attach up to ${maxAttachments} files totalling at most 20 MiB.`);
+      }
+      const parts = await Promise.all(incoming.map(async file => ({ name: file.name, bytes: await file.arrayBuffer() })));
+      vscode.postMessage({ type: "attachFiles", files: parts });
+    } catch (reason) {
+      uploading = false;
+      error = String(reason);
+    }
+  }
 
   function editDraft(text: string) {
     if (draft && draft !== text) savedDrafts = [...savedDrafts, draft];
     draft = text;
     follow = true;
-    void tick().then(() => {
-      const prompt = transcript?.querySelector("textarea");
-      if (!prompt) return;
-      prompt.focus();
-      prompt.setSelectionRange(text.length, text.length);
-      prompt.scrollIntoView({ block: "nearest" });
-    });
+    void tick().then(() => composer.focusEnd());
   }
 
   function send() {
     if (!canSend) return;
-    vscode.postMessage({ type: "send", content: draft, context: excerpts.map(part => part.id) });
+    vscode.postMessage({ type: "send", content: draft, context: excerpts.map(part => part.id), files: composer.fileIds() });
     submittedDraft = draft;
     if (!compaction?.active) compaction = undefined;
     draft = "";
@@ -116,6 +137,11 @@
     error = "";
     follow = true;
     result = "";
+  }
+
+  function submittingDone() {
+    sending = false;
+    submittedDraft = "";
   }
 
   function cancel() {
@@ -127,13 +153,24 @@
   onMount(() => {
     function focusPrompt(event: MouseEvent) {
       if (event.target !== transcript && !(event.target instanceof HTMLElement && event.target.matches(".thread-content, .composer"))) return;
-      const prompt = transcript.querySelector("textarea");
+      const prompt = transcript.querySelector<HTMLElement>(".prompt-editor");
       if (prompt && event.clientY >= prompt.getBoundingClientRect().top && window.getSelection()?.isCollapsed !== false) {
-        prompt.focus();
+        composer.focusEnd();
       }
     }
     const scroller = transcript;
     scroller.addEventListener("click", focusPrompt);
+    function dragOver(event: DragEvent) {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    }
+    function drop(event: DragEvent) {
+      if (!event.dataTransfer?.files.length) return;
+      event.preventDefault();
+      composer.dropAt(event.clientX, event.clientY);
+      void addFiles(Array.from(event.dataTransfer.files));
+    }
+    scroller.addEventListener("dragover", dragOver);
+    scroller.addEventListener("drop", drop);
     function resize() {
       drawer = false;
     }
@@ -147,6 +184,28 @@
       if (receiveHighlightResult(event.data)) return;
       const message = parseHostMessage(event.data);
       if (!message) return;
+      if (message.type === "fileMatches") {
+        matches = message.matches;
+        return;
+      }
+      if (message.type === "promptImages") {
+        promptImages = message.images;
+        return;
+      }
+      if (message.type === "attachments") {
+        files = message.files;
+        uploading = false;
+        return;
+      }
+      if (message.type === "withdrawn") {
+        withdrawing = false;
+        editDraft(message.content);
+        return;
+      }
+      if (message.type === "sent") {
+        submittingDone();
+        return;
+      }
       if (message.type === "provider") {
         provider = message.notice;
         return;
@@ -204,8 +263,7 @@
       }
       if (message.type === "commandResult") {
         result = message.message;
-        sending = false;
-        submittedDraft = "";
+        submittingDone();
         return;
       }
       if (message.type === "stream") {
@@ -228,13 +286,16 @@
       }
       if (message.type === "error") {
         error = message.message;
+        if (message.action === "attachFiles" || message.action === "pickFiles") uploading = false;
+        if (message.action === "withdraw") withdrawing = false;
         if (message.disconnected && session) {
           session.status = "disconnected";
           compaction = undefined;
         }
-        if (sending && !draft) draft = submittedDraft;
-        sending = false;
-        submittedDraft = "";
+        if (sending && (message.action === "send" || message.disconnected)) {
+          editDraft(submittedDraft);
+          submittingDone();
+        }
         cancelling = false;
         answering = [];
         return;
@@ -247,8 +308,6 @@
       if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
         compaction = undefined;
       }
-      sending = false;
-      submittedDraft = "";
       if (session.status !== "busy") cancelling = false;
       if (follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
     }
@@ -258,6 +317,8 @@
     vscode.postMessage({ type: "ready" });
     return () => {
       scroller.removeEventListener("click", focusPrompt);
+      scroller.removeEventListener("dragover", dragOver);
+      scroller.removeEventListener("drop", drop);
       window.removeEventListener("message", receive);
       narrowWindow.removeEventListener("change", resize);
       window.removeEventListener("keydown", escape);
@@ -331,15 +392,19 @@
           {:else if firstMessage}
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
-            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts}
+            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages}
               rewind={session.status === "idle" && !sending ? promptId => vscode.postMessage({ type: "rewind", promptId }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
             {#if compaction?.text}
               <div class="notice" role="status">{compaction.text}</div>
             {/if}
           {/if}
-          <Composer bind:draft {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
-            disabled={!session || session.status === "disconnected"} />
+          <Composer bind:this={composer} bind:draft {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
+            {matches} catalogue={session ?? undefined}
+            searchFiles={query => vscode.postMessage({ type: "searchFiles", query })}
+            {files} sessionId={session?.id} {addFiles}
+            removeFile={id => vscode.postMessage({ type: "removeFile", id })}
+            disabled={!session || session.status === "disconnected" || withdrawing} />
           </div>
         </div>
         {#if session && session.messages.length && overflow > 0 && ticks >= 2}
@@ -356,6 +421,22 @@
 
       <div class="input-area">
         <div class="notices">
+        {#if session?.queue}
+          {@const queue = session.queue}
+          <section class="queue" aria-label="Queued messages">
+            <div class="section-heading">
+              <h2>Queued · {queue.items.length}</h2>
+              <button class="terminal-button" disabled={!queue.canWithdraw || sending || uploading || withdrawing || !!files.length || !!excerpts.length}
+                title="Return the newest queued message to the composer"
+                onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision }); }}>
+                Withdraw newest
+              </button>
+            </div>
+            {#each queue.items as item (item.id)}
+              <div class="queued-item" title={item.preview}>{item.images ? `▧ ${item.images} · ` : ""}{item.preview}</div>
+            {/each}
+          </section>
+        {/if}
         {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}
         {#if provider}
           <div class="provider-notice" class:error={provider.level === "error"} role="status">
@@ -467,28 +548,46 @@
             {#each settingNames as name}
               {@const setting = settings[name]}
               {#if setting}
-                <select value={setting.value} aria-label={settingLabels[name]} title={settingLabels[name]}
+                {@const current = setting.options.find(option => option.value === setting.value)}
+                <div class="setting" class:model={name === "model"}>
+                <select value={setting.value} aria-label={settingLabels[name]}
+                  title={`${settingLabels[name]}: ${current?.label ?? setting.value}`}
                   disabled={!session || session.status === "disconnected"}
                   onchange={event => {
                     const value = event.currentTarget.value;
                     event.currentTarget.value = setting.value;
                     vscode.postMessage({ type: "setting", name, value });
                   }}>
-                  {#if !setting.options.some(option => option.value === setting.value)}
+                  {#if !current}
                     <option value={setting.value}>{setting.value || settingLabels[name]}</option>
                   {/if}
                   {#each setting.options as option}
                     <option value={option.value}>{option.label}</option>
                   {/each}
                 </select>
+                </div>
               {/if}
             {/each}
           </div>
-          {#if session?.status === "busy" && !canSend}
-            <button class="cancel" onclick={cancel} disabled={cancelling || !session.promptId}>{cancelling ? "Stopping…" : "■ Stop"}</button>
-          {:else}
-            <button class="send-prompt" onclick={send} disabled={!canSend}>Send ↑</button>
+          <button class="attach" title="Attach files" aria-label="Attach files"
+            disabled={!session || session.status === "disconnected" || sending || uploading || withdrawing}
+            popovertarget={remote ? "file-sources" : undefined}
+            onclick={remote ? undefined : () => vscode.postMessage({ type: "pickFiles" })}></button>
+          {#if remote}
+            <div id="file-sources" bind:this={fileSources} popover="auto" aria-label="Attach files">
+              <button onclick={() => { fileSources?.hidePopover(); clientPicker?.click(); }}>This device…</button>
+              <button onclick={() => { fileSources?.hidePopover(); vscode.postMessage({ type: "pickFiles" }); }}>Workspace host…</button>
+            </div>
+            <input hidden multiple type="file" bind:this={clientPicker} onchange={event => {
+              const selected = Array.from(event.currentTarget.files ?? []);
+              event.currentTarget.value = "";
+              void addFiles(selected);
+            }} />
           {/if}
+          {#if session?.status === "busy"}
+            <button class="cancel" onclick={cancel} disabled={cancelling || !session.promptId}>{cancelling ? "Stopping…" : "■ Stop"}</button>
+          {/if}
+          <button class="send-prompt" onclick={send} disabled={!canSend}>{session?.status === "busy" && !slashCommand ? "Queue" : "Send"} ↑</button>
   </footer>
 </div>
 
@@ -540,6 +639,13 @@
 {/snippet}
 
 <style>
+  .queue { margin-block: 4px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+  .queued-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block: 2px; }
+  .attach { background: currentColor; color: inherit; width: 18px; height: 20px; border: 0; mask: url("../media/codicons/attach.svg") center / 16px no-repeat; }
+  .attach:hover { color: var(--vscode-foreground); }
+  #file-sources { margin: 0; inset: auto 12px 36px auto; padding: 4px; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, #555)); border-radius: 5px; color: var(--vscode-menu-foreground, inherit); background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526)); box-shadow: 0 3px 12px var(--vscode-widget-shadow, #0005); }
+  #file-sources button { display: block; width: 100%; border: none; border-radius: 3px; padding: 5px 12px; text-align: left; color: inherit; background: transparent; font-size: 12px; }
+  #file-sources button:is(:hover, :focus-visible) { color: var(--vscode-menu-selectionForeground, white); background: var(--vscode-menu-selectionBackground, #094771); }
   .provider-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; }
   .provider-notice:not(.error) { color: var(--vscode-editorWarning-foreground, #cca700); }
   .saved-drafts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }

@@ -164,6 +164,12 @@ impl Session {
             .map_err(js_error)?;
         let mut history = pages.items;
         project_history(&mut history);
+        let model_groups: Vec<_> = state["model_groups"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group["name"].as_str())
+            .collect();
         serde_json::to_string(&json!({
             "sync": sync,
             "historyRevision": pages.revision.map(|revision| revision.to_string()),
@@ -174,6 +180,10 @@ impl Session {
                 "conversation_updates": array_or_empty(&state["conversation_updates"]),
                 "todos": array_or_empty(&state["todos"]),
                 "active_model": state["active_model"],
+                "available_models": array_or_empty(&state["available_models"]),
+                "model_groups": model_groups,
+                "available_skills": array_or_empty(&state["available_skills"]),
+                "available_subagents": array_or_empty(&state["available_subagents"]),
                 "context_usage": state["context_usage"],
                 "active_backoff": state["active_backoff"],
                 "active_cooldown": state["active_cooldown"],
@@ -189,6 +199,38 @@ impl Session {
             },
         }))
         .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn search_files(&self, query: String) -> Result<String> {
+        self.ensure_attached()?;
+        let files = self.daemon.search_files(&query).await.map_err(js_error)?;
+        serde_json::to_string(&files).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn prompt_images(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let pages = polytoken_core::history::snapshot_pages(&self.daemon, &self.id)
+            .await
+            .map_err(js_error)?;
+        let mut images = polytoken_core::history_images::rehydrate(
+            &self.daemon,
+            &self.id,
+            pages.revision,
+            pages.total,
+            &pages.items,
+        )
+        .await;
+        let mut prompts = HashMap::<&str, Vec<Value>>::new();
+        for (index, item) in pages.items.iter().enumerate() {
+            if let Some(image) = images.remove(&index)
+                && let Some(id) = item["prompt_id"].as_str()
+            {
+                prompts.entry(id).or_default().push(image);
+            }
+        }
+        serde_json::to_string(&prompts).map_err(js_error)
     }
 
     #[napi]
@@ -357,21 +399,36 @@ impl Session {
 
     #[napi]
     pub async fn send_feedback(&self, content: String) -> Result<bool> {
+        self.send_message(content, None).await
+    }
+
+    #[napi]
+    pub async fn send_message(&self, content: String, images: Option<String>) -> Result<bool> {
         self.ensure_attached()?;
-        if content.trim().is_empty() {
-            return Err(Error::from_reason("Empty feedback"));
+        let images: Vec<Value> =
+            serde_json::from_str(images.as_deref().unwrap_or("[]")).map_err(js_error)?;
+        if content.trim().is_empty() && images.is_empty() {
+            return Err(Error::from_reason("Empty message"));
         }
         let reply = self
             .daemon
-            .post("/prompt", json!({"content": content, "images": []}))
+            .post("/prompt", json!({"content": content, "images": images}))
             .await
             .map_err(js_error)?;
         if reply["session_id"] != self.id || !reply["prompt_id"].is_string() {
             return Err(Error::from_reason(
-                "Could not confirm feedback; check the session before retrying",
+                "Could not confirm delivery; check the session before retrying",
             ));
         }
         Ok(!reply["queued_item"].is_null())
+    }
+
+    #[napi]
+    pub async fn withdraw_newest(&self, revision: String) -> Result<String> {
+        self.ensure_attached()?;
+        let revision = revision.parse::<u64>().map_err(js_error)?;
+        let item = self.daemon.withdraw_newest(revision).await.map_err(js_error)?;
+        serde_json::to_string(&item).map_err(js_error)
     }
 
     #[napi]

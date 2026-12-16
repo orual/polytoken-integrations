@@ -97,8 +97,7 @@ async function linkedWorkspace(projectDir: string, launchDir: string) {
     realpath(resolve(projectDir, projectCommonRaw.trim())), realpath(resolve(launchDir, commonRaw.trim())),
   ]);
   if (root === projectRoot || common !== projectCommon || !inside(root, launchDir)) return;
-  const registered = await git(projectDir, ["worktree", "list", "--porcelain", "-z"]);
-  if (registered.split("\0").includes(`worktree ${root}`)) return root;
+  if ((await gitRoots(projectDir)).includes(root)) return root;
 }
 
 async function gitStats(cwd: string, base: string) {
@@ -120,9 +119,25 @@ async function jj(cwd: string, ...args: string[]) {
   return stdout;
 }
 
-async function linkedJj(project: string, cwd: string) {
+async function gitRoots(project: string) {
+  const rows = await git(project, ["worktree", "list", "--porcelain", "-z"]);
+  return rows.split("\0").filter(row => row.startsWith("worktree ")).map(row => row.slice(9));
+}
+
+async function jjRoots(project: string): Promise<string[]> {
   const roots = await jj(project, "--ignore-working-copy", "workspace", "list", "-T", 'json(root) ++ "\\n"');
-  const registered = roots.trim().split("\n").map(line => JSON.parse(line));
+  return roots.trim().split("\n").map(line => JSON.parse(line)).filter(root => typeof root === "string");
+}
+
+export async function linkedRoots(project: string) {
+  const [gitPaths, jjPaths] = await Promise.all([gitRoots(project).catch(() => []), jjRoots(project).catch(() => [])]);
+  const paths = [...new Set([...gitPaths, ...jjPaths])].filter(path => isAbsolute(path) && !inside(path, project));
+  const existing = await Promise.all(paths.map(path => realpath(path).catch(() => undefined)));
+  return paths.filter((path, i) => existing[i] === path);
+}
+
+async function linkedJj(project: string, cwd: string) {
+  const registered = await jjRoots(project);
   const root = (await jj(cwd, "--ignore-working-copy", "root")).trim();
   if (registered.includes(root) && inside(root, cwd) && !inside(root, project)) return root;
 }

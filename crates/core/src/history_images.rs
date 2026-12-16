@@ -20,7 +20,7 @@ fn safe_token(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-pub(super) fn safe_page_token(s: &str) -> bool {
+pub fn safe_page_token(s: &str) -> bool {
     let Some((claims, mac)) = s.split_once('.') else {
         return false;
     };
@@ -48,8 +48,8 @@ fn targets(items: &[Value]) -> HashMap<usize, Value> {
         .collect()
 }
 
-pub(super) async fn rehydrate(
-    daemon: &crate::daemon::Daemon,
+pub async fn rehydrate(
+    daemon: &crate::Daemon,
     session: &str,
     revision: Option<u64>,
     total: Option<u64>,
@@ -74,7 +74,7 @@ pub(super) async fn rehydrate(
 }
 
 async fn find_attachments(
-    daemon: &crate::daemon::Daemon,
+    daemon: &crate::Daemon,
     session: &str,
     revision: Option<u64>,
     total: Option<u64>,
@@ -158,7 +158,7 @@ async fn find_attachments(
 }
 
 async fn fetch_image(
-    daemon: &crate::daemon::Daemon,
+    daemon: &crate::Daemon,
     attachment: &Value,
     remaining: usize,
 ) -> Result<Value> {

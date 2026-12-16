@@ -7,6 +7,16 @@ import { inputDiff, patchDiff, previewDiff, type DiffView } from "./diff";
 
 export type SessionStatus = "connecting" | "idle" | "busy" | "disconnected";
 
+export const maxAttachmentBytes = 20 * 1024 * 1024;
+export const maxAttachments = 16;
+export interface AttachmentInfo { id: number; name: string; size: number; preview?: string }
+export interface FileMatches { query: string; files: string[]; building: boolean; truncated: boolean; failed?: boolean }
+export interface InputQueue {
+  revision: string;
+  items: { id: string; preview: string; images: number }[];
+  canWithdraw: boolean;
+}
+
 export interface ToolLocation { path: string; line?: number }
 export interface ToolEntry {
   id: string;
@@ -30,8 +40,20 @@ export type TranscriptEntry =
   | ToolEntry
   | { id: string; kind: "notice"; text: string; timestamp?: string };
 
+export interface ReferenceModel {
+  label: string;
+  levels: string[];
+  defaultLevel?: string;
+}
+
 export interface SessionSnapshot {
   id: string;
+  skills: string[];
+  subagents: string[];
+  referenceModels: ReferenceModel[];
+  modelGroups: string[];
+  queue?: InputQueue;
+  canQueue: boolean;
   historyRevision?: string;
   providerWait?: ProviderNotice;
   blocked?: string;
@@ -56,6 +78,11 @@ export interface StreamPart { kind: "thought" | "text"; text: string }
 export type AutoHideThoughts = "always" | "whenDone" | "never";
 
 export type HostMessage =
+  | { type: "fileMatches"; matches: FileMatches }
+  | { type: "promptImages"; images: Record<string, string[]> }
+  | { type: "attachments"; files: AttachmentInfo[] }
+  | { type: "withdrawn"; content: string }
+  | { type: "sent"; queued: boolean }
   | { type: "provider"; notice?: ProviderNotice }
   | { type: "thoughtSettings"; mode: AutoHideThoughts }
   | { type: "showActivity" }
@@ -72,15 +99,20 @@ export type HostMessage =
   | { type: "stream"; handle?: string; part: StreamPart | null }
   | { type: "activity"; activity: Activity }
   | { type: "snapshot"; session: SessionSnapshot }
-  | { type: "error"; message: string; disconnected?: boolean };
+  | { type: "error"; message: string; disconnected?: boolean; action?: string };
 
 export type WebviewMessage =
+  | { type: "searchFiles"; query: string }
   | { type: "rewind"; promptId?: string }
   | { type: "sendNotes" }
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
-  | { type: "send"; content: string; context: number[] }
+  | { type: "send"; content: string; context: number[]; files: number[] }
+  | { type: "withdraw"; revision: string }
+  | { type: "pickFiles" }
+  | { type: "attachFiles"; files: { name: string; bytes: ArrayBuffer }[] }
+  | { type: "removeFile"; id: number }
   | { type: "removeContext"; id: number }
   | { type: "cancel"; promptId: string }
   | { type: "openTui" }
@@ -111,6 +143,17 @@ function entry(value: unknown): value is TranscriptEntry {
 
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
   if (!record(value)) return null;
+  if (value.type === "fileMatches" && record(value.matches)) {
+    const { query, files, building, truncated, failed } = value.matches;
+    if (typeof query !== "string" || !Array.isArray(files) || !files.every(file => typeof file === "string")) return null;
+    return { type: "fileMatches", matches: { query, files, building: building === true, truncated: truncated === true, failed: failed === true } };
+  }
+  if (value.type === "promptImages" && record(value.images)) {
+    return { type: "promptImages", images: value.images as Record<string, string[]> };
+  }
+  if (value.type === "sent" && typeof value.queued === "boolean") return { type: "sent", queued: value.queued };
+  if (value.type === "withdrawn" && typeof value.content === "string") return { type: "withdrawn", content: value.content };
+  if (value.type === "attachments" && Array.isArray(value.files)) return { type: "attachments", files: value.files };
   if (value.type === "provider") {
     const notice = value.notice;
     if (!notice) return { type: "provider" };
@@ -159,7 +202,8 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
   if (value.type === "activity" && record(value.activity) && Array.isArray(value.activity.jobs) &&
       record(value.activity.focus)) return { type: "activity", activity: value.activity as unknown as Activity };
   if (value.type === "error") return typeof value.message === "string" ?
-    { type: "error", message: value.message, disconnected: value.disconnected === true } : null;
+    { type: "error", message: value.message, disconnected: value.disconnected === true,
+      action: typeof value.action === "string" ? value.action : undefined } : null;
   if (value.type !== "snapshot" || !record(value.session)) return null;
   const s = value.session;
   if (
@@ -390,6 +434,38 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   return messages;
 }
 
+function inputQueue(sync: Record<string, unknown>): InputQueue | undefined {
+  const queue = sync.queue;
+  if (!record(queue) || typeof queue.revision !== "string" || !Array.isArray(queue.items) || !queue.items.length) return;
+  const items = [];
+  for (const item of queue.items) {
+    if (!record(item) || typeof item.queue_item_id !== "string" || typeof item.content_preview !== "string" ||
+        typeof item.image_count !== "number") return;
+    items.push({ id: item.queue_item_id, preview: item.content_preview, images: item.image_count });
+  }
+  return { revision: queue.revision, items, canWithdraw: record(sync.actions) && sync.actions.can_dequeue_newest === true };
+}
+
+function names(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(name => typeof name === "string") : [];
+}
+
+function referenceModels(value: unknown): ReferenceModel[] {
+  if (!Array.isArray(value)) return [];
+  const models: ReferenceModel[] = [];
+  for (const entry of value) {
+    if (!record(entry) || typeof entry.label !== "string") continue;
+    const capability = record(entry.reasoning) ? entry.reasoning : {};
+    const levels = capability.type === "thinking" ? ["t"] :
+      capability.type === "effort" ? names(capability.levels).filter(level => level && level !== "none") : [];
+    if (levels.length && capability.can_disable === true) levels.unshift("none");
+    const initial = capability.type === "thinking" ? "t" : capability.default_level;
+    models.push({ label: entry.label, levels,
+      defaultLevel: typeof initial === "string" && levels.includes(initial) ? initial : undefined });
+  }
+  return models;
+}
+
 export function sessionFromNative(value: unknown, identity: { id: string; projectPath: string }, failures?: ReadonlyMap<string, string>): SessionSnapshot {
   if (!record(value) || !record(value.state) || !record(value.sync) || !Array.isArray(value.history) ||
       typeof value.turnInFlight !== "boolean") throw new Error("Invalid native session snapshot");
@@ -406,6 +482,12 @@ export function sessionFromNative(value: unknown, identity: { id: string; projec
   const blocked = record(state.systemic_failure) ? state.systemic_failure.reason : undefined;
   const candidate = {
     id: identity.id, projectPath: identity.projectPath,
+    skills: names(state.available_skills),
+    subagents: names(state.available_subagents),
+    referenceModels: referenceModels(state.available_models),
+    modelGroups: names(state.model_groups),
+    queue: inputQueue(value.sync),
+    canQueue: record(value.sync.actions) && value.sync.actions.can_queue_input === true,
     providerWait: record(state.active_backoff) ? providerNotice({ ...state.active_backoff, type: "retry_wait" }) :
       record(state.active_cooldown) ? providerNotice({ ...state.active_cooldown, type: "provider_cooldown_wait" }) : undefined,
     blocked: typeof blocked === "string" ? `Session blocked: ${blocked.replaceAll("_", " ")}` : undefined,

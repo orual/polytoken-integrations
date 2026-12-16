@@ -91,6 +91,8 @@
       }
     },
     "commands": [
+      { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
+      { "command": "polytoken.removeAttachment", "title": "Remove Attachment", "category": "Polytoken" },
       { "command": "polytoken.sendSelection", "title": "Send to Polytoken", "category": "Polytoken", "icon": "$(send)" },
       { "command": "polytoken.addContext", "title": "Add to Context", "category": "Polytoken" },
       { "command": "polytoken.commentSelection", "title": "Comment on Selection", "category": "Polytoken" },
@@ -124,6 +126,9 @@
     }],
     "submenus": [{ "id": "polytoken.selection", "label": "More Polytoken Actions" }],
     "menus": {
+      "webview/context": [
+        { "command": "polytoken.removeAttachment", "when": "webviewId == polytoken.session && webviewSection == attachment", "group": "edit" }
+      ],
       "polytoken.selection": [
         { "command": "polytoken.addContext", "group": "selection@2" },
         { "command": "polytoken.commentSelection", "group": "selection@3", "when": "!polytoken.reviewingPlan" }
@@ -140,6 +145,7 @@
         { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan", "group": "navigation" }
       ],
       "commandPalette": [
+        { "command": "polytoken.removeAttachment", "when": "false" },
         { "command": "polytoken.addContext", "when": "editorHasSelection" },
         { "command": "polytoken.commentSelection", "when": "editorTextFocus && !polytoken.reviewingPlan" },
         { "command": "polytoken.removeFileNote", "when": "false" },
@@ -157,6 +163,7 @@
         { "command": "polytoken.removeNote", "when": "commentThread == polytoken.planNote", "group": "inline" }
       ],
       "view/title": [
+        { "command": "polytoken.toggleSessionScope", "when": "view == polytoken.sessions", "group": "navigation@3" },
         { "command": "polytoken.newSession", "when": "view == polytoken.sessions", "group": "navigation@1" },
         { "command": "polytoken.refresh", "when": "view == polytoken.sessions", "group": "navigation@2" }
       ],

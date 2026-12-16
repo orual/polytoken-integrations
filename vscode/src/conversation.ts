@@ -1,12 +1,13 @@
 import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
+import { Attachments } from "./attachments";
 import type { Session } from "../native";
 import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { compactionEvent, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { compactionEvent, maxAttachmentBytes, maxAttachments, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
 import { diffTotals, editTools } from "./changes";
@@ -30,12 +31,16 @@ export class Conversation {
   private totalsRevision = 0;
   private settingsRevision = 0;
   private avatarRevision = 0;
+  private searchRevision = 0;
   private changingSetting = false;
   private rewinding = false;
   private cwd?: string;
   private promptId?: string;
   private readonly files = new Set<string>();
   private readonly excerpts = new Map<number, Excerpt>();
+  private readonly attachments = new Attachments();
+  private sessionDirectory?: string;
+  private imageKey?: string;
   private nextExcerpt = 0;
   private readonly approvals: Approvals;
   private readonly reviewListener: vscode.Disposable;
@@ -89,16 +94,17 @@ export class Conversation {
     const webview = panel.webview;
     webview.options = { enableScripts: true, localResourceRoots: [root] };
     webview.onDidReceiveMessage(message => {
-      void this.receive(message).catch(error => this.failed(error));
+      void this.receive(message).catch(error => this.failed(error, message?.type));
     });
     const uri = (file: string) => webview.asWebviewUri(vscode.Uri.joinPath(root, file));
     const nonce = randomBytes(18).toString("base64");
+    const remote = !!vscode.env.remoteName || vscode.env.uiKind === vscode.UIKind.Web;
     webview.html = `<!doctype html>
       <html lang="en"><head>
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https://avatars.githubusercontent.com/u/; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
         <link rel="stylesheet" href="${uri("session.css")}">
-      </head><body><div id="app"></div>
+      </head><body data-remote="${remote}"><div id="app"></div>
         <script type="module" nonce="${nonce}" src="${uri("session.js")}"></script>
       </body></html>`;
     void this.watch().catch(error => {
@@ -183,6 +189,56 @@ export class Conversation {
     this.send({ type: "context", excerpts: Array.from(this.excerpts, ([id, part]) => ({ ...part, id })) });
   }
 
+  private sendFiles() {
+    this.send({ type: "attachments", files: this.attachments.list() });
+  }
+
+  private async sendPromptImages(history: { type: string; prompt_id?: string; item_id?: string }[]) {
+    const refs = history.filter(item => item.type === "image_reference");
+    const key = JSON.stringify(refs.map(item => [item.prompt_id, item.item_id]));
+    if (key === this.imageKey) return;
+    this.imageKey = key;
+    try {
+      const prompts: Record<string, { type: string; mimeType: string; data: string }[]> =
+        refs.length ? JSON.parse(await this.session.promptImages()) : {};
+      if (this.imageKey !== key) return;
+      const images = Object.fromEntries(Object.entries(prompts).map(([id, parts]) => [
+        id, parts.map(part => part.type === "image" ? `data:${part.mimeType};base64,${part.data}` : ""),
+      ]));
+      this.send({ type: "promptImages", images });
+    } catch (error) {
+      if (this.imageKey === key) this.imageKey = undefined;
+      console.warn("Polytoken: could not load image previews", error);
+    }
+  }
+
+  removeFile(id: number) {
+    this.attachments.remove(id);
+    this.sendFiles();
+  }
+
+  private async pickFiles() {
+    const uris = await vscode.window.showOpenDialog({
+      title: "Attach files to Polytoken", openLabel: "Attach", canSelectMany: true,
+      canSelectFolders: false, defaultUri: vscode.Uri.file(this.cwd ?? this.projectPath),
+    });
+    if (!uris || this.closed) return;
+    const files = [];
+    let size = 0;
+    if (uris.length > maxAttachments) throw new Error(`Select up to ${maxAttachments} files.`);
+    for (const uri of uris) {
+      const stat = await vscode.workspace.fs.stat(uri);
+      if (!(stat.type & vscode.FileType.File) || size + stat.size > maxAttachmentBytes) {
+        throw new Error("Select regular files totalling at most 20 MiB.");
+      }
+      const bytes = Uint8Array.from(await vscode.workspace.fs.readFile(uri));
+      size += bytes.length;
+      files.push({ name: basename(uri.fsPath), bytes: bytes.buffer });
+    }
+    this.attachments.add(files);
+    this.sendFiles();
+  }
+
   attach(part: Excerpt) {
     if (this.closed || this.disconnected) throw new Error("Reopen this session before attaching a selection.");
     this.excerpts.set(++this.nextExcerpt, part);
@@ -197,8 +253,8 @@ export class Conversation {
     return queued;
   }
 
-  private failed(error: unknown) {
-    this.send({ type: "error", message: String(error) });
+  private failed(error: unknown, action?: string) {
+    this.send({ type: "error", message: String(error), action });
   }
 
   private sendThoughtSettings() {
@@ -366,6 +422,22 @@ export class Conversation {
 
   private async receive(message: WebviewMessage) {
     switch (message?.type) {
+      case "searchFiles": {
+        const { query } = message;
+        if (typeof query !== "string" || query.length > 1024) return;
+        const revision = ++this.searchRevision;
+        try {
+          const { files, building, truncated } = JSON.parse(await this.session.searchFiles(query));
+          if (revision === this.searchRevision) {
+            this.send({ type: "fileMatches", matches: { query, files, building, truncated } });
+          }
+        } catch {
+          if (revision === this.searchRevision) {
+            this.send({ type: "fileMatches", matches: { query, files: [], building: false, truncated: false, failed: true } });
+          }
+        }
+        return;
+      }
       case "rewind":
         if (message.promptId !== undefined && (typeof message.promptId !== "string" || !message.promptId)) return;
         await this.rewind(message.promptId);
@@ -383,6 +455,7 @@ export class Conversation {
         return;
       }
       case "ready":
+        this.imageKey = undefined;
         if (this.disconnected) {
           return this.send({ type: "error", message: "Close and reopen this tab to reconnect.", disconnected: true });
         }
@@ -392,6 +465,7 @@ export class Conversation {
         void this.sendAvatar();
         this.sendNotesStatus();
         this.sendContext();
+        this.sendFiles();
         void this.approvals.refresh().catch(error => this.failed(error));
         void this.loadSettings().catch(error => this.failed(error));
         await this.reload();
@@ -422,11 +496,32 @@ export class Conversation {
         this.excerpts.delete(message.id);
         this.sendContext();
         return;
+      case "pickFiles":
+        return this.pickFiles();
+      case "attachFiles":
+        this.attachments.add(message.files);
+        return this.sendFiles();
+      case "removeFile":
+        return this.removeFile(message.id);
+      case "withdraw": {
+        const queue = this.snapshot?.queue;
+        if (!queue?.canWithdraw || queue.revision !== message.revision) throw new Error("The queue changed. Check the latest message.");
+        if (this.attachments.size || this.excerpts.size) throw new Error("Send or remove your draft attachments before withdrawing.");
+        try {
+          const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
+          this.attachments.restoreImages(item.images ?? []);
+          this.sendFiles();
+          this.send({ type: "withdrawn", content: item.content });
+        } finally {
+          void this.reload().catch(error => this.failed(error));
+        }
+        return;
+      }
       case "sendNotes":
         if (this.closed || this.disconnected) return;
         return this.review.submit({ projectPath: this.projectPath, sessionId: this.session.id });
       case "send": {
-        if (typeof message.content !== "string" || !message.content.trim()) return;
+        if (typeof message.content !== "string" || !Array.isArray(message.files) || !Array.isArray(message.context)) return;
         const command = parseCommand(message.content);
         if (command) {
           const result = await this.runCommand(command);
@@ -439,12 +534,19 @@ export class Conversation {
             return formatExcerpt(part);
           });
           const prompt = message.content.replace(/^\/\//, "/");
-          await this.session.prompt([prompt, ...parts].join("\n\n"));
+          const { images, paths } = await this.attachments.prepare(message.files, this.sessionDirectory);
+          const references = paths.map(path => `Attached file on the session host: ${JSON.stringify(path)}`);
+          const content = [prompt, ...parts, ...references].filter(Boolean).join("\n\n");
+          const queued = await this.session.sendMessage(content, JSON.stringify(images));
           this.refreshTotals();
           for (const id of ids) this.excerpts.delete(id);
           if (ids.size) this.sendContext();
+          for (const id of message.files) this.attachments.remove(id);
+          if (message.files.length) this.sendFiles();
+          this.send({ type: "sent", queued });
         }
-        return this.reload();
+        void this.reload().catch(error => this.failed(error));
+        return;
       }
       case "cancel":
         if (this.promptId && this.promptId === message.promptId) await this.session.cancel(this.promptId);
@@ -566,6 +668,7 @@ export class Conversation {
         void Promise.all([this.approvals.refresh(), this.loadSettings()]).catch(error => this.failed(error));
       }
       if (["message_start", "message_complete", "turn_outcome_v1", "session_idle",
+        "pending_turn_input_queued", "pending_turn_input_dequeued", "pending_turn_input_drained", "pending_turn_input_discarded",
         "session_state_changed", "session_title_changed", "session_rewound", "context_cleared", "goal_driver_update", "systemic_failure_changed_v1",
         "tool_call", "tool_result", "interrogative", "interrogative_withdrawn", "ask_user_question",
         "model_switch", "facet_switch"].includes(event.type)) {
@@ -592,6 +695,7 @@ export class Conversation {
         if (this.closed || this.disconnected) return;
         if (this.dirty) continue;
         const session = sessionFromNative(snapshot, { id: this.session.id, projectPath: this.projectPath }, this.failures);
+        this.sessionDirectory = typeof snapshot.state.session_dir === "string" ? snapshot.state.session_dir : undefined;
         session.cwd = resolve(this.projectPath, session.cwd ?? ".");
         const changed = session.cwd !== this.cwd || session.sourceControl?.kind !== this.snapshot?.sourceControl?.kind;
         this.snapshot = session;
@@ -607,6 +711,7 @@ export class Conversation {
           if (message.kind === "tool") for (const file of message.locations) this.files.add(file.path);
         }
         this.send({ type: "snapshot", session });
+        void this.sendPromptImages(snapshot.history);
         if (changed) this.refreshTotals();
       }
     } finally {

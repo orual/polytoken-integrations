@@ -78,6 +78,18 @@ if (process.argv[2] === '--host') {
       const other = await native.createSession(process.argv[4]);
       const before = JSON.parse(await other.snapshot());
       assert.equal(before.turnInFlight, false);
+      assert.ok(before.state.available_subagents.includes('critic'));
+      assert.ok(before.state.model_groups.includes('reviewers'));
+      assert.ok(before.state.available_models.some(model => model.label.includes('mocktest')));
+      const catalog = await deadline((async () => {
+        for (;;) {
+          const page = JSON.parse(await other.searchFiles('reference & notes'));
+          if (!page.building) return page;
+          await wait(100);
+        }
+      })(), 'file catalogue');
+      assert.deepEqual(catalog.files, ['nested/reference & notes.md']);
+      assert.ok((await native.listSessions()).some(row => row.id === other.id && row.projectPath === process.argv[4]));
       assert.ok(!before.history.some(item => item.content === prompt));
       const active = await native.listSessions(process.argv[4]);
       assert.equal(active.filter(row => row.isLive).length, 2);
@@ -100,12 +112,60 @@ if (process.argv[2] === '--host') {
       await other.setSetting('facet', 'plan');
       assert.equal(await other.submitReview('Please reconsider the outline.'), false);
       assert.equal(await other.sendFeedback('Add an integration test.'), true);
+      const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
+      const models = sessionFromNative(before, { id: other.id, projectPath: process.argv[4] }).referenceModels;
+      const second = models.find(model => model.label.includes('second'));
+      assert.deepEqual(second.levels, ['none', 'low', 'high', 'max']);
+      assert.equal(second.defaultLevel, 'high');
+      const queue = async () => {
+        const snapshot = JSON.parse(await other.snapshot());
+        const view = sessionFromNative(snapshot, { id: other.id, projectPath: process.argv[4] });
+        assert.equal(view.canQueue, true);
+        assert.equal(view.queue?.canWithdraw, true);
+        assert.equal(view.queue.revision, snapshot.sync.queue.revision);
+        assert.deepEqual(view.queue.items.map(item => item.id), snapshot.sync.queue.items.map(item => item.queue_item_id));
+        return snapshot.sync.queue;
+      };
+      const initial = await queue();
+      assert.equal(initial.items.length, 1);
+      const draft = 'Withdraw this message. '.repeat(40);
+      assert.equal(await other.sendMessage(draft), true);
+      const pendingQueue = await queue();
+      assert.equal(pendingQueue.items.length, 2);
+      await assert.rejects(other.withdrawNewest(initial.revision), /409/);
+      const restored = JSON.parse(await other.withdrawNewest(pendingQueue.revision));
+      assert.equal(restored.id, pendingQueue.items[1].queue_item_id);
+      assert.equal(restored.content, draft);
+      assert.deepEqual((await queue()).items, initial.items);
+      const images = [{ media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }];
+      assert.equal(await other.sendMessage('', JSON.stringify(images)), true);
+      const withImage = await queue();
+      assert.equal(withImage.items.at(-1).image_count, 1);
+      const withdrawn = JSON.parse(await other.withdrawNewest(withImage.revision));
+      assert.deepEqual(withdrawn.images, images);
+      assert.deepEqual((await queue()).items, initial.items);
       process.send({ kind: 'queued' });
       while (true) {
         const { event } = JSON.parse(await other.nextEvent());
         if (event.type === 'session_idle' && JSON.parse(await other.snapshot()).history.some(item =>
             item.type === 'user' && item.content.includes('Add an integration test.'))) break;
       }
+      const { Attachments } = createRequire(import.meta.url)('../dist/attachments.js');
+      const attachments = new Attachments();
+      attachments.add([
+        { name: 'read me.txt', bytes: new TextEncoder().encode('staged for the agent').buffer },
+        { name: 'clipboard.png', bytes: Uint8Array.from(Buffer.from(images[0].data, 'base64')).buffer },
+      ]);
+      const prepared = await attachments.prepare(attachments.list().map(part => part.id), before.state.session_dir);
+      assert.equal(await readFile(prepared.paths[0], 'utf8'), 'staged for the agent');
+      const caption = `Inspect this image.\n\nAttached file on the session host: ${JSON.stringify(prepared.paths[0])}`;
+      assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), false);
+      while (JSON.parse(await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
+      const imageSnapshot = JSON.parse(await other.snapshot());
+      const imagePrompt = imageSnapshot.history.find(item => item.type === 'user' && item.content === caption);
+      assert.ok(imagePrompt);
+      const recovered = JSON.parse(await other.promptImages());
+      assert.equal(recovered[imagePrompt.prompt_id][0].data, images[0].data);
       const planning = await other.prompt('exercise interactive planning');
       const planningResults = [];
       let requestedChanges = false;
@@ -178,7 +238,6 @@ if (process.argv[2] === '--host') {
         }
       }
       const { ActivityMonitor } = createRequire(import.meta.url)('../dist/activity.js');
-      const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
       const snapshot = JSON.parse(await other.snapshot());
       assert.ok(allowedWrite, 'expected a permission request for the out-of-project fixture');
       assert.equal(await readFile(path.resolve(process.argv[4], '../approval.txt'), 'utf8'), 'approved\n');
@@ -300,6 +359,7 @@ if (process.argv[2] === '--host') {
     await mkdir(path.join(home, '.config', 'polytoken'), { recursive: true });
     await mkdir(project);
     await mkdir(path.join(project, 'nested'));
+    await writeFile(path.join(project, 'nested', 'reference & notes.md'), 'fixture');
     await writeFile(path.join(project, 'monitor.txt'), 'fixture');
     const env = {
       PATH: process.env.PATH,
@@ -406,6 +466,7 @@ if (process.argv[2] === '--host') {
     await writeFile(path.join(agents, 'critic.md'), '---\nname: critic\npolytoken:\n  tools: []\n---\nReview the fixture.\n');
     await writeFile(path.join(home, '.config', 'polytoken', 'config.yaml'), `
 defaults: {full: mocktest}
+modelgroups: {reviewers: [mocktest, second]}
 updates: {automatic_check: false}
 daemon:
   scratch_space: false
@@ -419,6 +480,7 @@ models:
   mocktest:
     provider: mock
     provider_name: test
+    supports_vision: true
     class: full
     variant: claude
     context_window: 100000
@@ -426,6 +488,7 @@ models:
   second:
     provider: mock
     provider_name: second
+    reasoning: {type: effort, can_disable: true, levels: [low, high, max], default_level: high, effort_set: zai_glm_5_4}
     class: full
     variant: claude
     context_window: 100000

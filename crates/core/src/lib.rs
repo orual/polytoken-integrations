@@ -13,6 +13,7 @@ use tokio::process::Command;
 pub mod commands;
 pub mod decisions;
 pub mod history;
+pub mod history_images;
 pub mod permissions;
 pub mod plans;
 pub mod questions;
@@ -297,6 +298,14 @@ impl Daemon {
         Self::json(self.request(Method::GET, path)).await
     }
 
+    pub async fn search_files(&self, query: &str) -> Result<Value> {
+        Self::json(
+            self.request(Method::GET, "/files")
+                .query(&[("query", query), ("limit", "30")]),
+        )
+        .await
+    }
+
     pub async fn configure(&self, path: &str, body: Value) -> Result<Value> {
         self.control(Method::POST, path, Some(body))
             .await
@@ -368,6 +377,21 @@ impl Daemon {
 
     pub async fn snapshot(&self) -> Result<Value> {
         self.get("/sync").await
+    }
+
+    pub async fn withdraw_newest(&self, revision: u64) -> Result<Value> {
+        let (_, response) = self
+            .control(
+                Method::DELETE,
+                "/turn/input/newest",
+                Some(json!({"expected_queue_revision": revision, "content": ""})),
+            )
+            .await?;
+        response
+            .get("dequeued_item")
+            .filter(|item| item["content"].is_string())
+            .cloned()
+            .context("The message is no longer queued")
     }
 
     pub async fn jobs(&self) -> Result<Value> {

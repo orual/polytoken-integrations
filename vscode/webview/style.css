@@ -88,19 +88,27 @@ details[open] > summary > .chevron, [aria-expanded="true"] > .chevron, .job[aria
 .composer { margin-top: 10px; }
 .thread-content:not(.welcome) .composer { margin-left: 24px; position: relative; }
 .avatar { display: block; width: 16px; height: 16px; margin-top: 2px; color: var(--vscode-descriptionForeground, #aaa); }
-.composer label:not(.sr-only) { position: absolute; left: -24px; top: 0; cursor: text; }
+.prompt-avatar { position: absolute; left: -24px; top: 0; cursor: text; padding: 0; background: none; border: 0; }
 .welcome .composer { background: var(--vscode-input-background, #3c3c3c); border-radius: 7px; padding: 6px 10px; }
 .welcome .composer:focus-within {
   background: color-mix(in srgb, var(--vscode-input-background, #3c3c3c) 94%, var(--vscode-focusBorder, #007fd4));
   box-shadow: inset 0 -2px color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 55%, transparent);
 }
 textarea { display: block; width: 100%; resize: none; min-height: 40px; max-height: 220px; padding: 6px 10px; border: 0; outline: 0; background: transparent; color: var(--vscode-input-foreground, inherit); line-height: 1.4; }
-.composer textarea { field-sizing: content; padding: 0; min-height: 1.55em; line-height: 1.55; color: inherit; caret-color: var(--vscode-editorCursor-foreground, currentColor); }
-.welcome textarea { min-height: 3.1em; color: var(--vscode-input-foreground, inherit); }
-.composer textarea:focus { outline: 0; box-shadow: none; }
+.prompt-editor { min-height: 1.55em; max-height: 220px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; caret-color: var(--vscode-editorCursor-foreground, currentColor); outline: none; }
+.welcome .prompt-editor { min-height: 3.1em; color: var(--vscode-input-foreground, inherit); }
+.prompt-editor [data-attachment] { display: inline-block; vertical-align: middle; margin: 2px 4px; border-radius: 4px; overflow: hidden; cursor: default; }
+/* Visual breaks keep the attachment inline for caret movement and Backspace. */
+.prompt-editor [data-attachment]:has(img) { display: inline; margin: 0; }
+.prompt-editor [data-attachment]:has(img)::before, .prompt-editor [data-attachment]:has(img)::after { content: "\A"; white-space: pre; }
+.prompt-editor [data-attachment] img, .prompt-image { max-width: min(128px, 35vw); max-height: 76px; margin: 6px 0; border-radius: 4px; }
+.prompt-editor [data-attachment] img { vertical-align: middle; pointer-events: none; }
+.prompt-image { display: block; }
+.prompt-editor [data-filename] { background: var(--vscode-textCodeBlock-background, #8882); padding: 1px 6px; max-width: 80%; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-editor [data-filename]::before { content: attr(data-filename); }
 textarea::placeholder { color: var(--vscode-input-placeholderForeground, #999); }
 .composer-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 5px 12px; color: var(--vscode-descriptionForeground, #999); font-size: 11px; }
-.repo { display: flex; align-items: baseline; flex: 1 1 240px; min-width: 0; gap: 6px; white-space: nowrap; }
+.repo { display: flex; align-items: baseline; flex: 0 1 auto; max-width: min(100%, 320px); min-width: 0; gap: 6px; white-space: nowrap; }
 .cwd, .branch { overflow: hidden; text-overflow: ellipsis; }
 .cwd { direction: rtl; text-align: left; flex: 0 1 auto; min-width: min(60px, 30%); border: 0; padding: 0; background: transparent; color: inherit; white-space: nowrap; }
 .cwd:hover { color: var(--vscode-textLink-foreground); text-decoration: underline; }
@@ -108,8 +116,11 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground, #999); 
 .totals span:first-child { color: var(--vscode-gitDecoration-addedResourceForeground, #73c991); }
 .totals span:last-child { color: var(--vscode-gitDecoration-deletedResourceForeground, #f48771); }
 .usage { white-space: nowrap; }
-.settings { margin-left: auto; min-width: 0; display: flex; justify-content: end; flex-wrap: wrap; gap: 2px; max-width: calc(100% - 68px); }
-.settings select { field-sizing: content; max-width: min(130px, 100%); padding: 2px; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 3px; }
+.settings { margin-left: auto; flex: 1 1 246px; min-width: 0; display: flex; flex-wrap: wrap; justify-content: end; gap: 2px; }
+.setting { position: relative; max-width: min(130px, 100%); }
+.setting.model { flex: 1 1 64px; min-width: 0; max-width: none; text-align: right; }
+.settings select { field-sizing: content; max-width: 100%; appearance: none; padding: 2px 18px 2px 3px; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 3px; text-overflow: ellipsis; }
+.setting::after { content: ""; position: absolute; right: 6px; top: 50%; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-70%) rotate(45deg); pointer-events: none; }
 .settings select:hover { background: var(--vscode-toolbar-hoverBackground, #5555); }
 .settings select option { color: var(--vscode-dropdown-foreground, CanvasText); background-color: var(--vscode-dropdown-listBackground, var(--vscode-dropdown-background, Canvas)); }
 .settings select:focus-visible { outline: 1px solid var(--vscode-focusBorder, #007fd4); }

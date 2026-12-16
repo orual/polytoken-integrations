@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
-import { diffTotals, workspaceChanges, sessionRoot, fileDecorations } from '../dist/changes.js';
+import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots } from '../dist/changes.js';
 import { groupChanges } from '../dist/monitor.js';
 
 test('a shared path has one row with both previews; other working tree paths stay separate', () => {
@@ -81,6 +81,7 @@ test('colocated jj workspace is discovered as a linked git worktree', async t =>
   const linked = path.join(root, 'linked');
   execFileSync('jj', ['git', 'init', '--colocate', project], { stdio: 'ignore' });
   execFileSync('jj', ['workspace', 'add', linked], { cwd: project, stdio: 'ignore' });
+  assert.deepEqual(await linkedRoots(project), [linked]);
   await writeFile(path.join(linked, 'new'), 'untracked\n');
   const result = await workspaceChanges(project, linked);
   assert.equal(result?.root, linked);
@@ -137,6 +138,7 @@ test('Git workspace compares net changes since divergence without touching the i
   git(project, 'add', 'tracked');
   git(project, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial');
   git(project, 'worktree', 'add', '-qb', 'worker', linked);
+  assert.deepEqual(await linkedRoots(project), [linked]);
   const commit = (cwd, name) => git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', name);
   await writeFile(path.join(project, 'upstream'), 'upstream\n');
   git(project, 'add', 'upstream');

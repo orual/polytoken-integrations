@@ -51,7 +51,10 @@ export function activate(context: vscode.ExtensionContext) {
 
   async function open(arg?: SessionRef, restored?: vscode.WebviewPanel) {
     const ref = await sessions.pick(arg);
-    if (!ref) return;
+    if (!ref) {
+      restored?.dispose();
+      return;
+    }
     const existing = panels.get(ref.sessionId);
     if (existing) {
       restored?.dispose();
@@ -97,6 +100,10 @@ export function activate(context: vscode.ExtensionContext) {
     plans,
     vscode.commands.registerCommand("polytoken.sendSelection", () => selectionAction("send")),
     vscode.commands.registerCommand("polytoken.addContext", () => selectionAction("attach")),
+    vscode.commands.registerCommand("polytoken.removeAttachment", (item?: { sessionId: string; attachmentId: number }) => {
+      if (!item || !Number.isSafeInteger(item.attachmentId)) return;
+      panels.get(item.sessionId)?.conversation.removeFile(item.attachmentId);
+    }),
     vscode.commands.registerCommand("polytoken.commentSelection", () => plans.annotate()),
     vscode.commands.registerCommand("polytoken.submitReview", (uri?: vscode.Uri) => plans.submit(uri)),
     vscode.commands.registerCommand("polytoken.annotate", () => plans.annotate()),
@@ -107,6 +114,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeWorkspaceFolders(refresh),
     tree,
     vscode.commands.registerCommand("polytoken.refresh", refresh),
+    vscode.commands.registerCommand("polytoken.toggleSessionScope", () => sessions.toggleScope()),
     vscode.commands.registerCommand("polytoken.newSession", async () => {
       const folder = await chooseProject();
       if (!folder) return;

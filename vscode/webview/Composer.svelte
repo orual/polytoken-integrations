@@ -1,13 +1,22 @@
 <script lang="ts">
   import { tick } from "svelte";
   import UserAvatar from "./UserAvatar.svelte";
+  import type { AttachmentInfo, FileMatches } from "../src/protocol";
+  import { referenceAt, references, type Catalogue, type Suggestion } from "./references";
 
   import type { Setting as SettingName, Settings } from "../src/commands";
-  type Suggestion = { value: string; label: string; description?: string };
 
   let {
-    draft = $bindable(""), disabled, send, commands, settings, githubId, inline
+    draft = $bindable(""), disabled, send, commands, settings, githubId, inline,
+    files, sessionId, addFiles, removeFile, matches, catalogue, searchFiles
   }: {
+    matches?: FileMatches;
+    catalogue?: Catalogue;
+    searchFiles: (query: string) => void;
+    files: AttachmentInfo[];
+    sessionId?: string;
+    addFiles: (files: File[]) => void;
+    removeFile: (id: number) => void;
     githubId?: string;
     inline: boolean;
     draft: string;
@@ -18,14 +27,124 @@
   } = $props();
 
   const id = $props.id();
-  let textarea: HTMLTextAreaElement;
+  let editor: HTMLDivElement;
+  let insertion: Range | undefined;
+  let collapsed = $state(true);
   let caret = $state(0);
   let focused = $state(false);
   let dismissed = $state(false);
   let selected = $state(0);
+  let adjustment = $state<{ value: string; level: string }>();
+
+  function chips() {
+    return Array.from(editor.querySelectorAll<HTMLElement>("[data-attachment]"));
+  }
+
+  export function fileIds() {
+    return chips().map(node => Number(node.dataset.attachment));
+  }
+
+  function place(range: Range) {
+    range.collapse(false);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    insertion = range.cloneRange();
+  }
+
+  export function focusEnd() {
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    place(range);
+    editor.scrollIntoView({ block: "nearest" });
+  }
+
+  export function dropAt(x: number, y: number) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range && editor.contains(range.startContainer)) place(range);
+    else focusEnd();
+  }
+
+  // Only the text belongs in the draft. Each attachment is a single non-editable
+  // node whose bytes stay with the extension host.
+  function chip(file: AttachmentInfo) {
+    const node = document.createElement("span");
+    node.contentEditable = "false";
+    node.dataset.attachment = String(file.id);
+    node.dataset.vscodeContext = JSON.stringify({ webviewSection: "attachment", sessionId,
+      attachmentId: file.id, preventDefaultContextMenuItems: true });
+    node.title = `${file.name} · ${file.size.toLocaleString()} bytes`;
+    node.setAttribute("aria-label", file.name);
+    node.setAttribute("role", "img");
+    if (file.preview) {
+      const img = document.createElement("img");
+      img.src = file.preview;
+      img.alt = file.name;
+      img.draggable = false;
+      node.append(img);
+    } else {
+      node.dataset.filename = file.name;
+    }
+    return node;
+  }
+
+  $effect(() => {
+    if (!editor || !sessionId) return;
+    const changed = editor.textContent !== draft;
+    if (changed) {
+      editor.replaceChildren(document.createTextNode(draft));
+      insertion = undefined;
+    }
+    const pending = new Map(files.map(file => [file.id, file]));
+    for (const node of chips()) {
+      if (!pending.delete(Number(node.dataset.attachment))) node.remove();
+    }
+    if (!pending.size) return;
+    const range = insertion?.cloneRange() ?? document.createRange();
+    if (!editor.contains(range.startContainer)) range.selectNodeContents(editor);
+    range.collapse(false);
+    for (const file of pending.values()) {
+      const node = chip(file);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+    }
+    if (!changed && !disabled) {
+      editor.focus();
+      place(range);
+    }
+  });
+
+  function input() {
+    draft = editor.textContent ?? "";
+    const ids = fileIds();
+    for (const file of files) if (!ids.includes(file.id)) removeFile(file.id);
+    updateCaret();
+  }
+
+  let reference = $derived(focused && !disabled && !dismissed && collapsed
+    ? referenceAt(draft.slice(0, caret)) : undefined);
+  let fileQuery = $derived(reference && !reference.kind && reference.query.length <= 1024 ? reference.query : undefined);
+  let results = $derived(fileQuery !== undefined && matches?.query === fileQuery ? matches : undefined);
+  $effect(() => {
+    const query = fileQuery;
+    if (query === undefined) return;
+    const timer = setTimeout(() => searchFiles(query), 100);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (!results?.building) return;
+    const query = results.query;
+    const timer = setTimeout(() => searchFiles(query), 500);
+    return () => clearTimeout(timer);
+  });
 
   let completion = $derived.by(() => {
-    if (!focused || disabled || dismissed || textarea?.selectionStart !== textarea?.selectionEnd) return null;
+    if (!focused || disabled || dismissed || !collapsed) return null;
+    if (reference) return {
+      start: reference.start,
+      items: references(reference, results?.files ?? [], catalogue, settings.model?.options ?? []),
+    };
     const before = draft.slice(0, caret);
     const command = /^\/([^\s/]*)$/.exec(before);
     if (command) {
@@ -54,18 +173,57 @@
     if (open) document.getElementById(`${id}-suggestions`)?.scrollIntoView({ block: "nearest" });
   });
   let active = $derived(Math.min(selected, items.length - 1));
+  let highlighted = $derived(items[active]);
+  let level = $derived(adjustment && adjustment.value === highlighted?.value ? adjustment.level : highlighted?.model?.defaultLevel);
   let token = $derived(draft.slice(completion?.start ?? 0));
   let exact = $derived(items.some(item => item.value === token));
 
   function updateCaret() {
-    caret = textarea.selectionStart;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return;
+    insertion = selection.getRangeAt(0).cloneRange();
+    collapsed = selection.isCollapsed;
+    const prefix = insertion.cloneRange();
+    prefix.selectNodeContents(editor);
+    prefix.setEnd(insertion.startContainer, insertion.startOffset);
+    caret = prefix.toString().length;
     dismissed = false;
     selected = 0;
+    adjustment = undefined;
   }
 
   async function choose(item: Suggestion) {
     if (!completion) return;
     const start = completion.start;
+    if (reference && insertion) {
+      // Replace only the reference, leaving inline attachments and surrounding text intact.
+      const range = insertion.cloneRange();
+      let left = caret - start;
+      let node: Node | null = range.startContainer;
+      let offset = range.startOffset;
+      if (node === editor) {
+        node = editor.childNodes[offset - 1];
+        offset = node?.textContent?.length ?? 0;
+      }
+      while (node?.nodeType === Node.TEXT_NODE && offset < left) {
+        left -= offset;
+        node = node.previousSibling;
+        offset = node?.textContent?.length ?? 0;
+      }
+      if (!node || node.nodeType !== Node.TEXT_NODE) return;
+      range.setStart(node, offset - left);
+      const suffix = draft.slice(caret);
+      const effort = adjustment?.value === item.value ? `(${adjustment.level})` : "";
+      const text = document.createTextNode(item.value + effort + (/^[\s.,;:!?)]/.test(suffix) ? "" : " "));
+      range.deleteContents();
+      range.insertNode(text);
+      range.setStartAfter(text);
+      editor.focus();
+      place(range);
+      input();
+      dismissed = true;
+      return;
+    }
     const remaining = draft.slice(caret);
     const suffix = start === 0
       ? remaining.replace(/^[^\s]*/, "")
@@ -75,13 +233,44 @@
     caret = start + insert.length;
     dismissed = start !== 0;
     await tick();
-    textarea.focus();
-    textarea.setSelectionRange(caret, caret);
+    editor.focus();
+    const first = editor.firstChild;
+    if (first?.nodeType === Node.TEXT_NODE) {
+      const range = document.createRange();
+      range.setStart(first, Math.min(caret, first.textContent?.length ?? 0));
+      place(range);
+    }
   }
 
   function onKeydown(event: KeyboardEvent) {
     if (event.isComposing) return;
-    if (open && event.key === "Escape") {
+    const levels = highlighted?.model?.levels;
+    if (levels && levels.length > 1 && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        (event.key === "[" || event.key === "]")) {
+      event.preventDefault();
+      const current = levels.indexOf(level ?? "");
+      const next = event.key === "]" ? current + 1 : Math.max(0, current) - 1;
+      adjustment = { value: highlighted.value, level: levels[(next + levels.length) % levels.length] };
+      return;
+    }
+    if (event.key === "Backspace" || event.key === "Delete") {
+      updateCaret();
+      if (!insertion || !collapsed) return;
+      const { startContainer: node, startOffset: offset } = insertion;
+      const back = event.key === "Backspace";
+      let adjacent: Node | null = node === editor ? editor.childNodes[offset - Number(back)] :
+        back && offset === 0 ? node.previousSibling :
+        !back && offset === node.textContent?.length ? node.nextSibling : null;
+      while (adjacent?.nodeType === Node.TEXT_NODE && !adjacent.textContent) {
+        adjacent = back ? adjacent.previousSibling : adjacent.nextSibling;
+      }
+      if (adjacent instanceof HTMLElement && adjacent.dataset.attachment) {
+        event.preventDefault();
+        removeFile(Number(adjacent.dataset.attachment));
+      }
+      return;
+    }
+    if ((open || reference) && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       dismissed = true;
@@ -100,19 +289,26 @@
 </script>
 
 <div class="composer">
-  <label class:sr-only={!inline} for="{id}-prompt">
-    {#if inline}<UserAvatar {githubId} />{/if}
-    <span class="sr-only">Message Polytoken</span>
-  </label>
-  <textarea id="{id}-prompt" bind:this={textarea} bind:value={draft}
-    oninput={updateCaret} onselect={updateCaret} onclick={updateCaret} onkeyup={event => {
+  {#if inline}
+    <button class="prompt-avatar" tabindex="-1" aria-label="Focus reply" onclick={focusEnd}><UserAvatar {githubId} /></button>
+  {/if}
+  <div class="prompt-editor" id="{id}-prompt" bind:this={editor} role="textbox" aria-multiline="true" tabindex={disabled ? -1 : 0}
+    aria-label="Message Polytoken" contenteditable={disabled ? "false" : "plaintext-only"}
+    onpaste={event => {
+      if (event.clipboardData?.files.length) {
+        event.preventDefault();
+        updateCaret();
+        addFiles(Array.from(event.clipboardData.files));
+      }
+    }}
+    oninput={input} onclick={updateCaret} onkeyup={event => {
       if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) updateCaret();
     }} onfocus={() => { focused = true; updateCaret(); }} onblur={() => { focused = false; }}
-    onkeydown={onKeydown} rows="1" {disabled}
+    onkeydown={onKeydown}
     aria-autocomplete="list" aria-controls={open ? `${id}-suggestions` : undefined}
-    aria-activedescendant={open ? `${id}-option-${active}` : undefined}></textarea>
+    aria-activedescendant={open ? `${id}-option-${active}` : undefined}></div>
   {#if open}
-    <div id="{id}-suggestions" class="suggestions" role="listbox" aria-label="Slash command suggestions">
+    <div id="{id}-suggestions" class="suggestions" role="listbox" aria-label={reference ? "Reference suggestions" : "Slash command suggestions"}>
       {#each items as item, index}
         <div id="{id}-option-{index}" role="option" tabindex="-1" aria-selected={index === active}
           class:active={index === active} onpointerdown={event => event.preventDefault()}
@@ -120,10 +316,15 @@
             if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void choose(item); }
           }}>
           <span>{item.label}</span>
-          {#if item.description}<span class="description">{item.description}</span>{/if}
+          {#if index === active && item.model && item.model.levels.length > 1}
+            <span class="description">[ ] reasoning: {level === "t" ? "on" : level ?? "default"}</span>
+          {:else if item.description}<span class="description">{item.description}</span>{/if}
         </div>
       {/each}
     </div>
+  {/if}
+  {#if results?.failed || results?.building || results?.truncated}
+    <div class="search-status" role="status">{results.failed ? "File search unavailable" : results.building ? "Indexing files…" : "Type more to narrow the results"}</div>
   {/if}
 </div>
 
@@ -137,6 +338,8 @@
     color: var(--vscode-editorSuggestWidget-foreground, var(--vscode-foreground));
   }
   .suggestions [role="option"] { display: flex; gap: 10px; padding: 5px 8px; cursor: pointer; }
+  .suggestions [role="option"] span:first-child { overflow-wrap: anywhere; }
+  .search-status { color: var(--vscode-descriptionForeground); font-size: 11px; padding: 4px; }
   .suggestions [role="option"].active, .suggestions [role="option"]:hover {
     background: var(--vscode-list-activeSelectionBackground, #094771);
     color: var(--vscode-list-activeSelectionForeground, white);
