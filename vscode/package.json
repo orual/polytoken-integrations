@@ -1,0 +1,197 @@
+{
+  "name": "polytoken",
+  "displayName": "Polytoken",
+  "description": "Work with Polytoken daemon sessions on the workspace host.",
+  "publisher": "orual",
+  "version": "0.1.2",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/orual/polytoken-integrations",
+  "engines": { "vscode": "^1.105.0" },
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "categories": ["AI", "Chat"],
+  "main": "./dist/extension.js",
+  "activationEvents": ["onWebviewPanel:polytoken.session", "onStartupFinished"],
+  "contributes": {
+    "configuration": {
+      "title": "Polytoken",
+      "properties": {
+        "polytoken.completionNotifications": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["background", "always", "off"],
+          "default": "background",
+          "enumDescriptions": [
+            "Notify when another tab is active or the VS Code window is unfocused.",
+            "Notify even when the conversation is active.",
+            "Do not show completion notifications."
+          ],
+          "description": "Show a VS Code notification when the main agent finishes a turn in an open conversation."
+        },
+        "polytoken.autoHideThoughts": {
+          "type": "string",
+          "enum": ["always", "whenDone", "never"],
+          "enumItemLabels": ["Always hide", "Hide when done", "Never hide"],
+          "enumDescriptions": [
+            "Start every thought block collapsed, including live thoughts.",
+            "Show live thoughts, then keep short summaries inline and collapse longer blocks.",
+            "Start all thought blocks expanded, including those in history."
+          ],
+          "default": "whenDone",
+          "description": "When to collapse provider-supplied thought blocks in conversations and subagents. Individual blocks can still be toggled."
+        },
+        "polytoken.githubAvatar": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Load your public avatar from avatars.githubusercontent.com when one GitHub account is signed in to VS Code."
+        },
+        "polytoken.groupSessionsByProject": {
+          "type": "boolean",
+          "default": false,
+          "description": "Group sessions by their project folder in the Polytoken sidebar."
+        },
+        "polytoken.diffBase": {
+          "type": "string",
+          "scope": "resource",
+          "default": "current",
+          "description": "Main agent diff base. Use current for the current jj change or Git working tree, a local name such as main, or a remote such as origin/main (jj also accepts main@origin)."
+        },
+        "polytoken.diffTrunk": {
+          "type": "string",
+          "scope": "resource",
+          "default": "auto",
+          "description": "Branch or bookmark used to find the fork point for isolated subagents. Use auto for jj trunk or Git's default branch."
+        },
+        "polytoken.fileComments": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Polytoken's comment gutter in ordinary files and untitled text editors."
+        },
+        "polytoken.multilinePlanComments": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable VS Code’s larger inline discussion editor for adding multiline plan notes from the gutter."
+        },
+        "polytoken.workspaceFocus": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["suggest", "follow", "off"],
+          "default": "follow",
+          "enumDescriptions": [
+            "Follow the focused agent's directory when requested.",
+            "Automatically follow directory changes within the workspace and eligible linked worktrees.",
+            "Do not follow agent directories."
+          ],
+          "description": "Control how Explorer follows the focused Polytoken agent."
+        }
+      }
+    },
+    "commands": [
+      { "command": "polytoken.sendSelection", "title": "Send to Polytoken", "category": "Polytoken", "icon": "$(send)" },
+      { "command": "polytoken.addContext", "title": "Add to Context", "category": "Polytoken" },
+      { "command": "polytoken.commentSelection", "title": "Comment on Selection", "category": "Polytoken" },
+      { "command": "polytoken.submitFileReview", "title": "Submit File Review", "category": "Polytoken", "icon": "$(send)" },
+      { "command": "polytoken.revealFileNote", "title": "Go to Review Note", "category": "Polytoken" },
+      { "command": "polytoken.removeFileNote", "title": "Remove Review Note", "category": "Polytoken", "icon": "$(trash)" },
+      { "command": "polytoken.submitReview", "title": "Submit Plan Review", "category": "Polytoken", "icon": "$(comment-discussion)" },
+      { "command": "polytoken.annotate", "title": "Annotate Plan Selection", "category": "Polytoken", "icon": "$(comment-add)" },
+      { "command": "polytoken.addNote", "title": "Add Review Note", "category": "Polytoken" },
+      { "command": "polytoken.removeNote", "title": "Remove Review Note", "category": "Polytoken", "icon": "$(trash)" },
+      { "command": "polytoken.focusWorkspace", "title": "Follow Agent Directory", "category": "Polytoken" },
+      { "command": "polytoken.newSession", "title": "New Session", "category": "Polytoken", "icon": "$(add)" },
+      { "command": "polytoken.openSession", "title": "Open Session", "category": "Polytoken" },
+      { "command": "polytoken.refresh", "title": "Refresh Sessions", "category": "Polytoken", "icon": "$(refresh)" },
+      { "command": "polytoken.openTui", "title": "Open Session in Terminal", "category": "Polytoken", "icon": "$(terminal)" }
+    ],
+    "keybindings": [
+      { "command": "polytoken.sendSelection", "key": "ctrl+k ctrl+alt+p", "mac": "cmd+k cmd+alt+p", "when": "editorTextFocus && editorHasSelection" }
+    ],
+    "viewsContainers": {
+      "activitybar": [{ "id": "polytoken", "title": "Polytoken", "icon": "media/polytoken.svg" }]
+    },
+    "views": {
+      "polytoken": [
+        { "id": "polytoken.sessions", "name": "Polytoken" }
+      ]
+    },
+    "viewsWelcome": [{
+      "view": "polytoken.sessions",
+      "contents": "No sessions in this workspace.\n[New Session](command:polytoken.newSession)"
+    }],
+    "submenus": [{ "id": "polytoken.selection", "label": "More Polytoken Actions" }],
+    "menus": {
+      "polytoken.selection": [
+        { "command": "polytoken.addContext", "group": "selection@2" },
+        { "command": "polytoken.commentSelection", "group": "selection@3", "when": "!polytoken.reviewingPlan" }
+      ],
+      "editor/title": [
+        { "command": "polytoken.sendSelection", "when": "editorHasSelection", "group": "navigation@2" },
+        { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan", "group": "navigation@0" },
+        { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan", "group": "navigation@1" }
+      ],
+      "editor/context": [
+        { "command": "polytoken.sendSelection", "when": "editorHasSelection", "group": "navigation@1" },
+        { "submenu": "polytoken.selection", "when": "editorHasSelection", "group": "navigation@2" },
+        { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan", "group": "navigation" },
+        { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan", "group": "navigation" }
+      ],
+      "commandPalette": [
+        { "command": "polytoken.addContext", "when": "editorHasSelection" },
+        { "command": "polytoken.commentSelection", "when": "editorTextFocus && !polytoken.reviewingPlan" },
+        { "command": "polytoken.removeFileNote", "when": "false" },
+        { "command": "polytoken.revealFileNote", "when": "false" },
+        { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan" },
+        { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan" },
+        { "command": "polytoken.addNote", "when": "false" },
+        { "command": "polytoken.removeNote", "when": "false" }
+      ],
+      "comments/commentThread/context": [
+        { "command": "polytoken.addNote", "when": "commentController == polytoken.review", "group": "inline" }
+      ],
+      "comments/commentThread/title": [
+        { "command": "polytoken.removeFileNote", "when": "commentThread == polytoken.fileNote", "group": "inline" },
+        { "command": "polytoken.removeNote", "when": "commentThread == polytoken.planNote", "group": "inline" }
+      ],
+      "view/title": [
+        { "command": "polytoken.newSession", "when": "view == polytoken.sessions", "group": "navigation@1" },
+        { "command": "polytoken.refresh", "when": "view == polytoken.sessions", "group": "navigation@2" }
+      ],
+      "view/item/context": [
+        { "command": "polytoken.submitFileReview", "when": "view == polytoken.sessions && viewItem == polytoken.review", "group": "inline" },
+        { "command": "polytoken.removeFileNote", "when": "view == polytoken.sessions && viewItem == polytoken.fileNote", "group": "inline" },
+        { "command": "polytoken.openTui", "when": "view == polytoken.sessions && viewItem == polytoken.session", "group": "inline" }
+      ]
+    },
+    "chatParticipants": [{
+      "id": "orual.polytoken.agent",
+      "name": "polytoken",
+      "fullName": "Polytoken",
+      "description": "Start a Polytoken session on the workspace host",
+      "isSticky": true
+    }]
+  },
+  "napi": { "binaryName": "polytoken" },
+  "scripts": {
+    "native": "napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
+    "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",
+    "build": "npm run native && npm run check && tsc && vite build",
+    "test": "node --experimental-strip-types --test test/*.mjs webview/*.test.mjs",
+    "package": "npm run build && node package.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.12.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.105.0",
+    "@vscode/vsce": "4.1.1",
+    "marked": "18.4.2",
+    "svelte": "5.61.1",
+    "svelte-check": "4.8.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.4"
+  }
+}

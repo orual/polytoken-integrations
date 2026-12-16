@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import Module, { createRequire } from 'node:module';
+import test from 'node:test';
+import { formatExcerpt } from '../dist/selection.js';
+
+const require = createRequire(import.meta.url);
+const commands = new Map();
+const messages = [];
+let confirm;
+let opened;
+const disposable = () => ({ dispose() {} });
+const vscode = {
+  EventEmitter: class {
+    event = () => disposable();
+    fire() {}
+    dispose() {}
+  },
+  TreeItem: class { constructor(label) { this.label = label; } },
+  CommentMode: { Preview: 0 },
+  CommentThreadCollapsibleState: { Collapsed: 0 },
+  commands: { registerCommand(id, handler) { commands.set(id, handler); return disposable(); } },
+  window: {
+    registerTreeDataProvider: () => disposable(),
+    showInformationMessage: (...args) => confirm(...args),
+    showWarningMessage: message => { messages.push(message); },
+    showErrorMessage: message => { messages.push(message); },
+    showTextDocument: async (...args) => { opened = args; },
+  },
+};
+let ReviewQueue;
+const load = Module._load;
+try {
+  Module._load = function (id, ...args) {
+    if (id === 'vscode') return vscode;
+    return load.call(this, id, ...args);
+  };
+  ({ ReviewQueue } = require('../dist/review.js'));
+} finally {
+  Module._load = load;
+}
+const deferred = () => {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+};
+const thread = name => ({
+  uri: { path: name }, range: { start: 3 }, disposed: 0,
+  dispose() { this.disposed++; },
+});
+const excerpt = (path, projectPath) => ({
+  path, projectPath, text: 'source', language: 'ts',
+  startLine: 4, startColumn: 1, endLine: 4, endColumn: 7, dirty: false,
+});
+const target = { projectPath: '/one', sessionId: 'session-1' };
+
+test('reference fences cannot be closed by Markdown in an unsaved selection', () => {
+  const part = { ...excerpt('/one/a.md', '/one'), language: 'markdown', text: '```js\nx\n```', dirty: true };
+  const content = formatExcerpt(part, 'Explain');
+  assert.ok(content.includes('/one/a.md:4:1–4:7'));
+  assert.ok(content.includes('unsaved'));
+  assert.ok(content.endsWith('````markdown\n```js\nx\n```\n````\n\nExplain'));
+});
+
+test('queue presents notes, reveals and removes both tree items and comment threads', async () => {
+  const queue = new ReviewQueue(async () => target, async () => true);
+  const a = thread('/one/a.ts');
+  queue.add(a, excerpt('a.ts', '/one'), 'fix this');
+  const [note] = queue.getChildren();
+  const item = queue.getTreeItem(note);
+  assert.equal(item.label, 'a.ts:4');
+  assert.equal(item.description, 'fix this');
+  assert.equal(a.contextValue, 'polytoken.fileNote');
+  assert.equal(item.contextValue, 'polytoken.fileNote');
+  await commands.get(item.command.command)(...item.command.arguments);
+  assert.deepEqual(opened, [a.uri, { selection: a.range, preview: false }]);
+  commands.get('polytoken.removeFileNote')(note);
+  assert.equal(a.disposed, 1);
+  assert.deepEqual(queue.getChildren(), []);
+  const b = thread('/one/b.ts');
+  queue.add(b, excerpt('b.ts', '/one'), 'note');
+  commands.get('polytoken.removeFileNote')(b);
+  assert.equal(b.disposed, 1);
+  queue.dispose();
+});
+
+test('cross-project batch confirms the exact payload and destination before one delivery', async () => {
+  let hint;
+  const deliveries = [];
+  const queue = new ReviewQueue(async root => { hint = root; return target; },
+    async (...args) => { deliveries.push(args); return true; });
+  const a = thread('/one/a.ts'), b = thread('/two/a.ts');
+  queue.add(a, excerpt('a.ts', '/one'), 'first');
+  queue.add(b, excerpt('a.ts', '/two'), 'second');
+  let preview;
+  confirm = async (message, options) => {
+    assert.equal(deliveries.length, 0);
+    assert.equal(options.modal, true);
+    assert.ok(options.detail.includes(target.projectPath));
+    assert.ok(options.detail.includes(target.sessionId));
+    preview = options.detail;
+    return 'Submit Review';
+  };
+  await commands.get('polytoken.submitFileReview')();
+  assert.equal(hint, undefined);
+  assert.equal(deliveries.length, 1);
+  const [[destination, content]] = deliveries;
+  assert.deepEqual(destination, target);
+  assert.match(content, /Project: \/one\na.ts:4:1–4:7.*source.*first.*Project: \/two\na.ts:4:1–4:7.*source.*second/s);
+  assert.ok(preview.endsWith(content));
+  assert.deepEqual(queue.getChildren(), []);
+  assert.equal(a.disposed, 1);
+  assert.equal(b.disposed, 1);
+  queue.dispose();
+});
+
+test('cancellation and delivery errors retain notes for retry', async () => {
+  let hint, calls = 0;
+  const queue = new ReviewQueue(async root => { hint = root; return target; }, async () => {
+    calls++;
+    throw new Error('offline');
+  });
+  const a = thread('/one/a.ts');
+  queue.add(a, excerpt('a.ts', '/one'), 'first');
+  confirm = async () => undefined;
+  await commands.get('polytoken.submitFileReview')();
+  assert.equal(calls, 0);
+  assert.equal(hint, '/one');
+  confirm = async () => 'Submit Review';
+  await commands.get('polytoken.submitFileReview')();
+  await commands.get('polytoken.submitFileReview')();
+  assert.equal(calls, 2);
+  assert.equal(queue.getChildren().length, 1);
+  assert.equal(a.disposed, 0);
+  assert.ok(messages.some(message => message.includes('offline')));
+  queue.dispose();
+});
+
+test('Send notes targets the current chat without picking a session and keeps notes on dismissal', async () => {
+  const deliveries = [];
+  const queue = new ReviewQueue(async () => assert.fail('unexpected picker'),
+    async (ref, content) => { deliveries.push({ ref, content }); return true; });
+  queue.add(thread('/one/a.ts'), excerpt('a.ts', '/one'), 'check this');
+  assert.deepEqual(queue.status, { count: 1, submitting: false });
+  confirm = async () => undefined;
+  await queue.submit(target);
+  assert.equal(deliveries.length, 0);
+  assert.equal(queue.status.count, 1);
+  const other = { ...target, sessionId: 'another-chat' };
+  confirm = async (_, options, action) => {
+    assert.equal(queue.status.submitting, true);
+    assert.ok(options.detail.includes(other.sessionId));
+    assert.ok(options.detail.includes('check this'));
+    return action;
+  };
+  await queue.submit(other);
+  assert.deepEqual(deliveries.map(d => d.ref), [other]);
+  assert.deepEqual(queue.status, { count: 0, submitting: false });
+  queue.dispose();
+});
+
+test('immediate delivery clears the submitted notes', async () => {
+  const queue = new ReviewQueue(async () => target, async () => false);
+  const a = thread('/one/a.ts');
+  queue.add(a, excerpt('a.ts', '/one'), 'first');
+  confirm = async () => 'Submit Review';
+  await commands.get('polytoken.submitFileReview')();
+  assert.deepEqual(queue.getChildren(), []);
+  assert.equal(a.disposed, 1);
+  queue.dispose();
+});
+
+test('two sessions in one project keep their pending reviews and deliveries separate', async () => {
+  const deliveries = [];
+  const queue = new ReviewQueue(async () => assert.fail('unexpected picker'),
+    async (ref, content) => { deliveries.push({ ref, content }); return false; });
+  const other = { ...target, sessionId: 'other' };
+  queue.focus(target);
+  queue.add(thread('/one/a.ts'), excerpt('a.ts', '/one'), 'first');
+  queue.focus(other);
+  queue.add(thread('/one/b.ts'), excerpt('b.ts', '/one'), 'second');
+  assert.equal(queue.statusFor(target).count, 1);
+  confirm = async (_, options, action) => {
+    assert.ok(options.detail.includes('first'));
+    assert.ok(!options.detail.includes('second'));
+    return action;
+  };
+  await commands.get('polytoken.submitFileReview')({ session: target });
+  assert.equal(deliveries[0].ref, target);
+  assert.equal(queue.statusFor(target).count, 0);
+  assert.deepEqual(queue.getChildren(other).map(note => note.comment), ['second']);
+  queue.dispose();
+});
+
+test('edits during confirmation abort sending; edits during delivery survive success', async () => {
+  const confirmation = deferred(), delivery = deferred();
+  let calls = 0;
+  const queue = new ReviewQueue(async () => target, async () => { calls++; return delivery.promise; });
+  const a = thread('/one/a.ts'), b = thread('/one/b.ts');
+  queue.add(a, excerpt('a.ts', '/one'), 'old');
+  confirm = () => confirmation.promise;
+  const first = commands.get('polytoken.submitFileReview')();
+  await Promise.resolve();
+  queue.add(b, excerpt('b.ts', '/one'), 'new');
+  confirmation.resolve('Submit Review');
+  await first;
+  assert.equal(calls, 0);
+  confirm = async () => 'Submit Review';
+  const second = commands.get('polytoken.submitFileReview')();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  await commands.get('polytoken.submitFileReview')();
+  assert.equal(calls, 1);
+  queue.add(a, excerpt('a.ts', '/one'), 'edited');
+  delivery.resolve(true);
+  await second;
+  assert.deepEqual(queue.getChildren().map(note => note.comment), ['edited']);
+  assert.equal(a.disposed, 0);
+  assert.equal(b.disposed, 1);
+  queue.dispose();
+});

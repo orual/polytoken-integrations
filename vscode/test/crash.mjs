@@ -1,0 +1,504 @@
+import assert from 'node:assert/strict';
+import { fork, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+
+const filename = fileURLToPath(import.meta.url);
+const answer = 'the fixture completed after reattachment';
+const prompt = 'hold this turn for the crash fixture';
+
+function deadline(promise, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out: ${label}`)), 30_000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+function message(child, kind) {
+  return deadline(new Promise((resolve, reject) => {
+    const onMessage = (value) => {
+      if (value?.kind === 'error') {
+        cleanup();
+        reject(new Error(value.error));
+      } else if (value?.kind === kind) {
+        cleanup();
+        resolve(value);
+      }
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(new Error(`Host exited before ${kind}: ${code ?? signal}`));
+    };
+    const cleanup = () => {
+      child.off('message', onMessage);
+      child.off('exit', onExit);
+    };
+    child.on('message', onMessage);
+    child.once('exit', onExit);
+  }), `host ${kind}`);
+}
+
+function response(res, tool) {
+  const events = [
+    { type: 'message_start', message: { id: 'msg_test', role: 'assistant', type: 'message', model: 'test', content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+    { type: 'message_stop' },
+  ];
+  if (tool) {
+    events[1].content_block = { type: 'tool_use', name: tool.name, id: tool.id ?? `call_${tool.name}`, input: {} };
+    events[2].delta = { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) };
+    events[4].delta.stop_reason = 'tool_use';
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+}
+
+if (process.argv[2] === '--host') {
+  const native = createRequire(import.meta.url)('../native/polytoken.node');
+  try {
+    if (process.argv[3] === 'start') {
+      const session = await native.createSession(process.argv[4]);
+      const promptId = await session.prompt(prompt);
+      process.send({ kind: 'started', id: session.id, promptId });
+      await once(process, 'message');
+    } else if (process.argv[3] === 'parallel') {
+      const other = await native.createSession(process.argv[4]);
+      const before = JSON.parse(await other.snapshot());
+      assert.equal(before.turnInFlight, false);
+      assert.ok(!before.history.some(item => item.content === prompt));
+      const active = await native.listSessions(process.argv[4]);
+      assert.equal(active.filter(row => row.isLive).length, 2);
+      assert.notEqual(other.id, process.argv[5]);
+      const settings = JSON.parse(await other.settings());
+      assert.equal(settings.model.value, 'mocktest');
+      assert.ok(settings.facet.options.some(facet => facet.value === settings.facet.value));
+      assert.ok(settings.permission.options.some(mode => mode.value === 'standard'));
+      await other.setSetting('model', 'second');
+      assert.equal(JSON.parse(await other.settings()).model.value, 'second');
+      await other.setSetting('model', 'mocktest');
+      await assert.rejects(other.setSetting('permission', 'invalid'));
+      assert.equal(JSON.parse(await other.settings()).permission.value, settings.permission.value);
+      await other.command('title', 'Monitor fixture');
+      assert.equal(JSON.parse(await other.snapshot()).state.session_title, 'Monitor fixture');
+      await assert.rejects(other.command('quit', ''));
+      const { Approvals } = createRequire(import.meta.url)('../dist/permissions.js');
+      let pending;
+      const approvals = new Approvals(other, state => { pending = state; });
+      await other.setSetting('facet', 'plan');
+      assert.equal(await other.submitReview('Please reconsider the outline.'), false);
+      assert.equal(await other.sendFeedback('Add an integration test.'), true);
+      process.send({ kind: 'queued' });
+      while (true) {
+        const { event } = JSON.parse(await other.nextEvent());
+        if (event.type === 'session_idle' && JSON.parse(await other.snapshot()).history.some(item =>
+            item.type === 'user' && item.content.includes('Add an integration test.'))) break;
+      }
+      const planning = await other.prompt('exercise interactive planning');
+      const planningResults = [];
+      let requestedChanges = false;
+      let reviewed = false;
+      let answered = false;
+      while (true) {
+        const { event } = JSON.parse(await other.nextEvent());
+        if (event.type === 'tool_result' && !event.subagent_handle) planningResults.push(event.content);
+        if (event.type === 'turn_outcome_v1' && event.prompt_id === planning) {
+          assert.equal(event.outcome, 'completed');
+          break;
+        }
+        if (!['interrogative', 'ask_user_question'].includes(event.type)) continue;
+        await approvals.refresh();
+        const requestId = event.interrogative_id;
+        const request = pending.decisions.find(item => item.interrogative_id === requestId);
+        assert.ok(request, `Missing pending ${event.interrogative_type ?? event.type}`);
+        if (request.type === 'ask_user_question') {
+          const questions = request.payload.questions;
+          assert.equal(questions.length, 2);
+          await assert.rejects(other.answerRequest(requestId, JSON.stringify({ kind: 'permission_answer', granted: true })));
+          await approvals.respond(requestId, { kind: 'ask_user_question_answers', answers: [
+            { question_id: questions[0].id, selected_option_ids: [questions[0].options[0].id] },
+            { question_id: questions[1].id, free_text: 'Test the change' },
+          ] });
+          answered = true;
+        } else {
+          assert.equal(request.interrogative_type, 'plan_handoff');
+          const plan = approvals.plan(requestId);
+          assert.equal(plan, requestedChanges ? '# Revised fixture' : '# Original fixture');
+          const { state } = JSON.parse(await other.snapshot());
+          assert.equal(state.active_plan, plan);
+          assert.equal(state.plan_path, request.plan_handoff.plan_path);
+          assert.ok(path.relative(process.argv[4], state.plan_path).startsWith('..'));
+          if (!requestedChanges) {
+            await writeFile(state.plan_path, '# Original fixture\n\nHuman note.');
+            await approvals.respond(requestId, { kind: 'plan_handoff_answer',
+              decision: { refuse: { feedback: 'Plan 1:3\n> Original\nUse Revised instead. I added a human note.' } } });
+            requestedChanges = true;
+          } else {
+            await approvals.respond(requestId, { kind: 'plan_handoff_answer', decision: 'implement_current_context' });
+            reviewed = true;
+          }
+        }
+      }
+      assert.ok(answered && reviewed, `Expected questions and a plan handoff: ${JSON.stringify(planningResults)}`);
+      assert.equal(JSON.parse(await other.settings()).facet.value, 'execute');
+      const id = await other.prompt('exercise activity monitor');
+      let childDone = false;
+      let commandDone = false;
+      let parentDone = false;
+      let allowedWrite = false;
+      while (!childDone || !commandDone || !parentDone) {
+        const { event } = JSON.parse(await other.nextEvent());
+        if (event.type === 'subagent_completed') childDone = true;
+        if (event.type === 'interrogative' && event.interrogative_type === 'permission') {
+          await approvals.refresh();
+          const request = pending.permissions.find(item => item.id === event.interrogative_id);
+          assert.ok(request);
+          await approvals.answer(request.id, true);
+          assert.ok(!pending.permissions.some(item => item.id === request.id));
+          if (request.question.includes('approval.txt')) allowedWrite = true;
+        }
+        if (event.type === 'turn_outcome_v1' && event.prompt_id === id) {
+          assert.equal(event.outcome, 'completed');
+          parentDone = true;
+        }
+        if (event.type === 'job_completed' || parentDone) {
+          commandDone = JSON.parse(await other.jobs()).some(job => job.kind === 'shell' && job.status.status === 'completed');
+        }
+      }
+      const { ActivityMonitor } = createRequire(import.meta.url)('../dist/activity.js');
+      const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
+      const snapshot = JSON.parse(await other.snapshot());
+      assert.ok(allowedWrite, 'expected a permission request for the out-of-project fixture');
+      assert.equal(await readFile(path.resolve(process.argv[4], '../approval.txt'), 'utf8'), 'approved\n');
+      const view = sessionFromNative(snapshot, { id: other.id, projectPath: process.argv[4] });
+      assert.equal(path.resolve(process.argv[4], view.cwd), path.join(process.argv[4], 'nested'));
+      const tool = name => view.messages.find(m => m.kind === 'tool' && m.title === name);
+      assert.equal(tool('shell_exec').brief, 'printf monitor-ok');
+      assert.equal(tool('subagent').input.find(field => field.label === 'prompt').value, 'Review the fixture');
+      assert.equal(tool('glob').summary, '1 file');
+      assert.deepEqual(tool('glob').locations, [{ path: 'monitor.txt' }]);
+      assert.equal(tool('file_write').diff.files[0].lines.find(line => line.kind === 'added').text, 'approved');
+      let update;
+      const monitor = new ActivityMonitor(other, activity => {
+        if (activity.detail?.state !== 'loading') update.resolve(activity);
+      }, error => update.reject(error));
+      async function inspect(action) {
+        update = Promise.withResolvers();
+        action();
+        return deadline(update.promise, 'monitor update');
+      }
+      try {
+        monitor.refresh(snapshot.history);
+        const { jobs } = await inspect(() => monitor.show(true));
+        const shell = jobs.find(job => job.kind === 'shell');
+        const child = jobs.find(job => job.kind === 'subagent');
+        assert.equal(shell.exitCode, 0);
+        const output = await inspect(() => monitor.select(shell.handle));
+        assert.equal(output.detail.stdout, 'monitor-ok');
+        const worker = await inspect(() => monitor.select(child.handle));
+        assert.ok(worker.detail.messages.some(message => message.kind === 'assistant' && message.text === answer));
+      } finally {
+        monitor.show(false);
+      }
+      const target = view.messages.find(message => message.kind === 'user' && message.promptId === id);
+      assert.equal(target?.text, 'exercise activity monitor');
+      while (JSON.parse(await other.snapshot()).turnInFlight) {
+        const next = await other.nextEvent();
+        assert.ok(next);
+      }
+      await assert.rejects(other.rewind(id, before.historyRevision), /history changed/);
+      const current = JSON.parse(await other.snapshot());
+      assert.ok(current.history.some(item => item.type === 'user' && item.prompt_id === id));
+      await other.rewind(id, current.historyRevision);
+      const rewound = JSON.parse(await other.snapshot());
+      assert.ok(!rewound.history.some(item => item.prompt_id === id));
+      assert.ok(rewound.history.some(item => item.type === 'user' && item.prompt_id === planning));
+      assert.equal(await readFile(path.resolve(process.argv[4], '../approval.txt'), 'utf8'), 'approved\n');
+      await other.command('compact', '');
+      let compactId;
+      for (;;) {
+        const { event } = JSON.parse(await other.nextEvent());
+        if (event.subagent_handle || !event.type.startsWith('compaction_')) continue;
+        if (event.type === 'compaction_started') compactId = event.compaction_id;
+        if (event.type === 'compaction_complete') {
+          assert.ok(compactId);
+          assert.equal(event.compaction_id, compactId);
+          break;
+        }
+        assert.ok(['compaction_started', 'compaction_retry', 'compaction_queued'].includes(event.type),
+          `${event.type}: ${event.reason?.type ?? event.reason}`);
+      }
+      const compacted = sessionFromNative(JSON.parse(await other.snapshot()), { id: other.id, projectPath: process.argv[4] });
+      const marker = compacted.messages.find(message => message.id === `compaction:${compactId}`);
+      assert.equal(marker?.kind, 'compaction');
+      assert.ok(marker.summary?.includes(answer));
+      const { providerNotice } = createRequire(import.meta.url)('../dist/provider.js');
+      const rejected = await other.prompt('exercise provider rejection');
+      const failures = new Map();
+      let ended = false;
+      while (!ended || !failures.has(rejected)) {
+        const { event } = JSON.parse(await other.nextEvent());
+        if (event.prompt_id !== rejected || event.subagent_handle) continue;
+        const notice = providerNotice(event);
+        if (notice?.level === 'error') failures.set(rejected, notice.text);
+        if (event.type === 'turn_outcome_v1') {
+          assert.equal(event.outcome, 'errored');
+          ended = true;
+        }
+      }
+      const failed = sessionFromNative(JSON.parse(await other.snapshot()), { id: other.id, projectPath: process.argv[4] }, failures);
+      const failure = failed.messages.findLast(message => message.kind === 'failure');
+      assert.match(failure?.text, /authentication|401/i);
+      assert.ok(!failure.text.includes('sensitive fixture'));
+      const detached = other.nextEvent();
+      other.detach();
+      await detached;
+      assert.equal(await other.nextEvent(), null);
+      await assert.rejects(other.prompt('must never be delivered'));
+      process.send({ kind: 'independent' });
+    } else {
+      const session = await native.attachSession(process.argv[4], process.argv[5]);
+      const snapshot = JSON.parse(await session.snapshot());
+      process.send({ kind: 'attached', id: session.id, snapshot });
+      await once(process, 'message');
+      let text = '';
+      while (true) {
+        const raw = await session.nextEvent();
+        if (raw === null) throw new Error('Event stream ended before turn completion');
+        const { event } = JSON.parse(raw);
+        if (event.type === 'content_block_delta' && event.delta?.type === 'text') {
+          text += event.delta.text;
+        }
+        if (event.type === 'turn_outcome_v1' && event.prompt_id === process.argv[6]) {
+          const snapshot = JSON.parse(await session.snapshot());
+          process.send({ kind: 'completed', event, text, snapshot });
+          break;
+        }
+      }
+      await session.detach();
+    }
+  } catch (error) {
+    process.send({ kind: 'error', error: error.stack ?? String(error) }, () => process.exit(1));
+  }
+} else {
+  test('reattaches to a running turn after the Node host is killed', { skip: process.platform !== 'linux', timeout: 90_000 }, async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-crash-'));
+    const home = path.join(root, 'home');
+    const project = path.join(root, 'project');
+    await mkdir(path.join(home, '.config', 'polytoken'), { recursive: true });
+    await mkdir(project);
+    await mkdir(path.join(project, 'nested'));
+    await writeFile(path.join(project, 'monitor.txt'), 'fixture');
+    const env = {
+      PATH: process.env.PATH,
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      XDG_CACHE_HOME: path.join(home, '.cache'),
+      XDG_RUNTIME_DIR: root,
+      TMPDIR: root,
+      POLYTOKEN_DATA_PATH: path.join(root, 'data'),
+    };
+    const children = [];
+    const sockets = new Set();
+    const server = http.createServer();
+    server.on('connection', (socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+    });
+    let held;
+    let heldReview;
+    let queuedReview = false;
+    let deliveredReview = false;
+    const planningCalls = [
+      { name: 'ask_user_question', input: { questions: [
+        { id: 'direction', question: 'Choose one', mode: 'single_select', options: [
+          { id: 'a', label: 'First', description: 'First choice' },
+          { id: 'b', label: 'Second', description: 'Second choice' },
+        ] },
+        { id: 'notes', question: 'What else?', mode: 'text' },
+      ] } },
+      { name: 'write_plan', input: { content: '# Original fixture' } },
+      { name: 'handoff_plan', id: 'first_review', input: { facet: 'execute' } },
+      { name: 'write_plan', id: 'revised_plan', input: { content: '# Revised fixture' } },
+      { name: 'handoff_plan', input: { facet: 'execute', confirm_plan_path: 'plan-002.md' } },
+    ];
+    const calls = [
+      { name: 'glob', input: { pattern: '*.txt' } },
+      { name: 'file_write', input: { path: path.join(root, 'approval.txt'), content: 'approved\n' } },
+      { name: 'pushd', input: { path: 'nested' } },
+      { name: 'shell_exec', input: { command: 'printf monitor-ok', background: true, name: 'monitor' } },
+      { name: 'subagent', input: { subagent_type: 'critic', name: 'review', prompt: 'Review the fixture' } },
+    ];
+    let providerReady;
+    let receivedFeedback = false;
+    const providerRequest = new Promise((resolve) => { providerReady = resolve; });
+    server.on('request', async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const payload = JSON.parse(body);
+      const tools = payload.tools ?? [];
+      if (JSON.stringify(payload.messages).includes('exercise provider rejection')) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'sensitive fixture' } }));
+        return;
+      }
+      if (JSON.stringify(payload.messages).includes('Add an integration test.') && tools.some(tool => tool.name === 'write_plan')) {
+        deliveredReview = true;
+      }
+      if (JSON.stringify(payload.messages).includes('exercise activity monitor') &&
+          tools.some(tool => tool.name === 'shell_exec') && !tools.some(tool => tool.name === '_infer_title')) {
+        response(res, calls.shift());
+      } else if (JSON.stringify(payload.messages).includes('exercise interactive planning') &&
+          tools.some(tool => tool.name === 'write_plan') && !tools.some(tool => tool.name === '_infer_title')) {
+        if (JSON.stringify(payload.messages).includes('Use Revised instead.')) receivedFeedback = true;
+        response(res, planningCalls.shift());
+      } else if (JSON.stringify(payload.messages).includes('Please reconsider the outline.') &&
+          tools.some(tool => tool.name === 'write_plan') && !queuedReview && !heldReview) {
+        heldReview = res;
+      } else if (JSON.stringify(payload.messages).includes(prompt) &&
+          tools.length > 0 && !tools.some((tool) => tool.name === '_infer_title') && !held) {
+        held = res;
+        providerReady();
+      } else {
+        response(res);
+      }
+    });
+    t.after(async () => {
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exited = once(child, 'exit');
+          child.kill('SIGKILL');
+          await deadline(exited, 'host cleanup');
+        }
+      }
+      const reap = spawnSync('polytoken', ['reap', '--force'], { env, cwd: project, encoding: 'utf8', timeout: 15_000 });
+      // A child job can delay daemon shutdown beyond reap's grace period.
+      let remaining;
+      for (let i = 0; i < 24; i++) {
+        const result = spawnSync('polytoken', ['sessions', '--format', 'json'], { env, cwd: project, encoding: 'utf8', timeout: 15_000 });
+        assert.equal(result.status, 0, result.stderr || String(result.error));
+        remaining = JSON.parse(result.stdout);
+        if (!remaining.length) break;
+        await wait(250);
+      }
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+      await rm(root, { recursive: true, force: true });
+      assert.deepEqual(remaining, [], `test daemons survived cleanup: ${reap.stderr || reap.error}`);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const agents = path.join(home, '.config', 'polytoken', 'subagents');
+    await mkdir(agents);
+    await writeFile(path.join(agents, 'critic.md'), '---\nname: critic\npolytoken:\n  tools: []\n---\nReview the fixture.\n');
+    await writeFile(path.join(home, '.config', 'polytoken', 'config.yaml'), `
+defaults: {full: mocktest}
+updates: {automatic_check: false}
+daemon:
+  scratch_space: false
+  goal_driver: {max_continuations_per_goal: 0}
+providers:
+  mock:
+    kind: {type: custom_anthropic_compatible}
+    url: http://127.0.0.1:${server.address().port}
+    auth: {type: static_key, key: unused}
+models:
+  mocktest:
+    provider: mock
+    provider_name: test
+    class: full
+    variant: claude
+    context_window: 100000
+    max_output_tokens_per_turn: 4096
+  second:
+    provider: mock
+    provider_name: second
+    class: full
+    variant: claude
+    context_window: 100000
+    max_output_tokens_per_turn: 4096
+`);
+    if (process.env.POLYTOKEN_TEST_VSCODE) {
+      const extension = path.resolve(path.dirname(filename), '..');
+      const editorProject = path.join(root, 'editor');
+      await mkdir(editorProject);
+      const code = spawn(process.env.POLYTOKEN_TEST_VSCODE, [
+        `--user-data-dir=${root}/user-data`, `--extensions-dir=${root}/extensions`,
+        `--extensionDevelopmentPath=${extension}`, `--extensionTestsPath=${extension}/test/editors.cjs`,
+        '--disable-workspace-trust', '--disable-extensions', '--disable-gpu', '--disable-telemetry',
+        '--skip-welcome', '--skip-release-notes', editorProject,
+      ], {
+        env: { ...env, VSCODE_CLI: '1', DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY },
+        stdio: 'inherit',
+      });
+      children.push(code);
+      assert.equal((await deadline(once(code, 'exit'), 'VS Code integration'))[0], 0);
+      const listed = spawnSync('polytoken', ['sessions', '--format', 'json'], {
+        env, cwd: editorProject, encoding: 'utf8', timeout: 15_000,
+      });
+      assert.equal(listed.status, 0, listed.stderr);
+      const rows = JSON.parse(listed.stdout).filter(row => row.project_path === editorProject);
+      assert.equal(new Set(rows.map(row => row.session_id)).size, 2, 'VS Code must leave two sessions running');
+    }
+    const host = (...args) => {
+      const child = fork(filename, ['--host', ...args], { env, cwd: project, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+      children.push(child);
+      return child;
+    };
+    const first = host('start', project);
+    const started = await message(first, 'started');
+    await deadline(providerRequest, 'provider request');
+    assert.ok(started.id);
+    assert.ok(started.promptId);
+    const parallel = host('parallel', project, started.id);
+    await message(parallel, 'queued');
+    queuedReview = true;
+    if (heldReview) response(heldReview);
+    await message(parallel, 'independent');
+    assert.ok(deliveredReview, 'queued feedback must reach the same session');
+    assert.ok(receivedFeedback, 'review feedback must reach the model in the planning turn');
+    const daemonPid = () => {
+      const result = spawnSync('polytoken', ['sessions', '--format', 'json'], { env, cwd: project, encoding: 'utf8', timeout: 15_000 });
+      assert.equal(result.status, 0, result.stderr || String(result.error));
+      return JSON.parse(result.stdout).find((session) => session.session_id === started.id)?.pid;
+    };
+    const pid = daemonPid();
+    assert.ok(pid, 'daemon must be running before the host is killed');
+    const exited = once(first, 'exit');
+    first.kill('SIGKILL');
+    assert.equal((await deadline(exited, 'crashed host'))[1], 'SIGKILL');
+
+    const second = host('attach', project, started.id, started.promptId);
+    const attached = await message(second, 'attached');
+    assert.equal(attached.id, started.id);
+    assert.equal(daemonPid(), pid, 'reattachment must use the original daemon');
+    assert.equal(attached.snapshot.sync.turn.prompt_id, started.promptId);
+    assert.notEqual(attached.snapshot.sync.turn.phase, 'idle');
+    const completed = message(second, 'completed');
+    second.send('continue');
+    response(held);
+    const result = await completed;
+    assert.equal(result.event.outcome, 'completed');
+    assert.equal(result.text, answer);
+    const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
+    const identity = { id: started.id, projectPath: project };
+    const busy = sessionFromNative(attached.snapshot, identity);
+    assert.equal(busy.status, 'busy');
+    assert.ok(busy.messages.some(item => item.kind === 'user' && item.text === prompt));
+    const finished = sessionFromNative(result.snapshot, identity);
+    assert.ok(finished.messages.some(item => item.kind === 'assistant' && item.text === answer));
+  });
+}

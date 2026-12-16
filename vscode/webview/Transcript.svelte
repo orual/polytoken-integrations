@@ -1,0 +1,167 @@
+<script lang="ts">
+  import type { AutoHideThoughts, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
+  import { modelIcons } from "./modelIcons";
+  import Markdown from "./Markdown.svelte";
+  import Diff from "./Diff.svelte";
+  import UserAvatar from "./UserAvatar.svelte";
+
+  let { messages, streaming, openFile, githubId, model, models, rewind, autoHideThoughts }: {
+    autoHideThoughts: AutoHideThoughts;
+    rewind?: (promptId: string) => void;
+    model?: string;
+    models?: { value: string; label: string }[];
+    githubId?: string;
+    messages: TranscriptEntry[];
+    streaming: StreamPart[];
+    openFile: (file: ToolLocation) => void;
+  } = $props();
+  const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
+  const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+</script>
+
+{#snippet agentAvatar(source?: string)}
+  {@const label = source ? labels.get(source) ?? source : "Polytoken"}
+  {@const icons = modelIcons(label)}
+  <span class="avatar" aria-hidden="true" title={label}>
+    <span class="provider" data-provider={icons.primary}></span>
+    {#if icons.badge}
+      <span class="route"><span class="provider" data-provider={icons.badge}></span></span>
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet thought(text: string, live: boolean, durationMs?: number)}
+  {@const label = live ? "Thinking…" : durationMs === undefined ? "Thought" : `Thought for ${durationMs / 1000}s`}
+  {@const summary = live ? "" : text.trim()}
+  {#if autoHideThoughts !== "always" && summary && summary.length <= 100 && !/[\r\n]/.test(summary)}
+    <div class="thought inline-thought">
+      <span>{label} ·</span>
+      <Markdown text={summary} inline />
+    </div>
+  {:else if text}
+    <details class="thought" open={autoHideThoughts === "never" || (live && autoHideThoughts === "whenDone")}>
+      <summary>{label}<span class="chevron" aria-hidden="true">›</span></summary>
+      <div class="reasoning">{text}</div>
+    </details>
+  {:else}
+    <span class="thought" title="The provider did not supply display text.">{label}</span>
+  {/if}
+{/snippet}
+
+<div class="messages" aria-label="Transcript">
+  {#each messages as message (message.id)}
+    {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
+      ? clock.format(Date.parse(message.timestamp)) : undefined}
+    {#if message.kind === "thought"}
+      {@render thought(message.text, false, message.durationMs)}
+    {:else if message.kind === "tool"}
+      <details class="tool" open={!!message.diff} class:failed={message.status === "Failed"}>
+        <summary title={timestamp}>
+          <span class="tool-title">{message.title}</span>
+          {#if !message.diff}<span class="brief" title={message.brief}>{message.brief ?? ""}</span>{/if}
+          {#if message.summary}<span class="tool-status">{message.summary}</span>{/if}
+          {#if message.status !== "Completed"}<span class="tool-status">{message.status}</span>{/if}
+          <span class="chevron" aria-hidden="true">›</span>
+        </summary>
+        {#if message.diff}
+          <Diff diff={message.diff} {openFile} />
+        {:else}
+        <div class="tool-detail">
+          {#each message.input as field}
+            <div class="field"><b>{field.label}</b><pre>{field.value}</pre></div>
+          {/each}
+          {#each message.locations as file}
+            <button class="location" onclick={() => openFile(file)}>
+              {file.path}{file.line ? `:${file.line}` : ""}
+            </button>
+          {/each}
+          {#if message.text}<div class="result"><pre>{message.text}</pre></div>{/if}
+        </div>
+        {/if}
+      </details>
+    {:else if message.kind === "compaction"}
+      {@const label = message.agent ? `Context compacted · ${message.agent}` : "Context compacted"}
+      {#if message.summary}
+        <details class="compaction">
+          <summary class="notice" title={timestamp}>{label}<span class="chevron" aria-hidden="true">›</span></summary>
+          <div class="summary"><Markdown text={message.summary} /></div>
+        </details>
+      {:else}
+        <div class="notice" title={timestamp}>{label}</div>
+      {/if}
+    {:else if message.kind === "failure"}
+      <div class="failure" title={timestamp} role="alert">{message.text}</div>
+    {:else if message.kind === "notice"}
+      <div class="notice" title={timestamp}>{message.text}</div>
+    {:else}
+      <article class="message" aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
+        {#if message.kind === "user"}
+          <UserAvatar {githubId} />
+          <div class="prompt-text">{message.text}</div>
+        {:else}
+          {@render agentAvatar(message.model ?? model)}
+          <Markdown text={message.text} />
+        {/if}
+        {#if rewind && message.kind === "user" && message.promptId}
+          {@const promptId = message.promptId}
+          <button class="rewind" title="Rewind to this prompt" aria-label="Rewind to this prompt" onclick={() => rewind?.(promptId)}>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 2v4h4M2 6a6 6 0 1 1 .6 5M8 4.5V8l2.5 1.5"/>
+            </svg>
+          </button>
+        {/if}
+      </article>
+    {/if}
+  {/each}
+  {#each streaming as part, index}
+    {#if part.kind === "thought"}
+      {@render thought(part.text, index === streaming.length - 1)}
+    {:else}
+      <article class="message" aria-label="Agent response">
+        {@render agentAvatar(model)}
+        <Markdown text={part.text} />
+      </article>
+    {/if}
+  {/each}
+</div>
+
+<style>
+  .failure { margin: 5px 0 5px 24px; color: var(--vscode-errorForeground, #f48771); overflow-wrap: anywhere; }
+  .thought { margin-left: 24px; padding-block: 3px; font-size: 11px; color: var(--vscode-descriptionForeground, #999); }
+  .inline-thought { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; }
+  .inline-thought > span { flex: none; }
+  .inline-thought :global(strong) { font-weight: inherit; }
+  .thought summary { display: flex; align-items: baseline; gap: 6px; list-style: none; cursor: pointer; }
+  .thought summary:hover { color: var(--vscode-foreground); }
+  .reasoning { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 12px; margin-block: 5px; }
+  .avatar { position: relative; }
+  .route { position: absolute; right: -4px; bottom: -4px; width: 11px; height: 11px; padding: 1px; border-radius: 50%; background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-foreground); }
+  .compaction summary { list-style: none; cursor: pointer; }
+  .compaction summary:hover { color: var(--vscode-foreground); }
+  .summary { padding-block: 4px 10px; overflow-wrap: anywhere; line-height: 1.5; }
+  .provider { display: block; width: 100%; height: 100%; background: currentColor; mask: url("../media/polytoken.svg") center / contain no-repeat; }
+  .provider[data-provider="openai"] { mask-image: url("../media/openai.svg"); }
+  .provider[data-provider="anthropic"] { mask-image: url("../media/anthropic.svg"); }
+  .provider[data-provider="google"] { mask-image: url("../media/google.svg"); }
+  .provider[data-provider="copilot"] { mask-image: url("../media/githubcopilot.svg"); }
+  .provider[data-provider="zai"] { mask-image: url("../media/zai.svg"); }
+  .provider[data-provider="kimi"] { mask-image: url("../media/kimi.svg"); }
+  .provider[data-provider="deepseek"] { mask-image: url("../media/deepseek.svg"); }
+  .provider[data-provider="qwen"] { mask-image: url("../media/qwen.svg"); }
+  .provider[data-provider="minimax"] { mask-image: url("../media/minimax.svg"); }
+  .provider[data-provider="mistral"] { mask-image: url("../media/mistral.svg"); }
+  .provider[data-provider="xai"] { mask-image: url("../media/xai.svg"); }
+  .provider[data-provider="openrouter"] { mask-image: url("../media/openrouter.svg"); }
+  .provider[data-provider="neuralwatt"] { mask-image: url("../media/neuralwatt.png"); }
+  .provider[data-provider="opencode"] { mask-image: url("../media/opencode.svg"); }
+  .provider[data-provider="chutes"] { mask-image: url("../media/chutes.svg"); }
+  .provider[data-provider="groq"] { mask-image: url("../media/groq.svg"); }
+  .provider[data-provider="ollama"] { mask-image: url("../media/ollama.svg"); }
+  .provider[data-provider="fireworks"] { mask-image: url("../media/fireworks.svg"); }
+  .provider[data-provider="together"] { mask-image: url("../media/together.svg"); }
+  .prompt-text { white-space: pre-wrap; }
+  .message:has(.rewind) { position: relative; padding-right: 26px; }
+  .rewind { display: grid; place-items: center; position: absolute; top: 7px; right: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground, #aaa); opacity: 0; }
+  .message:hover .rewind, .rewind:focus-visible { opacity: 1; }
+  .rewind:hover { background: var(--vscode-toolbar-hoverBackground, #5555); color: var(--vscode-foreground); }
+</style>

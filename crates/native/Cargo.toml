@@ -1,0 +1,22 @@
+[package]
+name = "polytoken-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+eventsource-stream = "0.2"
+futures = "0.3"
+napi = { version = "3", features = ["tokio_rt"] }
+napi-derive = "3"
+polytoken-core = { path = "../core" }
+polytoken-highlight = { path = "../highlight" }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "rt", "macros"] }
+uuid = "1"
+
+[build-dependencies]
+napi-build = "2"

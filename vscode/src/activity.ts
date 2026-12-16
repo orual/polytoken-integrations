@@ -1,0 +1,270 @@
+import { isAbsolute } from "node:path";
+import type { Session } from "../native";
+import type { Activity, MonitorJob, MonitorFocus, MonitorDetail } from "./monitor";
+import { transcript } from "./protocol";
+import { ToolChanges, workspaceChanges } from "./changes";
+
+type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory">;
+const running = (job: MonitorJob) => ["running", "queued", "reserved"].includes(job.status);
+const pageSize = 128;
+const tailBytes = 32 * 1024;
+const string = (value: unknown) => typeof value === "string" && value ? value : undefined;
+
+export function projectJobs(rows: unknown, history: any[]): MonitorJob[] {
+  if (!Array.isArray(rows)) throw new Error("Invalid Polytoken job list");
+  const jobs = new Map<string, MonitorJob>();
+  for (const row of rows) {
+    if (!string(row?.handle) || !string(row.kind) || !string(row.status?.status)) continue;
+    const child = row.kind === "subagent";
+    const tool = row.current_tool;
+    jobs.set(row.handle, {
+      handle: row.handle,
+      kind: row.kind,
+      model: string(row.model),
+      status: row.status.status,
+      endedAt: row.ended_at ? Date.parse(row.ended_at) : undefined,
+      title: child ? string(row.subagent_handle) ?? row.handle : string(row.command_line) ?? string(row.tool_name) ?? row.handle,
+      parentHandle: string(row.parent?.handle),
+      subagentHandle: child ? string(row.subagent_handle) ?? row.handle : undefined,
+      progress: string(row.subagent_progress) ?? string(row.subagent_activity),
+      currentTool: string(tool?.tool_name) ? { name: tool.tool_name, brief: string(tool.brief) } : undefined,
+      exitCode: Number.isInteger(row.status.exit_code) ? row.status.exit_code : undefined,
+      error: string(row.status.error),
+    });
+  }
+  // Retained conversations can outlive the job registry.
+  const children = new Map(Array.from(jobs.values()).filter(job => job.subagentHandle).map(job => [job.subagentHandle, job]));
+  for (const item of history) {
+    if (!string(item?.handle)) continue;
+    if (["subagent_spawn", "subagent_spawn_v1", "subagent_spawn_v2"].includes(item.type)) {
+      let job = children.get(item.handle);
+      if (!job) {
+        job = { handle: item.handle, subagentHandle: item.handle, title: item.handle,
+          status: "history", kind: "subagent" };
+        children.set(item.handle, job);
+        jobs.set(item.handle, job);
+      }
+      job.location = string(item.launch?.cwd);
+    } else if (item.type === "subagent_complete") {
+      const job = children.get(item.handle);
+      if (job && job.status === "history") job.progress = string(item.result_summary);
+    }
+  }
+  return Array.from(jobs.values()).sort((a, b) => Number(running(b)) - Number(running(a)));
+}
+
+export class ChildHistory {
+  private offset = 0;
+  private readonly stack: string[] = [];
+  private items: unknown[] = [];
+  private readonly edits = new ToolChanges();
+
+  get cwd() { return this.stack.at(-1); }
+  get totals() { return this.edits.totals(); }
+  get changes() { return { tool: this.edits.snapshot() }; }
+
+  async read(source: Source, handle: string, launch?: string) {
+    await this.update(source, handle, launch);
+    return transcript(this.items);
+  }
+
+  async update(source: Source, handle: string, launch?: string, maxPages = Infinity) {
+    // Incremental reads keep long-running workers cheap to watch. Keep the
+    // directory stack independently of the bounded transcript preview.
+    for (let i = 0; i < maxPages; i++) {
+      const page = JSON.parse(await source.subagentHistory(handle, this.offset, pageSize));
+      if (!Array.isArray(page) || page.length > pageSize) throw new Error("Invalid subagent history");
+      for (const item of page) {
+        this.edits.accept(item, this.cwd ?? launch);
+        if (item?.type === "context_cleared") this.stack.length = 0;
+        if (item?.type !== "state_update") continue;
+        const delta = item.delta;
+        if (delta?.type === "popd") this.stack.pop();
+        if (delta?.type === "pushd" && string(delta.path) && isAbsolute(delta.path)) this.stack.push(delta.path);
+      }
+      this.items = this.items.concat(page).slice(-256);
+      this.offset += page.length;
+      if (page.length < pageSize) return true;
+    }
+    return false;
+  }
+
+}
+
+async function output(source: Source, handle: string, channel: "stdout" | "stderr") {
+  const page = async (offset: number, limit: number) => {
+    const result = JSON.parse(await source.jobOutput(handle, channel, offset, limit));
+    if (result.handle !== handle || result.channel !== channel || typeof result.content !== "string" ||
+        !Number.isSafeInteger(result.total) || result.total < 0) throw new Error("Unexpected job output");
+    return result;
+  };
+  const start = await page(0, tailBytes);
+  if (start.total <= tailBytes) return start.content;
+  return `… latest 32 KiB\n${(await page(start.total - tailBytes, tailBytes)).content}`;
+}
+
+export class ActivityMonitor {
+  private timer?: NodeJS.Timeout;
+  private visible = false;
+  private reading = false;
+  private dirty = false;
+  private children = new Map<string, ChildHistory>();
+  private visibleHandles = new Set<string>();
+  private workspaces = new Map<string, ReturnType<typeof workspaceChanges>>();
+  private trunk = "auto";
+  private jobs: MonitorJob[] = [];
+  private history: any[] = [];
+  private selected: string | null = null;
+  private focus: MonitorFocus = { kind: "parent" };
+  private detail: MonitorDetail | null = null;
+
+  constructor(private readonly source: Source,
+    private readonly publish: (activity: Activity) => void,
+    private readonly failed: (error: unknown) => void,
+    private readonly projectPath?: string) {}
+
+  show(visible: boolean) {
+    this.visible = visible;
+    if (!visible) this.visibleHandles.clear();
+    clearTimeout(this.timer);
+    if (visible) this.refresh();
+  }
+
+  visibleJobs(handles: string[]) {
+    this.visibleHandles = new Set(handles);
+    this.refresh();
+  }
+
+  refreshDiffs(trunk: string) {
+    this.trunk = trunk;
+    this.workspaces.clear();
+    this.refresh();
+  }
+
+  private readWorkspace(directory: string | undefined, previews: boolean) {
+    if (!this.projectPath || !directory || this.projectPath === directory) return;
+    const key = `${directory}\0${previews}`;
+    const cached = this.workspaces.get(key);
+    if (cached) return cached;
+    const changes = workspaceChanges(this.projectPath, directory, this.trunk, previews);
+    this.workspaces.set(key, changes);
+    if (previews) this.workspaces.set(`${directory}\0false`, changes);
+    return changes;
+  }
+
+  inspectingChild(handle: string) {
+    return this.visible && this.jobs.some(job => job.handle === this.selected && job.subagentHandle === handle);
+  }
+
+  reset() {
+    this.children.clear();
+    this.workspaces.clear();
+    this.select(null);
+    this.setFocus({ kind: "parent" });
+  }
+
+  select(handle: string | null) {
+    if (handle !== null && !this.jobs.some(job => job.handle === handle)) return;
+    this.selected = handle;
+    this.detail = handle ? { state: "loading", handle } : null;
+    this.emit();
+    this.refresh();
+  }
+
+  setFocus(focus: MonitorFocus) {
+    this.focus = focus;
+    this.emit();
+    this.refresh();
+  }
+
+  private emit() {
+    if (this.visible) this.publish({ jobs: this.jobs, selectedHandle: this.selected, detail: this.detail, focus: this.focus });
+  }
+
+  refresh(history?: any[]) {
+    if (history) this.history = history.filter(item => string(item?.type)?.startsWith("subagent_"));
+    if (!this.visible) return;
+    clearTimeout(this.timer);
+    if (this.reading) {
+      this.dirty = true;
+      return;
+    }
+    this.reading = true;
+    void this.read().catch(error => {
+      if (this.visible) this.failed(error);
+    }).finally(() => {
+      this.reading = false;
+      if (!this.visible) return;
+      if (this.dirty || this.jobs.some(running)) {
+        this.timer = setTimeout(() => this.refresh(), this.dirty ? 100 : 1200);
+      }
+    });
+  }
+
+  private async read() {
+    this.dirty = false;
+    const jobs = projectJobs(JSON.parse(await this.source.jobs()), this.history);
+    const previous = new Map(this.jobs.map(job => [job.handle, job]));
+    for (const job of jobs) {
+      const prior = previous.get(job.handle);
+      if (job.subagentHandle && prior && running(prior) && !running(job)) this.workspaces.clear();
+      if (prior?.subagentHandle && prior.subagentHandle === job.subagentHandle && prior.status === job.status) {
+        job.edits = prior.edits;
+        job.diffBase = prior.diffBase;
+      }
+      if (job.status === "history") job.endedAt = 0;
+      if (["completed", "cancelled"].includes(job.status) && !Number.isFinite(job.endedAt)) {
+        job.endedAt = prior?.endedAt ?? Date.now();
+      }
+    }
+    const selected = this.selected;
+    const focus = this.focus;
+    const worker = focus.kind === "child" ? focus.handle : null;
+    const watched = jobs.filter(job => job.subagentHandle && (job.handle === selected || job.subagentHandle === worker ||
+      (this.visibleHandles.has(job.handle) && (running(job) || !job.edits || !!job.diffBase))));
+    for (const key of this.children.keys()) {
+      if (!watched.some(job => job.subagentHandle === key)) this.children.delete(key);
+    }
+    let detail: MonitorDetail | null = null;
+    for (const job of watched) {
+      const handle = job.subagentHandle!;
+      const existing = this.children.get(handle);
+      const child = existing ?? new ChildHistory();
+      this.children.set(handle, child);
+      try {
+        const launch = job.location;
+        const inspecting = job.handle === selected;
+        const messages = inspecting ? await child.read(this.source, handle, launch) : undefined;
+        if (!inspecting && (running(job) || !job.edits || handle === worker || !existing) &&
+            !await child.update(this.source, handle, launch, handle === worker ? Infinity : 1)) {
+          job.edits = undefined;
+          this.dirty = true;
+          continue;
+        }
+        const workspace = await this.readWorkspace(child.cwd ?? launch, inspecting);
+        if (messages) detail = { handle: job.handle, state: "transcript", messages, changes: { ...child.changes, workspace } };
+        job.edits = workspace?.totals ?? child.totals;
+        job.diffBase = workspace?.base;
+        if (job.handle === selected || handle === worker) job.location = child.cwd ?? job.location;
+      } catch (error) {
+        if (job.handle === selected || handle === worker) job.location = undefined;
+        if (job.handle === selected) detail = { handle: selected, state: "error", message: String(error) };
+      }
+    }
+    if (selected && jobs.some(job => job.handle === selected && !job.subagentHandle)) {
+      const [out, err] = await Promise.allSettled([
+        output(this.source, selected, "stdout"), output(this.source, selected, "stderr"),
+      ]);
+      detail = out.status === "rejected" && err.status === "rejected"
+        ? { handle: selected, state: "error", message: String(out.reason) }
+        : { handle: selected, state: "output", stdout: out.status === "fulfilled" ? out.value : undefined,
+          stderr: err.status === "fulfilled" ? err.value : undefined };
+    }
+    if (this.selected !== selected || this.focus !== focus || !this.visible) return;
+    this.jobs = jobs;
+    this.detail = detail;
+    if (!detail) this.selected = null;
+    if (worker && !jobs.some(job => job.subagentHandle === worker)) this.focus = { kind: "parent" };
+    this.emit();
+  }
+}

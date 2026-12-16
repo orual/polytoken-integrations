@@ -1,10 +1,9 @@
 //! Shared live and replay presentation. Polytoken remains the only writer.
 use crate::config::{DisplayOptions, ImagePreviews, ToolDetail};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use polytoken_core::tool_detail::detail;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-
-const MAX_DETAIL: usize = 256 * 1024;
 
 /// Keep image bytes out of Markdown, even if the daemon only provides a
 /// fallback or the image is not supported by the client.
@@ -23,44 +22,6 @@ pub(crate) fn image_block(image: &Value) -> Option<Value> {
         return None;
     }
     Some(json!({"type":"image","mimeType":mime,"data":data}))
-}
-
-fn detail(value: &Value) -> Value {
-    fn scrub(value: &mut Value) {
-        match value {
-            Value::Object(fields) => {
-                for (key, item) in fields {
-                    let key = key.to_ascii_lowercase().replace('-', "_");
-                    if matches!(
-                        key.as_str(),
-                        "private" | "authorization" | "cookie" | "env" | "apikey"
-                    ) || ["password", "token", "secret", "api_key", "private_key"]
-                        .iter()
-                        .any(|suffix| key.ends_with(suffix))
-                    {
-                        *item = json!("[redacted]");
-                    } else {
-                        scrub(item);
-                    }
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(scrub),
-            _ => {}
-        }
-    }
-    let mut clean = value.clone();
-    scrub(&mut clean);
-    let text = clean
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| clean.to_string());
-    if text.len() > MAX_DETAIL {
-        return json!(format!(
-            "{}\n[truncated]",
-            &text[..text.floor_char_boundary(MAX_DETAIL)]
-        ));
-    }
-    clean
 }
 
 fn kind(name: &str) -> &'static str {
@@ -88,11 +49,11 @@ fn location(path: &Path) -> Option<Value> {
 }
 
 fn search_locations(root: &Path, name: &str, text: &str, budget: Option<&mut usize>) -> Vec<Value> {
-    const LIMIT: usize = 10;
-    let (results, notes) = crate::presentation::search_output(text);
-    // Decide before doing any filesystem work, not after opening ten files.
-    let rows = results.lines().take(LIMIT + 1).count();
-    if !notes.is_empty() || rows > LIMIT {
+    let Some(search) = polytoken_core::tool_detail::search(name, text) else {
+        return vec![];
+    };
+    let rows = search.count;
+    if search.locations.is_empty() {
         return vec![];
     }
     // Charge candidates, not just successes, so replaying stale paths can't
@@ -103,23 +64,12 @@ fn search_locations(root: &Path, name: &str, text: &str, budget: Option<&mut usi
         }
         *remaining -= rows;
     }
-    results
-        .lines()
-        .filter_map(|row| {
-            let (path, line) = if name == "grep" {
-                // Native matches use path:line:column:text; context lines don't.
-                let mut parts = row.splitn(4, ':');
-                let path = parts.next()?;
-                let line = parts.next()?.parse::<u32>().ok()?;
-                let column = parts.next()?.parse::<u32>().ok()?;
-                parts.next()?;
-                if line == 0 || column == 0 {
-                    return None;
-                }
-                (path, Some(line))
-            } else {
-                (row, None)
-            };
+    search
+        .locations
+        .into_iter()
+        .filter_map(|entry| {
+            let path = entry.path;
+            let line = entry.line;
             // Results are project-relative even when searching from a subdirectory.
             let path = root.join(path);
             if !path.starts_with(root)

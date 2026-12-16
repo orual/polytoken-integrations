@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
+import { diffTotals, workspaceChanges, sessionRoot, fileDecorations } from '../dist/changes.js';
+import { groupChanges } from '../dist/monitor.js';
+
+test('a shared path has one row with both previews; other working tree paths stay separate', () => {
+  const edit = text => ({ path: '/job/a', added: 1, removed: 0,
+    previews: [{ path: '/job/a', lines: [{ kind: 'added', text }] }] });
+  const file = edit('agent');
+  const current = edit('revised');
+  const other = { ...file, path: '/job/b' };
+  const tool = { files: [file] };
+  const matching = edit('agent');
+  matching.previews[0].lines.unshift({ kind: 'hunk', text: 'Unstaged' });
+  assert.deepEqual(groupChanges({ tool, workspace: { root: '/job', files: [matching] } }),
+    { edits: [{ file, current: undefined }], other: [] });
+  const workspace = { root: '/job', files: [current] };
+  assert.deepEqual(groupChanges({ tool, workspace }), { edits: [{ file, current }], other: [] });
+  workspace.files.push(other);
+  assert.deepEqual(groupChanges({ tool, workspace }), { edits: [{ file, current }], other: [other] });
+  assert.deepEqual(groupChanges({ tool: { files: [] }, workspace }).other, [current, other]);
+});
+
+test('edit summaries retain successful tools across history pages and bounded transcript', async () => {
+  const items = [
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'edit', name: 'file_edit_search_replace',
+      input: { path: 'src/a', old_string: 'old', new_string: 'new' } }] },
+    ...Array.from({ length: 300 }, () => ({ type: 'user', content: 'padding' })),
+    { type: 'tool_result', call_id: 'edit', content: 'ok' },
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'failed', name: 'file_write', input: { path: 'bad', content: 'bad' } }] },
+    { type: 'tool_result', call_id: 'failed', is_error: true, content: 'failed' },
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'delete', name: 'file_delete', input: { path: 'deleted' } }] },
+    { type: 'tool_result', call_id: 'delete', content: 'deleted' },
+  ];
+  const history = new ChildHistory();
+  const source = { subagentHistory: async (_, offset, limit) => JSON.stringify(items.slice(offset, offset + limit)) };
+  const messages = await history.read(source, 'worker', '/project');
+  assert.equal(messages.some(item => item.id === 'edit'), false);
+  assert.deepEqual(history.changes.tool.files.map(file => [file.path, file.added, file.removed]),
+    [['/project/src/a', 1, 1], ['/project/deleted', 0, 0]]);
+  await history.read(source, 'worker', '/project');
+  assert.equal(history.changes.tool.files[0].added, 1);
+
+  const rows = ['worker', 'hidden'].map(handle => ({
+    kind: 'subagent', handle: `job:${handle}`, subagent_handle: handle, status: { status: 'completed' },
+  }));
+  const reads = [];
+  const summary = Promise.withResolvers();
+  const monitor = new ActivityMonitor({
+    jobs: async () => JSON.stringify(rows),
+    subagentHistory: (handle, offset, limit) => {
+      reads.push([handle, offset]);
+      return source.subagentHistory(handle, offset, limit);
+    },
+  }, activity => {
+    if (activity.jobs[0].edits) summary.resolve(activity);
+  }, summary.reject);
+  try {
+    monitor.refresh([{ type: 'subagent_spawn', handle: 'worker', launch: { cwd: '/project' } }]);
+    monitor.visibleJobs(['job:worker']);
+    monitor.show(true);
+    const activity = await summary.promise;
+    assert.equal(activity.selectedHandle, null);
+    assert.deepEqual(activity.jobs[0].edits, { added: 1, removed: 1 });
+    assert.deepEqual(reads, [['worker', 0], ['worker', 128], ['worker', 256]]);
+  } finally {
+    monitor.show(false);
+  }
+});
+
+test('colocated jj workspace is discovered as a linked git worktree', async t => {
+  try { execFileSync('jj', ['--version'], { stdio: 'ignore' }); } catch { return t.skip('jj is unavailable'); }
+  const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-jj-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const linked = path.join(root, 'linked');
+  execFileSync('jj', ['git', 'init', '--colocate', project], { stdio: 'ignore' });
+  execFileSync('jj', ['workspace', 'add', linked], { cwd: project, stdio: 'ignore' });
+  await writeFile(path.join(linked, 'new'), 'untracked\n');
+  const result = await workspaceChanges(project, linked);
+  assert.equal(result?.root, linked);
+  assert.deepEqual(result.files.map(file => file.path), [path.join(linked, 'new')]);
+  const jj = (...args) => execFileSync('jj', args, { cwd: linked, encoding: 'utf8' });
+  jj('status');
+  await writeFile(path.join(linked, 'new'), 'untracked\nunsnapshotted\n');
+  assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 2, removed: 0 });
+  assert.equal(jj('--ignore-working-copy', 'file', 'show', 'new'), 'untracked\nunsnapshotted\n');
+  jj('new', '-m', 'next');
+  assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 0, removed: 0 });
+  await writeFile(path.join(linked, 'new'), 'replacement\n');
+  assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 1, removed: 2 });
+});
+
+test('non-colocated jj counts live files and committed work since divergence, excluding later trunk edits', async t => {
+  try { execFileSync('jj', ['--version'], { stdio: 'ignore' }); } catch { return t.skip('jj is unavailable'); }
+  const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-jj-fork-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const linked = path.join(root, 'linked');
+  const jj = (cwd, ...args) => execFileSync('jj', args, { cwd, stdio: 'pipe' });
+  jj(root, 'git', 'init', '--no-colocate', project);
+  await writeFile(path.join(project, 'base'), 'shared\n');
+  jj(project, 'bookmark', 'create', 'main', '-r', '@');
+  jj(project, 'workspace', 'add', '--no-colocate', '-r', 'main', linked);
+  jj(project, 'new');
+  await writeFile(path.join(project, 'upstream'), 'upstream\n');
+  jj(project, 'bookmark', 'set', 'main', '-r', '@');
+  await writeFile(path.join(linked, 'first'), 'committed\n');
+  jj(linked, 'new');
+  await writeFile(path.join(linked, 'second file'), 'live\n');
+  assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 1, removed: 0 });
+  assert.deepEqual(await diffTotals(project, linked, 'jj', 'main'), { added: 2, removed: 1 });
+  const result = await workspaceChanges(project, linked, 'main');
+  assert.equal(await sessionRoot(project, linked), linked);
+  assert.equal((await fileDecorations(linked)).get(path.join(linked, 'second file')), 'A');
+  assert.deepEqual(result.totals, { added: 2, removed: 0 });
+  assert.deepEqual(result.files.map(file => [path.basename(file.path), file.added]), [['first', 1], ['second file', 1]]);
+  assert.deepEqual((await workspaceChanges(project, linked, 'auto', false)).totals, result.totals);
+});
+
+test('Git workspace compares net changes since divergence without touching the index', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-changes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const linked = path.join(root, 'linked');
+  const unrelated = path.join(root, 'unrelated');
+  await mkdir(project);
+  await mkdir(unrelated);
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  git(project, 'init', '-q', '-b', 'main');
+  await writeFile(path.join(project, 'tracked'), 'original\n');
+  git(project, 'add', 'tracked');
+  git(project, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial');
+  git(project, 'worktree', 'add', '-qb', 'worker', linked);
+  const commit = (cwd, name) => git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', name);
+  await writeFile(path.join(project, 'upstream'), 'upstream\n');
+  git(project, 'add', 'upstream');
+  commit(project, 'upstream');
+  git(project, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  await writeFile(path.join(linked, 'first'), 'committed\n');
+  git(linked, 'add', 'first');
+  commit(linked, 'first');
+  await writeFile(path.join(linked, 'tracked'), 'staged\n');
+  git(linked, 'add', 'tracked');
+  await writeFile(path.join(linked, 'tracked'), 'unstaged\n');
+  await writeFile(path.join(linked, 'new'), 'private contents\n');
+  const index = git(linked, 'diff', '--cached');
+  assert.equal(await sessionRoot(project, linked), linked);
+  assert.equal(await sessionRoot(project, unrelated), project);
+  const decorations = await fileDecorations(linked);
+  assert.equal(decorations.get(path.join(linked, 'new')), 'U');
+  assert.equal(decorations.get(path.join(linked, 'tracked')), 'MM');
+  assert.deepEqual(await diffTotals(project, linked, 'git'), { added: 1, removed: 1 });
+  assert.deepEqual(await diffTotals(project, linked, 'git', 'origin/main'), { added: 2, removed: 2 });
+  assert.equal(await diffTotals(project, unrelated, 'git'), undefined);
+  const result = await workspaceChanges(project, linked);
+  assert.equal(result.root, linked);
+  assert.deepEqual(result.totals, { added: 2, removed: 1 });
+  assert.deepEqual(new Set(result.files.map(file => path.basename(file.path))), new Set(['tracked', 'new', 'first']));
+  const tracked = result.files.find(file => file.path.endsWith('/tracked'));
+  assert.deepEqual(tracked.previews[0].lines.filter(line => line.kind !== 'hunk').map(line => line.text), ['original', 'unstaged']);
+  assert.equal(JSON.stringify(result).includes('private contents'), false);
+  assert.equal(git(linked, 'diff', '--cached'), index);
+  git(unrelated, 'init', '-q');
+  assert.equal(await workspaceChanges(project, unrelated), undefined);
+  assert.equal(await workspaceChanges(project, project), undefined);
+});

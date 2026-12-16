@@ -2,18 +2,7 @@ use agent_client_protocol::v1::schema as acp;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-fn targets(event: &Value) -> impl Iterator<Item = &'static str> + '_ {
-    let rule = &event["permission_candidate_rule"];
-    ["session", "project_local", "project", "user_local", "user"]
-        .into_iter()
-        .filter(move |target| {
-            event["interrogative_type"] == "permission"
-                && rule["candidate_rule_raw"].is_string()
-                && rule["keep_targets"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|v| v == target))
-        })
-}
+use polytoken_core::permissions::targets;
 
 pub fn request(session: &str, event: &Value) -> Result<acp::RequestPermissionRequest> {
     let capability = event["interrogative_type"] == "capability";

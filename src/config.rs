@@ -134,30 +134,11 @@ struct Snapshot {
 
 impl Snapshot {
     async fn read(daemon: &crate::daemon::Daemon) -> Result<Self> {
-        // Catalog publications and selections carry a common epoch and revision.
-        // Retry if a reload raced the two reads rather than presenting stale choices.
-        for _ in 0..3 {
-            let mut sync = daemon.get("/sync").await?;
-            let catalog = daemon.get("/daemon-state").await?;
-            ensure!(
-                sync["version"] == 1 && catalog["version"] == 1,
-                "Unsupported daemon protocol"
-            );
-            if sync["daemon_epoch"].is_string()
-                && sync["catalog_revision"].is_string()
-                && sync["daemon_epoch"] == catalog["daemon_epoch"]
-                && sync["catalog_revision"] == catalog["catalog_revision"]
-            {
-                // A tool-driven handoff changes the running facet without going
-                // through POST /facet. In 0.10.3 /sync can retain the old facet.
-                let state = daemon.get("/state").await?;
-                if let Some(active) = state["active_facet"].as_str() {
-                    sync["selections"]["facet"] = json!(active);
-                }
-                return Ok(Self { sync, catalog });
-            }
-        }
-        bail!("Daemon catalog changed while reading session configuration")
+        let snapshot = polytoken_core::settings::Snapshot::read(daemon).await?;
+        Ok(Self {
+            sync: snapshot.sync,
+            catalog: snapshot.catalog,
+        })
     }
 
     fn current(&self, key: &str) -> Result<&str> {
@@ -304,36 +285,7 @@ impl Snapshot {
     }
 
     fn qualified_model(&self, model: &str) -> Result<String> {
-        // Missing projection is not proof that the assignment map is empty.
-        let assignments = self.sync["selections"]["request_options"]["assignments"]
-            .as_object()
-            .context("Cannot preserve model request options: assignments unavailable")?;
-        if assignments.is_empty() {
-            return Ok(model.to_owned());
-        }
-        let mut pairs = Vec::new();
-        for (key, value) in assignments {
-            let valid_key = !key.is_empty()
-                && key
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
-            let raw = match value {
-                Value::Bool(b) => b.to_string(),
-                Value::String(s) => s.clone(),
-                _ => bail!("Cannot preserve model request option {key}"),
-            };
-            ensure!(
-                valid_key
-                    && !raw.is_empty()
-                    && raw.bytes().all(|c| c.is_ascii_lowercase()
-                        || c.is_ascii_digit()
-                        || b"_-".contains(&c)),
-                "Cannot preserve model request option {key}"
-            );
-            pairs.push(format!("{key}={raw}"));
-        }
-        pairs.sort();
-        Ok(format!("{model}[{}]", pairs.join(",")))
+        polytoken_core::settings::Snapshot::qualified_model(&self.sync, model)
     }
 }
 

@@ -3,7 +3,7 @@ mod agy;
 mod compaction;
 mod config;
 mod daemon;
-mod decisions;
+use polytoken_core::decisions;
 mod edits;
 mod history;
 mod inspect_commands;
@@ -16,7 +16,7 @@ mod petal_journal;
 mod plans;
 mod presentation;
 mod project_memory;
-mod questions;
+use polytoken_core::questions;
 mod retries;
 mod settings_commands;
 mod slash;
@@ -1043,6 +1043,17 @@ fn status_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_form_matches_acp_schema() {
+        let event = json!({"type":"ask_user_question","payload":{"questions":[
+            {"id":"q","question":"Choose","mode":"single_select","options":[{"id":"a","label":"A"}]}
+        ]}});
+        let form = questions::form("session", &event).expect("valid question");
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
+            serde_json::from_value(form).expect("form matches ACP");
+        assert_eq!(serde_json::to_value(request).expect("serializable ACP request")["sessionId"], "session");
+    }
 
     #[test]
     fn filtered_statuses_only_fall_back_to_chat_for_warnings_and_errors() {

@@ -1,0 +1,7 @@
+**
+!package.json
+!LICENSE
+!README.md
+!media/**
+!dist/**
+!native/polytoken.node

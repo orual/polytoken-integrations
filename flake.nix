@@ -1,5 +1,5 @@
 {
-  description = "Polytoken and Petal ACP adapters and Home Manager modules";
+  description = "Polytoken VS Code extension, ACP adapters, and Home Manager modules";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -31,6 +31,7 @@
             ./Cargo.toml
             ./Cargo.lock
             ./src
+            ./crates
             ./tests/sessions.rs
             ./mcp-bridge.example.yaml
             ./petal.example.toml
@@ -48,6 +49,7 @@
   in {
     packages = forSystems (system: rec {
       polytoken-attach-acp = package nixpkgs.legacyPackages.${system};
+      vscode = nixpkgs.legacyPackages.${system}.callPackage ./vscode {};
       petal = inputs.petal.packages.${system}.petal.overrideAttrs (old: {
         patches = (old.patches or []) ++ [./patches/petal-polytoken-history.patch];
         # The property test's deadline includes seeding five SQLite archives
@@ -76,7 +78,7 @@
     homeModules = self.homeManagerModules;
 
     checks = forSystems (system: {
-      inherit (self.packages.${system}) polytoken-attach-acp;
+      inherit (self.packages.${system}) polytoken-attach-acp vscode;
       home-manager = import ./tests/polytoken.nix {inherit inputs system;};
     });
 

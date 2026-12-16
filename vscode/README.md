@@ -1,0 +1,252 @@
+# Polytoken for VS Code
+
+Open a trusted project and select the Polytoken icon in the Activity Bar.
+Use **+** to start a conversation, or select a live or historical session.
+The active session expands in the Polytoken sidebar. Use a session’s
+chevron to browse its files without opening the chat. The tree follows
+the selected agent’s registered Git or jj workspace, falling back to the
+project folder. Click a file to open it beside the conversation.
+Set `polytoken.groupSessionsByProject` to `true` for project headings,
+including workspace folders without sessions.
+Each new conversation gets a separate daemon and editor tab, even when you
+use the same model. Drag a tab into another editor group to work side by side.
+
+When an open conversation finishes a turn in the background, VS Code shows
+a notification with **Open session**. Set `polytoken.completionNotifications`
+to `always` to include the active conversation or `off` to disable them.
+Subagents, failures, and cancelled turns do not trigger completion notifications.
+
+The editor shows the transcript, tool results, latest status, flagged files,
+and todos. The goal row shows its state, summary, and any reason the agent
+stopped. **Open goal** opens the goal file. Click the status to see earlier
+updates with local timestamps. After your first message, click anywhere
+below the thread to type a reply.
+
+If you have one GitHub account signed in to VS Code, the conversation loads
+your public avatar from `avatars.githubusercontent.com` using your numeric
+account ID. It does not request an access token. Set `polytoken.githubAvatar`
+to `false` to use the built-in person icon without making that request.
+
+Assistant replies show the model maker’s logo with a smaller provider badge
+when both are known and differ. Hover for the model label. Marks come from
+[Simple Icons](https://github.com/simple-icons/simple-icons/tree/14.15.0/icons)
+(CC0) and [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623)
+(MIT, see `media/LICENSE.lobe-icons`). The Neuralwatt badge uses the
+[Neuralwatt logomark](https://neuralwatt.com/static/images/Neuralwatt-Logomark-Black.png).
+Todo status icons come from [VS Code Codicons](https://github.com/microsoft/vscode-codicons/tree/05cd07810b55f9904f747b1402b5baa7ff4560e3/src/icons)
+by Microsoft and contributors ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
+Click or drag the position indicator at the right of the conversation to
+jump through the thread. The bottom tick resumes following new messages.
+
+Provider retries and cooldowns appear above the bottom bar. Failed turns
+stay in the transcript. The daemon sends detailed failure events live;
+after reopening a session, older turns may show only that they failed.
+
+`polytoken.autoHideThoughts` controls provider-supplied thinking text and
+summaries in both main and subagent conversations. `whenDone` (default)
+expands live thoughts and collapses finished ones. `always` starts every
+block collapsed and `never` starts every block expanded. Short, single-line
+summaries appear beside the duration unless you choose `always`. Click a
+longer block to toggle it. If the provider supplies only timing, the row has no body.
+
+The bottom bar shows the
+main agent’s working directory, branch or jj change ID, and remaining context.
+Hover over the path or context percentage for the full path or token counts.
+Click the directory to follow the main agent in Explorer.
+
+`polytoken.diffBase` defaults to `current` (the current jj change or Git
+changes against `HEAD`). Set it to a local branch or bookmark such as `main`,
+or a remote such as `origin/main` (`main@origin` also works for jj), to
+compare the working copy directly with that revision.
+
+The extension runs native `jj diff` on both colocated and non-colocated
+workspaces. This can snapshot the working copy. Counts refresh on open,
+send, and session idle, and three seconds after edits or saves.
+
+Press **Enter** to send or **Shift+Enter** for a newline. **Stop**
+targets the current turn. Closing the tab detaches without stopping the daemon.
+Use **Open TUI** to attach to the same session in a terminal for controls
+outside the editor.
+The editor supports one-time tool permissions. Review the proposed input
+before granting access.
+
+## Send a selection or review several files
+
+Select text in an editor and right-click **Send to Polytoken**. Choose a
+conversation, enter your instructions, and press Enter. The sidebar can stay
+closed. You can also use the send button in the editor title bar, the Command
+Palette, or `Ctrl+K Ctrl+Alt+P` (`Cmd+K Cmd+Option+P` on macOS).
+
+Right-click **More Polytoken Actions** for two other ways to share a selection:
+- **Add to Context** attaches a copy to the chosen conversation. Expand
+  the attachment to check the captured text or remove it before sending.
+  Slash commands leave attachments in place.
+- **Comment on Selection** adds a local note to **Pending Review**. You
+  can also add gutter comments. Set `polytoken.fileComments` to `false`
+  to hide the gutter on ordinary files.
+
+Notes belong to the last focused conversation. Expand **Pending Review**
+under that session to revisit or remove notes. Use its send button or
+**Send notes** above the bottom bar to preview the session’s notes and
+send them without changing your draft. To choose a different destination,
+run **Polytoken: Submit File Review** from the Command Palette.
+Busy agents queue feedback. Plan comments stay with
+the plan and use the [plan review workflow](#questions-and-plan-review).
+
+The picker prioritizes the last focused session for the file's workspace
+folder. Each reference includes the file path, range, and selected editor
+text, including unsaved changes. Check the destination before sending.
+Unsubmitted notes live in the extension host; closing a conversation
+discards its unsent attachments.
+
+## Monitor commands and agents
+
+In narrow editors, **Activity** opens the sidebar over the conversation.
+Press Escape or click outside it to return. Flagged files appear first.
+
+Completed and cancelled jobs move under **Finished** after one minute.
+Select a job in **Activity** to watch its stdout and stderr beside the main
+conversation. Each channel shows up to the latest 32 KiB. Scroll up to pause
+auto-scroll, and return to the bottom to follow new output. Foreground tools
+without a daemon job appear in the transcript. Expand a tool to see its
+arguments, output, and file links. Small, complete `grep` and `glob` results
+link to project files. Treat transcripts and output as sensitive even though
+the extension masks common credential fields in structured tool data.
+
+For isolated subagents, the counts and workspace previews include committed
+and pending changes since the fork from trunk. `polytoken.diffTrunk` selects
+the branch or bookmark. The default, `auto`, uses jj’s `trunk()` with local
+`main` or `master` as fallbacks, or Git’s `origin/HEAD`, then remote and
+local `main` or `master`. If none exists, Git uses the session project’s
+`HEAD` and jj uses the root. Shared-workspace agents show recorded edits.
+
+Expand a subagent to see its progress, current tool, and most recent 256 history
+items. Click the folder path in its header to **Show in Explorer** and track its directory.
+Click the path in the bottom bar to return to the main agent without collapsing
+the subagent. The composer always sends to the main agent.
+
+**Agent edits** groups successful file tools from the full child history.
+Tool counts reflect available previews, not net changes. In a linked Git
+worktree or Jujutsu workspace, expand an edited file to compare
+its recorded edits with its current working tree diff. Only additional paths
+appear separately. The extension previews up to 40 files and lists untracked
+Git paths without reading their contents.
+
+## Follow an agent's directory
+
+Use **Show in Explorer** or **Polytoken: Follow Agent Directory** to reveal the selected
+agent's working directory in Explorer. For subagents the extension uses
+the launch directory and recorded `pushd` and `popd` operations. If the
+daemon hasn't recorded a directory, the extension shows it as unavailable.
+Creating a worktree alone doesn't change focus. The agent must enter it.
+
+Set `polytoken.workspaceFocus` in user settings:
+
+- `suggest`: follow only on request. Confirm before adding a folder.
+- `follow` (default): reveal directories inside the project and linked Git worktrees
+  automatically. Only untitled multi-root workspaces can gain a linked
+  worktree automatically. Use **Show in Explorer** to confirm additions elsewhere.
+- `off`: disable directory tracking actions.
+
+VS Code restarts the extension host when converting a single folder to a
+multi-root workspace. The extension keeps existing roots and asks the Git
+extension to open repositories for Source Control. VS Code controls which
+repository appears selected.
+
+When VS Code Chat is available, use `@polytoken` to start a session there.
+**Open in Polytoken** opens the same session in the conversation editor.
+File references pass paths and line numbers, so save changes before asking
+the agent to read them. The sidebar and editors work independently of Chat.
+
+## Commands and session controls
+
+### Rewind conversation
+
+Click the rewind icon beside one of your prompts, or type `/rewind` to
+choose a prompt. Once you confirm, Polytoken restores the conversation,
+todos, and flags to just before that prompt for all attached clients.
+**Files on disk stay unchanged.** The prompt returns to the composer for
+editing without being sent. Use **Restore draft** to recover any text you
+had already typed. Wait for the current turn to finish before rewinding.
+
+### Slash commands
+
+`/compact` shows progress in the thread. Expand **Context compacted** to
+read the summary when the daemon provides one. Compactions, model and
+facet switches, and context clears appear where they occurred in history.
+
+In the conversation editor, type `/` to see commands. Use the arrow keys
+and Tab to complete a command or argument, Escape to dismiss the list, and
+Enter to submit. `/help` lists the commands this editor supports. Use `//`
+to start a literal prompt with a slash.
+
+Choose a model, facet, reasoning level, or permission policy in the
+bottom bar, or use `/model`, `/facet`, `/reasoning`, or `/permissions`.
+Options come from the attached daemon. Reasoning levels appear only for
+models that offer them. Permission changes require confirmation and affect
+all clients of this session.
+
+`/jobs` and `/subagents` open an activity picker. `/goal set TEXT` and
+`/goal resume` can start agent work. `/new` is an alias for `/clear`;
+use **+** for a separate session. Use `/tui` for terminal-only commands.
+
+## Questions and plan review
+
+Answer questions, confirmations, clarifications, and goal proposals above
+the bottom bar. Questions can include multiple selections and custom text.
+Capability grants are separate from one-time tool approvals and may persist.
+
+Choose **Open plan** or type `/plan` to edit the plan beside the conversation.
+Save normally to update the session's Markdown file. If the daemon cannot
+identify a unique plan file, the extension opens an editable untitled copy.
+Other file links outside your open workspace folders ask for confirmation.
+
+Select text in the plan and choose **Add note** above the first line, or
+**Polytoken: Annotate Plan Selection** from the context menu. Press Enter
+to add the note. Saved notes appear collapsed in the gutter. Multiline
+gutter comments are enabled by default. Set `polytoken.multilinePlanComments`
+to `false` to use only the compact input. Notes stay local
+to this VS Code window and plan revision. They do not survive an extension
+host restart.
+
+Click **Submit review** above the first line, in the editor title bar, or
+in the context menu. Review your edits and quoted notes before sending.
+During handoff, submitting requests changes. Otherwise it sends a message
+to the same session, queued if the agent is busy. Saving alone never
+approves a plan. If you edit a pending plan, submit it for a fresh review
+before implementation. Polytoken may ask the agent to confirm the plan path.
+
+Inline diffs and Markdown code blocks use Arborium's Tree-sitter grammars
+for Nix, Rust, TypeScript, TSX, JavaScript, Python, Bash, JSON, YAML, TOML,
+CSS, and HTML. Other languages display as plain text.
+
+## Installation
+
+Install and configure `polytoken` on the machine that hosts the workspace.
+Run it once in a terminal to finish setup and verify the model works.
+The workspace extension host must be able to find `polytoken` on `PATH`.
+
+For Remote SSH, Remote Tunnels, or WSL, connect first. Use **Extensions:
+Install from VSIX** and install the build for the remote OS and CPU in
+the remote window. WSL needs a Linux build inside the distribution.
+The native module connects to the daemon over that host's loopback interface.
+No port forwarding is required. A browser alone cannot run the native module.
+
+## Build from source
+
+From `vscode/`, with Rust, Node.js 22.12+ or 24, and npm installed:
+
+```sh
+npm ci
+npm run package
+```
+
+Build on the target platform. The VSIX includes the native module, compiled
+extension, and Svelte editor. It does not include the Polytoken CLI.
+
+After building, run `npm test` on Linux with `polytoken` on `PATH`. The
+test uses a temporary home and a local model fixture. It kills the Node
+host during a turn, reattaches, and checks the daemon PID, turn, and reply.
+Set `POLYTOKEN_TEST_VSCODE` to the absolute path of `code` to also exercise
+multiple editor tabs in a disposable VS Code window.

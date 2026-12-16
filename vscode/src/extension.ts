@@ -1,0 +1,139 @@
+import * as vscode from "vscode";
+import { chooseProject, native, openTui, Sessions, type SessionRef } from "./sessions";
+import { participant } from "./chat";
+import { Conversation } from "./conversation";
+import type { Session } from "../native";
+import { WorkspaceFocus } from "./focus";
+import { Plans } from "./documents";
+import { ReviewQueue } from "./review";
+import { SessionTree } from "./sessionTree";
+import { excerpt, formatExcerpt } from "./selection";
+
+export function activate(context: vscode.ExtensionContext) {
+  const sessions = new Sessions();
+  const refresh = () => sessions.refresh();
+  const panels = new Map<string, { panel: vscode.WebviewPanel; conversation: Conversation }>();
+  const review = new ReviewQueue(path => sessions.destination(path), deliver);
+  const tree = new SessionTree(sessions, review);
+  const focus = new WorkspaceFocus(() => tree.visible);
+  const plans = new Plans(review);
+  const viewType = "polytoken.session";
+
+  function display(projectPath: string, session: Session, restored?: vscode.WebviewPanel) {
+    const existing = panels.get(session.id);
+    if (existing) {
+      restored?.dispose();
+      existing.panel.reveal();
+      session.detach();
+      return existing.conversation;
+    }
+    const panel = restored ?? vscode.window.createWebviewPanel(
+      viewType, `Polytoken · ${session.id}`, vscode.ViewColumn.Active,
+    );
+    const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree);
+    panels.set(session.id, { panel, conversation });
+    const trackFocus = () => {
+      if (!panel.active) return;
+      const ref = { projectPath, sessionId: session.id };
+      sessions.focused(ref);
+      tree.focus(ref);
+    };
+    trackFocus();
+    panel.onDidChangeViewState(trackFocus);
+    panel.onDidDispose(() => {
+      panels.delete(session.id);
+      if (![...panels.values()].some(other => other.panel.active)) focus.clear();
+      conversation.dispose();
+    });
+    refresh();
+    return conversation;
+  }
+
+  async function open(arg?: SessionRef, restored?: vscode.WebviewPanel) {
+    const ref = await sessions.pick(arg);
+    if (!ref) return;
+    const existing = panels.get(ref.sessionId);
+    if (existing) {
+      restored?.dispose();
+      existing.panel.reveal();
+      return existing.conversation;
+    }
+    const session = await native.attachSession(ref.projectPath, ref.sessionId);
+    return display(ref.projectPath, session, restored);
+  }
+
+  async function deliver(target: SessionRef, content: string): Promise<boolean> {
+    const conversation = await open(target);
+    if (!conversation) throw new Error("No destination session selected.");
+    return conversation.sendFeedback(content);
+  }
+
+  async function selectionAction(action: "send" | "attach") {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.selection.isEmpty) throw new Error("Select text in an editor first.");
+    const project = vscode.workspace.getWorkspaceFolder(editor.document.uri)?.uri.fsPath;
+    const selected = excerpt(editor.document, editor.selection, project);
+    const target = await sessions.destination(project);
+    if (!target) return;
+    if (action === "attach") {
+      const conversation = await open(target);
+      conversation?.attach(selected);
+      return;
+    }
+    const feedback = await vscode.window.showInputBox({
+      title: `Send selection to Polytoken · ${target.sessionId}`,
+      prompt: `${selected.path}:${selected.startLine}–${selected.endLine}${selected.dirty ? " (unsaved)" : ""} · Enter to send`,
+      placeHolder: "What should the agent do with this selection?",
+      validateInput: value => value.trim() ? undefined : "Enter feedback or instructions.",
+    });
+    if (!feedback?.trim()) return;
+    const queued = await deliver(target, `Editor feedback\n\n${formatExcerpt(selected, feedback.trim())}`);
+    void vscode.window.showInformationMessage(`Selection ${queued ? "queued for" : "sent to"} ${target.sessionId}.`);
+  }
+
+  context.subscriptions.push(
+    sessions,
+    review,
+    plans,
+    vscode.commands.registerCommand("polytoken.sendSelection", () => selectionAction("send")),
+    vscode.commands.registerCommand("polytoken.addContext", () => selectionAction("attach")),
+    vscode.commands.registerCommand("polytoken.commentSelection", () => plans.annotate()),
+    vscode.commands.registerCommand("polytoken.submitReview", (uri?: vscode.Uri) => plans.submit(uri)),
+    vscode.commands.registerCommand("polytoken.annotate", () => plans.annotate()),
+    vscode.commands.registerCommand("polytoken.addNote", (reply: vscode.CommentReply) => plans.add(reply)),
+    vscode.commands.registerCommand("polytoken.removeNote", (thread: vscode.CommentThread) => plans.remove(thread)),
+    focus,
+    vscode.commands.registerCommand("polytoken.focusWorkspace", () => focus.suggest()),
+    vscode.workspace.onDidChangeWorkspaceFolders(refresh),
+    tree,
+    vscode.commands.registerCommand("polytoken.refresh", refresh),
+    vscode.commands.registerCommand("polytoken.newSession", async () => {
+      const folder = await chooseProject();
+      if (!folder) return;
+      const path = folder.uri.fsPath;
+      await display(path, await native.createSession(path));
+    }),
+    vscode.commands.registerCommand("polytoken.openSession", async (arg?: SessionRef) => { await open(arg); }),
+    vscode.commands.registerCommand("polytoken.openTui", async (arg?: SessionRef) => {
+      const ref = await sessions.pick(arg);
+      if (ref) openTui(ref);
+    }),
+    vscode.window.registerWebviewPanelSerializer(viewType, {
+      async deserializeWebviewPanel(panel, state) {
+        try {
+          if (!state || typeof state !== "object" ||
+              !("projectPath" in state) || typeof state.projectPath !== "string" ||
+              !("sessionId" in state) || typeof state.sessionId !== "string") {
+            throw new Error("Select the session in the Polytoken sidebar.");
+          }
+          await open({ projectPath: state.projectPath, sessionId: state.sessionId }, panel);
+        } catch (error) {
+          panel.dispose();
+          void vscode.window.showErrorMessage(`Polytoken: ${error}`);
+        }
+      },
+    }),
+    { dispose: () => { for (const { panel } of panels.values()) panel.dispose(); } },
+  );
+  context.subscriptions.push(participant(refresh));
+}

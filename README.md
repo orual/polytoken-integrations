@@ -1,5 +1,17 @@
 # Polytoken integrations
 
+The [VS Code extension](vscode/README.md) opens Polytoken sessions in
+independent conversation tabs and provides an `@polytoken` chat participant.
+It runs on the workspace host, including SSH, Tunnels, and WSL. Its native
+Node module and the ACP adapter share the Rust daemon client in `crates/core`.
+Build the extension with `nix build .#vscode` or add it to Home Manager:
+
+```nix
+programs.vscode.profiles.default.extensions = [
+  inputs.polytoken-integrations.packages.${pkgs.stdenv.hostPlatform.system}.vscode
+];
+```
+
 `polytoken-attach-acp` is a Rust ACP v1 adapter for **new and existing local
 Polytoken sessions**. Polytoken owns the conversation, model, tools and permissions. The
 editor is another client, not the owner of the daemon. Closing the adapter

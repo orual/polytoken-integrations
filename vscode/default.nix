@@ -1,0 +1,68 @@
+{
+  lib,
+  rustPlatform,
+  nodejs,
+  npmHooks,
+  fetchNpmDeps,
+}: let
+  manifest = builtins.fromJSON (builtins.readFile ./package.json);
+  id = "${manifest.publisher}.${manifest.name}";
+in
+  rustPlatform.buildRustPackage {
+    pname = "vscode-extension-${id}";
+    inherit (manifest) version;
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../Cargo.toml
+        ../Cargo.lock
+        ../crates
+        ../src
+        ../LICENSE
+        ./package.json
+        ./package-lock.json
+        ./tsconfig.json
+        ./webview.tsconfig.json
+        ./vite.config.mts
+        ./src
+        ./webview
+        ./media
+        ./README.md
+      ];
+    };
+    cargoLock.lockFile = ../Cargo.lock;
+    nativeBuildInputs = [nodejs npmHooks.npmConfigHook];
+    npmRoot = "vscode";
+    npmDeps = fetchNpmDeps {
+      name = "polytoken-vscode-npm-deps";
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = ./package-lock.json;
+      };
+      hash = "sha256-lt5ZW+fvc0agszDTAL+Inf9tatXqA6Qr6f2xc2H2YPc=";
+    };
+    buildPhase = ''
+      runHook preBuild
+      (cd vscode && npm run build)
+      runHook postBuild
+    '';
+    checkPhase = ''
+      runHook preCheck
+      (cd vscode && node -e "require('./native/polytoken.node')")
+      runHook postCheck
+    '';
+    installPhase = ''
+      runHook preInstall
+      dest=$out/share/vscode/extensions/${id}
+      mkdir -p "$dest/native"
+      cp -r LICENSE vscode/{package.json,README.md,media,dist} "$dest/"
+      cp vscode/native/polytoken.node "$dest/native/"
+      runHook postInstall
+    '';
+    passthru = {
+      vscodeExtPublisher = manifest.publisher;
+      vscodeExtName = manifest.name;
+      vscodeExtUniqueId = id;
+    };
+    meta.license = lib.licenses.asl20;
+  }

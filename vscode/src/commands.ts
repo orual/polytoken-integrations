@@ -1,0 +1,55 @@
+export const settingNames = ["model", "facet", "reasoning", "permission"] as const;
+export type Setting = typeof settingNames[number];
+export type Settings = Partial<Record<Setting, {
+  value: string;
+  options: { value: string; label: string }[];
+}>>;
+
+const catalogue = {
+  help: "List commands",
+  model: "Choose a model",
+  facet: "Switch agent facet",
+  reasoning: "Set reasoning effort",
+  permissions: "Change the approval policy",
+  goal: "Show the goal, set TEXT, pause, resume, or clear",
+  jobs: "Inspect a command or agent",
+  subagents: "Inspect a subagent",
+  pins: "Show flagged files",
+  plan: "Open the active plan beside the conversation",
+  todo: "Show todos",
+  fyi: "Show the latest status",
+  title: "Set a title or remove the override",
+  "star-session": "Toggle session retention",
+  compact: "Summarize context with optional guidance",
+  rewind: "Rewind conversation",
+  clear: "Clear working context, keeping session history",
+  "bg-shell": "Move the running shell command to the background",
+  "reset-shell": "Reset the shell environment",
+  "daemon-reload": "Reload daemon configuration",
+  refresh: "Refresh the session and controls",
+  version: "Show daemon version",
+  tui: "Open the terminal interface",
+  detach: "Close this tab and leave the daemon running",
+};
+const aliases = new Map([["models", "model"], ["permission", "permissions"], ["todos", "todo"],
+  ["job", "jobs"], ["reload", "daemon-reload"], ["new", "clear"]]);
+
+export const commands = Object.entries(catalogue).map(([name, description]) => ({ name, description }));
+
+export function parseCommand(text: string) {
+  if (text.trim() === "/") return { name: "help" as const, args: "" };
+  const match = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return null;
+  const name = aliases.get(match[1]) ?? match[1];
+  if (!Object.hasOwn(catalogue, name)) {
+    throw new Error(`Unknown command /${match[1]}. Try /help or /tui. Use // to send a literal slash.`);
+  }
+  const args = match[2]?.trim() ?? "";
+  if (name === "goal" && args && !/^(?:set\s+[\s\S]+|pause|resume|clear)$/.test(args)) {
+    throw new Error("Use /goal, /goal set TEXT, /goal pause, /goal resume or /goal clear.");
+  }
+  if (args && ["pins", "plan", "todo", "fyi", "refresh", "tui", "detach"].includes(name)) {
+    throw new Error(`/${name} takes no arguments.`);
+  }
+  return { name: name as keyof typeof catalogue, args };
+}

@@ -1,0 +1,558 @@
+<script lang="ts" module>
+  import type { WebviewMessage } from "../src/protocol";
+  declare function acquireVsCodeApi(): {
+    postMessage(message: WebviewMessage): void;
+    getState(): unknown;
+    setState(state: { projectPath: string; sessionId: string; draft: string; savedDrafts: string[] }): void;
+  };
+</script>
+
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import { parseHostMessage, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
+  import Transcript from "./Transcript.svelte";
+  import Composer from "./Composer.svelte";
+  import { commands, settingNames, type Settings } from "../src/commands";
+  import Monitor from "./Monitor.svelte";
+  import type { Activity } from "../src/monitor";
+  import type { Pending } from "../src/permissions";
+  import type { Excerpt } from "../src/selection";
+  import Decision from "./Decision.svelte";
+  import { configureHighlighting, receiveHighlightResult } from "./highlight";
+
+  const vscode = acquireVsCodeApi();
+  configureHighlighting(message => vscode.postMessage(message));
+  const narrowWindow = window.matchMedia("(max-width: 700px)");
+  let drawer = $state(false);
+  let toggle = $state<HTMLButtonElement>();
+  let closeButton = $state<HTMLButtonElement>();
+
+  async function showSidebar(open: boolean) {
+    drawer = open;
+    await tick();
+    if (narrowWindow.matches) (open ? closeButton : toggle)?.focus();
+  }
+  let session = $state<SessionSnapshot | null>(null);
+  let githubId = $state<string>();
+  let totals = $state<{ added: number; removed: number }>();
+  let diffBase = $state("current");
+  let updates = $derived(session?.updates ?? []);
+  let showUpdates = $state(false);
+  const settingLabels = { model: "Model", facet: "Facet", reasoning: "Reasoning", permission: "Permission monitor" };
+  let activity = $state<Activity>({ jobs: [], selectedHandle: null, detail: null, focus: { kind: "parent" } });
+  let error = $state("");
+  let provider = $state<SessionSnapshot["providerWait"]>();
+  let result = $state("");
+  let compaction = $state<Extract<HostMessage, { type: "compaction" }>>();
+  let settings = $state<Settings>({});
+  const saved = vscode.getState();
+  let draft = $state(typeof saved === "object" && saved && "draft" in saved && typeof saved.draft === "string" ? saved.draft : "");
+  let savedDrafts = $state<string[]>(saved && typeof saved === "object" && "savedDrafts" in saved && Array.isArray(saved.savedDrafts)
+    ? saved.savedDrafts.filter(text => typeof text === "string") : []);
+  let excerpts = $state<(Excerpt & { id: number })[]>([]);
+  let fileNotes = $state({ count: 0, submitting: false });
+  $effect(() => {
+    if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id, draft, savedDrafts: [...savedDrafts] });
+  });
+  let sending = $state(false);
+  let submittedDraft = "";
+  let cancelling = $state(false);
+  let streaming = $state<StreamPart[]>([]);
+  let autoHideThoughts = $state<AutoHideThoughts>("whenDone");
+  let firstMessage = $derived(session?.status === "idle" && !session.messages.length && !streaming.length && !sending && !compaction?.text);
+  let childStream = $state<StreamPart[]>([]);
+  let answering = $state<string[]>([]);
+  let pending = $state<Pending>({ permissions: [], decisions: [], needsTui: false });
+  let transcript: HTMLElement;
+  let follow = true;
+  let viewportHeight = $state(0);
+  let contentHeight = $state(0);
+  let scrollTop = $state(0);
+  let overflow = $derived(contentHeight - viewportHeight);
+  $effect(() => {
+    if (contentHeight && viewportHeight && follow) transcript.scrollTop = transcript.scrollHeight;
+  });
+  let ticks = $derived(Math.min(
+    Math.max(2, (session?.messages.length ?? 0) + streaming.length),
+    Math.floor(viewportHeight * 0.36 / 9),
+  ));
+  let currentTick = $derived(overflow > 0
+    ? Math.round(Math.min(1, Math.max(0, scrollTop / overflow)) * (ticks - 1)) : 0);
+  function jumpToTick(index: number) {
+    follow = index === ticks - 1;
+    transcript.scrollTop = overflow * index / (ticks - 1);
+  }
+  function openFile({ path, line }: ToolLocation) {
+    vscode.postMessage({ type: "openFile", path, line });
+  }
+
+  const statusLabels = { connecting: "Connecting", idle: "Ready", busy: "Working", disconnected: "Disconnected" };
+  const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+  const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const todoLabels = { pending: "To do", in_progress: "In progress", done: "Done", blocked: "Blocked" };
+  let canSend = $derived(!sending && draft.trim().length > 0 &&
+    (session?.status === "idle" || (session?.status === "busy" && /^\/[\w-]+(?:\s|$)/.test(draft.trim()))));
+
+  function editDraft(text: string) {
+    if (draft && draft !== text) savedDrafts = [...savedDrafts, draft];
+    draft = text;
+    follow = true;
+    void tick().then(() => {
+      const prompt = transcript?.querySelector("textarea");
+      if (!prompt) return;
+      prompt.focus();
+      prompt.setSelectionRange(text.length, text.length);
+      prompt.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function send() {
+    if (!canSend) return;
+    vscode.postMessage({ type: "send", content: draft, context: excerpts.map(part => part.id) });
+    submittedDraft = draft;
+    if (!compaction?.active) compaction = undefined;
+    draft = "";
+    sending = true;
+    error = "";
+    follow = true;
+    result = "";
+  }
+
+  function cancel() {
+    if (session?.status !== "busy" || !session.promptId || cancelling) return;
+    vscode.postMessage({ type: "cancel", promptId: session.promptId });
+    cancelling = true;
+  }
+
+  onMount(() => {
+    function focusPrompt(event: MouseEvent) {
+      if (event.target !== transcript && !(event.target instanceof HTMLElement && event.target.matches(".thread-content, .composer"))) return;
+      const prompt = transcript.querySelector("textarea");
+      if (prompt && event.clientY >= prompt.getBoundingClientRect().top && window.getSelection()?.isCollapsed !== false) {
+        prompt.focus();
+      }
+    }
+    const scroller = transcript;
+    scroller.addEventListener("click", focusPrompt);
+    function resize() {
+      drawer = false;
+    }
+    function escape(event: KeyboardEvent) {
+      if (drawer && event.key === "Escape") {
+        event.preventDefault();
+        void showSidebar(false);
+      }
+    }
+    function receive(event: MessageEvent<unknown>) {
+      if (receiveHighlightResult(event.data)) return;
+      const message = parseHostMessage(event.data);
+      if (!message) return;
+      if (message.type === "provider") {
+        provider = message.notice;
+        return;
+      }
+      if (message.type === "thoughtSettings") {
+        autoHideThoughts = message.mode;
+        return;
+      }
+      if (message.type === "showActivity") {
+        if (narrowWindow.matches) void showSidebar(true);
+        void tick().then(() => document.querySelector(".job-header.expanded")?.scrollIntoView({ block: "nearest" }));
+        return;
+      }
+      if (message.type === "compaction") {
+        compaction = message.id && session?.messages.some(item => item.id === `compaction:${message.id}`)
+          ? undefined : message;
+        return;
+      }
+      if (message.type === "rewound") {
+        compaction = undefined;
+        error = result = "";
+        streaming = [];
+        childStream = [];
+        sending = cancelling = false;
+        submittedDraft = "";
+        editDraft(message.text);
+        return;
+      }
+      if (message.type === "avatar") {
+        githubId = message.githubId;
+        return;
+      }
+      if (message.type === "diffTotals") {
+        diffBase = message.base;
+        totals = message.totals;
+        return;
+      }
+      if (message.type === "fileNotes") {
+        fileNotes = message;
+        return;
+      }
+      if (message.type === "context") {
+        excerpts = message.excerpts;
+        return;
+      }
+      if (message.type === "pending") {
+        pending = message.pending;
+        answering = answering.filter(id => pending.permissions.some(p => p.id === id) ||
+          pending.decisions.some(d => d.interrogative_id === id));
+        return;
+      }
+      if (message.type === "settings") {
+        settings = message.settings;
+        return;
+      }
+      if (message.type === "commandResult") {
+        result = message.message;
+        sending = false;
+        submittedDraft = "";
+        return;
+      }
+      if (message.type === "stream") {
+        if (message.handle && !activity.jobs.some(job => job.handle === activity.selectedHandle && job.subagentHandle === message.handle)) return;
+        const parts = message.handle ? childStream : streaming;
+        const last = parts.at(-1);
+        if (!message.part) parts.length = 0;
+        else if (last?.kind === message.part.kind) last.text += message.part.text;
+        else parts.push(message.part);
+        if (!message.handle && follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
+        return;
+      }
+      if (message.type === "activity") {
+        if (message.activity.selectedHandle !== activity.selectedHandle ||
+            !message.activity.jobs.some(job => job.handle === activity.selectedHandle && job.status === "running")) {
+          childStream = [];
+        }
+        activity = message.activity;
+        return;
+      }
+      if (message.type === "error") {
+        error = message.message;
+        if (message.disconnected && session) {
+          session.status = "disconnected";
+          compaction = undefined;
+        }
+        if (sending && !draft) draft = submittedDraft;
+        sending = false;
+        submittedDraft = "";
+        cancelling = false;
+        answering = [];
+        return;
+      }
+      if (session?.cwd !== message.session.cwd || session?.sourceControl?.kind !== message.session.sourceControl?.kind) {
+        totals = undefined;
+      }
+      session = message.session;
+      if (session.providerWait || session.status === "idle") provider = session.providerWait;
+      if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
+        compaction = undefined;
+      }
+      sending = false;
+      submittedDraft = "";
+      if (session.status !== "busy") cancelling = false;
+      if (follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
+    }
+    window.addEventListener("message", receive);
+    narrowWindow.addEventListener("change", resize);
+    window.addEventListener("keydown", escape);
+    vscode.postMessage({ type: "ready" });
+    return () => {
+      scroller.removeEventListener("click", focusPrompt);
+      window.removeEventListener("message", receive);
+      narrowWindow.removeEventListener("change", resize);
+      window.removeEventListener("keydown", escape);
+    };
+  });
+</script>
+
+<svelte:head><title>Polytoken conversation</title></svelte:head>
+
+{#snippet updateTime(timestamp?: string)}
+  {#if timestamp && Number.isFinite(Date.parse(timestamp))}
+    {@const date = new Date(timestamp)}
+    <time datetime={timestamp} title={fullDate.format(date)}>{clock.format(date)}</time>
+  {/if}
+{/snippet}
+
+<div class="app">
+  <header class="topbar">
+    <h1 title={session?.id}>{session?.title || "Polytoken"}</h1>
+    {#if session?.plan}
+      <button class="terminal-button" onclick={() => vscode.postMessage({ type: "openPlan" })}>Open plan</button>
+    {/if}
+    <button class="terminal-button" onclick={() => vscode.postMessage({ type: "openTui" })} disabled={!session} title="Open in terminal">Open TUI ↗</button>
+    <button bind:this={toggle} class="terminal-button drawer-toggle" aria-controls="session-context" aria-expanded={drawer}
+      onclick={() => showSidebar(!drawer)}>Activity</button>
+  </header>
+
+  {#if session?.goal || updates.length}
+    <div class="status-log">
+      {#if session?.goal}
+        {@const goal = session.goal}
+        <div class="goal" class:blocked={goal.lifecycle === "blocked"}>
+          <strong>Goal · {goal.lifecycle}</strong>
+          <span>{goal.summary}{#if goal.reason} · {goal.reason}{/if}</span>
+          {#if goal.path}
+            {@const path = goal.path}
+            <button class="terminal-button" title={path} onclick={() => openFile({ path })}>Open goal</button>
+          {/if}
+        </div>
+      {/if}
+      {#if updates.length}
+        {@const latest = updates[updates.length - 1]}
+        <button class="status" aria-expanded={showUpdates} onclick={() => showUpdates = !showUpdates}>
+          <span class="latest" aria-live="polite">{latest.text}</span>
+          {@render updateTime(latest.timestamp)}
+          <svg class="status-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.3" />
+          </svg>
+        </button>
+        {#if showUpdates && updates.length > 1}
+          <ol aria-label="Previous status updates">
+            {#each updates.slice(0, -1).reverse() as update}
+              <li><span>{update.text}</span>{@render updateTime(update.timestamp)}</li>
+            {/each}
+          </ol>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+
+  <div class="workspace">
+    <main class="conversation" aria-label="Conversation" inert={drawer}>
+      <div class="thread">
+        <div class="transcript" bind:this={transcript} bind:clientHeight={viewportHeight} onscroll={() => {
+          scrollTop = transcript.scrollTop;
+          follow = transcript.scrollHeight - scrollTop - transcript.clientHeight < 80;
+        }}>
+          <div class="thread-content" class:welcome={firstMessage} bind:clientHeight={contentHeight}>
+          {#if !session}
+            <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>Connecting your session</h2></div>
+          {:else if firstMessage}
+            <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
+          {:else}
+            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts}
+              rewind={session.status === "idle" && !sending ? promptId => vscode.postMessage({ type: "rewind", promptId }) : undefined}
+              model={session.model ?? settings.model?.value} models={settings.model?.options} />
+            {#if compaction?.text}
+              <div class="notice" role="status">{compaction.text}</div>
+            {/if}
+          {/if}
+          <Composer bind:draft {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
+            disabled={!session || session.status === "disconnected"} />
+          </div>
+        </div>
+        {#if session && session.messages.length && overflow > 0 && ticks >= 2}
+          <div class="position">
+            {#each Array(ticks) as _, index}
+              <span aria-hidden="true" class:current={index === currentTick}></span>
+            {/each}
+            <input type="range" aria-label="Thread position" min="0" max={ticks - 1} value={currentTick}
+              aria-valuetext={`${Math.round(100 * currentTick / (ticks - 1))}%`}
+              oninput={event => jumpToTick(event.currentTarget.valueAsNumber)} />
+          </div>
+        {/if}
+      </div>
+
+      <div class="input-area">
+        <div class="notices">
+        {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}
+        {#if provider}
+          <div class="provider-notice" class:error={provider.level === "error"} role="status">
+            <span>{provider.text}</span>
+            <button class="icon-button" aria-label="Dismiss provider notice" onclick={() => provider = undefined}>×</button>
+          </div>
+        {/if}
+        {#if savedDrafts.length}
+          <div class="saved-drafts">
+            {#each savedDrafts as text, index}
+              <button class="terminal-button" title={text} onclick={() => {
+                savedDrafts.splice(index, 1);
+                editDraft(text);
+              }}>Restore draft · {text.slice(0, 48)}</button>
+              <button class="icon-button" aria-label="Dismiss saved draft" onclick={() => savedDrafts.splice(index, 1)}>×</button>
+            {/each}
+          </div>
+        {/if}
+        {#if result}<div class="command-result" role="status"><span>{result}</span><button class="icon-button" aria-label="Dismiss result" onclick={() => result = ""}>×</button></div>{/if}
+        {#if pending.needsTui}<p role="alert">Polytoken needs your input. Open the TUI to respond.</p>{/if}
+        {#if error}<div class="error" role="alert"><span>{error}</span><button class="icon-button" aria-label="Dismiss error" onclick={() => error = ""}>×</button></div>{/if}
+        {#each pending.decisions as request (request.interrogative_id)}
+          {@const id = request.interrogative_id}
+          <Decision {request} annotations={pending.annotations?.[id]} edited={pending.edited?.includes(id)}
+            busy={answering.includes(id) || session?.status === "disconnected"}
+            openPlan={() => vscode.postMessage({ type: "openPlan", requestId: id })}
+            onanswer={answer => {
+              if (answering.includes(id)) return;
+              answering = [...answering, id];
+              vscode.postMessage({ type: "answer", id, answer });
+            }} />
+        {/each}
+        {#each pending.permissions as permission (permission.id)}
+          <div class="permission" role="group" aria-label="Permission request">
+            <strong>{permission.question}</strong>
+            {#if permission.explanation}<p>{permission.explanation}</p>{/if}
+            {#if permission.risk || permission.permissiveness}
+              <div class="assessment">
+                {#if permission.risk}<span>Risk: {permission.risk}</span>{/if}
+                {#if permission.permissiveness}<span>User permissiveness: {permission.permissiveness}</span>{/if}
+              </div>
+            {/if}
+            {#if permission.details}<pre>{permission.details}</pre>{/if}
+            <div class="permission-actions">
+              {#if answering.includes(permission.id)}<span role="status">Sending decision…</span>{/if}
+              <button disabled={answering.includes(permission.id)} onclick={() => { answering = [...answering, permission.id]; vscode.postMessage({ type: "permission", id: permission.id, granted: false }); }}>Deny</button>
+              <button class="send" disabled={answering.includes(permission.id)} onclick={() => { answering = [...answering, permission.id]; vscode.postMessage({ type: "permission", id: permission.id, granted: true }); }}>Allow once</button>
+            </div>
+          </div>
+        {/each}
+        </div>
+        {#if excerpts.length}
+          <div class="excerpts" aria-label="Attached selections">
+            {#each excerpts as part (part.id)}
+              <div class="excerpt">
+                <details>
+                  <summary title={part.path}>{part.path.split("/").at(-1)}:{part.startLine}–{part.endLine}{part.dirty ? " · unsaved" : ""}</summary>
+                  <pre>{part.text}</pre>
+                </details>
+                <button class="icon-button" disabled={sending} aria-label={`Remove selection from ${part.path}`}
+                  onclick={() => vscode.postMessage({ type: "removeContext", id: part.id })}>×</button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if fileNotes.count}
+          <button class="terminal-button send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
+            title="Preview pending file notes and send them to this conversation"
+            onclick={() => vscode.postMessage({ type: "sendNotes" })}>Send notes ({fileNotes.count})</button>
+        {/if}
+      </div>
+    </main>
+    {@render sidebar()}
+  </div>
+
+  <footer class="composer-footer" inert={drawer}>
+          <span class="state" role="status" class:busy={session?.status === "busy"} class:offline={session?.status === "disconnected"}>
+            <span class="status-dot"></span>{session ? statusLabels[session.status] : "Connecting"}
+          </span>
+          {#if session?.cwd}
+            <div class="repo">
+              <button class="cwd" title={`Show main agent in Explorer: ${session.cwd}`}
+                onclick={() => vscode.postMessage({ type: "revealAgent", handle: null })}><bdi>{session.cwd}</bdi></button>
+              {#if session.sourceControl}
+                {@const scm = session.sourceControl}
+                <span class="branch" title={`${scm.kind}: ${scm.label}${scm.dirty ? " · uncommitted changes" : ""}`}>
+                  {scm.kind}: <bdi>{scm.label}</bdi>{scm.dirty ? "*" : ""}
+                </span>
+                {#if scm.ahead}<span>↑{scm.ahead}</span>{/if}
+                {#if scm.behind}<span>↓{scm.behind}</span>{/if}
+                {#if totals}
+                  <span class="totals" title={diffBase !== "current" ? `Changes vs ${diffBase}` : scm.kind === "jj" ? "Current jj change" : "Tracked changes vs HEAD"}>
+                    <span>+{totals.added}</span> <span>−{totals.removed}</span>
+                  </span>
+                {:else if diffBase !== "current"}
+                  <span title={`Cannot compare with ${diffBase}. Check polytoken.diffBase.`}>Diff unavailable</span>
+                {/if}
+              {/if}
+            </div>
+          {/if}
+          {#if session?.usage}
+            {@const usage = session.usage}
+            {@const remaining = Math.max(0, usage.limit - usage.used)}
+            <span class="usage" title={`${remaining.toLocaleString()} tokens left · ${usage.used.toLocaleString()} / ${usage.limit.toLocaleString()} used${usage.estimated ? " (estimated)" : ""}`}>
+              {usage.estimated ? "≈" : ""}{Math.round(100 * remaining / usage.limit)}% context left
+            </span>
+          {/if}
+          <div class="settings">
+            {#each settingNames as name}
+              {@const setting = settings[name]}
+              {#if setting}
+                <select value={setting.value} aria-label={settingLabels[name]} title={settingLabels[name]}
+                  disabled={!session || session.status === "disconnected"}
+                  onchange={event => {
+                    const value = event.currentTarget.value;
+                    event.currentTarget.value = setting.value;
+                    vscode.postMessage({ type: "setting", name, value });
+                  }}>
+                  {#if !setting.options.some(option => option.value === setting.value)}
+                    <option value={setting.value}>{setting.value || settingLabels[name]}</option>
+                  {/if}
+                  {#each setting.options as option}
+                    <option value={option.value}>{option.label}</option>
+                  {/each}
+                </select>
+              {/if}
+            {/each}
+          </div>
+          {#if session?.status === "busy" && !canSend}
+            <button class="cancel" onclick={cancel} disabled={cancelling || !session.promptId}>{cancelling ? "Stopping…" : "■ Stop"}</button>
+          {:else}
+            <button class="send-prompt" onclick={send} disabled={!canSend}>Send ↑</button>
+          {/if}
+  </footer>
+</div>
+
+{#snippet sidebar()}
+    {#if drawer}
+      <button class="backdrop" aria-label="Dismiss activity" tabindex="-1" onclick={() => showSidebar(false)}></button>
+    {/if}
+    <aside id="session-context" class="sidebar" class:inspecting={activity.selectedHandle !== null}
+      class:drawer aria-label="Session context">
+      <button class="terminal-button close-drawer" bind:this={closeButton} onclick={() => showSidebar(false)}>Close</button>
+      <section class="context-section pins">
+        <div class="section-heading"><h2>Flagged files</h2><span class="count">{session?.flags.length ?? 0}</span></div>
+        {#if session?.flags.length}
+          <ul class="file-list">
+            {#each session.flags as flag (flag.path)}
+              <li><button class="file" onclick={() => openFile(flag)} title={flag.path}><span class="file-path"><bdi>{flag.path}</bdi></span><span class="file-mode">{flag.mode}</span></button></li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+      <Monitor {...activity} {childStream} {openFile} {autoHideThoughts} models={settings.model?.options}
+        onvisible={handles => vscode.postMessage({ type: "visibleJobs", handles })}
+        revealAgent={handle => vscode.postMessage({ type: "revealAgent", handle })}
+        oninspect={handle => vscode.postMessage({ type: "inspect", handle })} />
+      <section class="context-section">
+        <div class="section-heading">
+          <h2>Todos</h2>
+          {#if session?.todos.length}
+            <span class="count">{session.todos.filter(todo => todo.status !== "done").length}/{session.todos.length} remaining</span>
+          {/if}
+        </div>
+        {#if session?.todos.length}
+          <ul class="todo-list">
+            {#each session.todos as todo (todo.id)}
+              <li class="todo" title={todoLabels[todo.status]}>
+                <span class="todo-indicator" data-status={todo.status} aria-label={todoLabels[todo.status]} role="img"></span>
+                {#if todo.description}
+                  <details>
+                    <summary class="todo-title">{todo.title}<span class="chevron" aria-hidden="true">›</span></summary>
+                    <p>{todo.description}</p>
+                  </details>
+                {:else}<span class="todo-title">{todo.title}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    </aside>
+{/snippet}
+
+<style>
+  .provider-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; }
+  .provider-notice:not(.error) { color: var(--vscode-editorWarning-foreground, #cca700); }
+  .saved-drafts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .saved-drafts .terminal-button { text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  .send-notes { margin-bottom: 5px; color: var(--vscode-textLink-foreground); background: var(--vscode-toolbar-hoverBackground); }
+  .excerpts { display: flex; flex-wrap: wrap; gap: 4px; max-height: 20vh; overflow: auto; margin-bottom: 4px; }
+  .excerpt { max-width: 100%; display: flex; align-items: start; gap: 3px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 5px; padding-inline: 6px; }
+  .excerpt summary { cursor: pointer; font-size: 11px; line-height: 22px; overflow-wrap: anywhere; }
+  .excerpt pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px var(--vscode-editor-font-family, monospace); }
+  .excerpt details { min-width: 0; }
+  .permission { padding: 8px 10px; background: var(--vscode-editorWidget-background); overflow-wrap: anywhere; }
+  .permission p { margin: 5px 0; }
+  .assessment { display: flex; gap: 12px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+  .permission pre { margin: 5px 0; white-space: pre-wrap; font: 12px var(--vscode-editor-font-family, monospace); }
+  .permission-actions { position: sticky; bottom: 0; align-items: center; padding: 4px 0; background: var(--vscode-editorWidget-background); }
+</style>

@@ -1,4 +1,5 @@
 //! Human-facing ACP text, shared by live updates and replay.
+use polytoken_core::tool_detail::search_output;
 use serde_json::Value;
 
 pub fn usage(state: &Value) -> Option<agent_client_protocol::v1::schema::UsageUpdate> {
@@ -172,27 +173,6 @@ fn search_values(value: &Value) -> Vec<&str> {
         Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     }
-}
-
-/// Polytoken appends up to two notices: a result cap and a walk budget.
-pub fn search_output(text: &str) -> (&str, &str) {
-    let mut results = text.trim_end_matches('\n');
-    for _ in 0..2 {
-        let Some((before, note)) = results.rsplit_once("\n\n") else {
-            break;
-        };
-        if note.len() < 100
-            && !note.contains('\n')
-            && (note == "walk budget exhausted; results are partial"
-                || note.starts_with("(results truncated at ")
-                || note.ends_with(" more results not shown)"))
-        {
-            results = before.trim_end_matches('\n');
-        } else {
-            break;
-        }
-    }
-    (results, text[results.len()..].trim())
 }
 
 pub fn search_card(

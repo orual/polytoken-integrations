@@ -1,0 +1,616 @@
+import * as vscode from "vscode";
+import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
+import type { Session } from "../native";
+import { events, native, openTui } from "./sessions";
+import { openLocation, type Plans } from "./documents";
+import { formatExcerpt, type Excerpt } from "./selection";
+import type { ReviewQueue } from "./review";
+import { compactionEvent, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
+import { ActivityMonitor } from "./activity";
+import { diffTotals, editTools } from "./changes";
+import { Approvals, type Pending } from "./permissions";
+import type { Activity } from "./monitor";
+import type { WorkspaceFocus } from "./focus";
+import type { SessionTree } from "./sessionTree";
+import { providerNotice } from "./provider";
+
+export class Conversation {
+  private closed = false;
+  private disconnected = false;
+  private loading = false;
+  private dirty = false;
+  private readonly monitor: ActivityMonitor;
+  private activity?: Activity;
+  private snapshot?: SessionSnapshot;
+  private readonly failures = new Map<string, string>();
+  private compaction?: Extract<HostMessage, { type: "compaction" }>;
+  private totalsTimer?: NodeJS.Timeout;
+  private totalsRevision = 0;
+  private settingsRevision = 0;
+  private avatarRevision = 0;
+  private changingSetting = false;
+  private rewinding = false;
+  private cwd?: string;
+  private promptId?: string;
+  private readonly files = new Set<string>();
+  private readonly excerpts = new Map<number, Excerpt>();
+  private nextExcerpt = 0;
+  private readonly approvals: Approvals;
+  private readonly reviewListener: vscode.Disposable;
+  private pending?: Pending;
+
+  constructor(
+    extension: vscode.Uri,
+    private readonly panel: vscode.WebviewPanel,
+    private readonly projectPath: string,
+    private readonly session: Session,
+    private readonly refresh: () => void,
+    private readonly workspaceFocus: WorkspaceFocus,
+    private readonly plans: Plans,
+    private readonly review: ReviewQueue,
+    private readonly tree: SessionTree,
+  ) {
+    this.approvals = new Approvals(session, pending => {
+      this.pending = pending;
+      this.sendPending();
+    });
+    this.reviewListener = vscode.Disposable.from(
+      vscode.workspace.onDidSaveTextDocument(document => {
+        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+        if (folder?.uri.fsPath === projectPath || (this.cwd && document.uri.fsPath.startsWith(`${this.cwd}/`))) {
+          this.refreshTotals(3000);
+        }
+      }),
+      vscode.authentication.onDidChangeSessions(event => {
+        if (event.provider.id === "github") void this.sendAvatar();
+      }),
+      vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration("polytoken.githubAvatar")) void this.sendAvatar();
+        if (event.affectsConfiguration("polytoken.autoHideThoughts")) this.sendThoughtSettings();
+        if (event.affectsConfiguration("polytoken.diffBase") || event.affectsConfiguration("polytoken.diffTrunk")) {
+          this.refreshTotals();
+        }
+      }),
+      plans.onDidChangeNotes(() => this.sendPending()),
+      review.onDidChangeTreeData(() => this.sendNotesStatus()),
+    );
+    this.monitor = new ActivityMonitor(session, activity => {
+      this.activity = activity;
+      this.send({ type: "activity", activity });
+      this.focusDirectory();
+    }, error => this.failed(error), projectPath);
+    panel.onDidChangeViewState(() => {
+      this.monitor.show(panel.visible && !this.disconnected);
+      this.focusDirectory();
+    });
+    const root = vscode.Uri.joinPath(extension, "dist", "webview");
+    const webview = panel.webview;
+    webview.options = { enableScripts: true, localResourceRoots: [root] };
+    webview.onDidReceiveMessage(message => {
+      void this.receive(message).catch(error => this.failed(error));
+    });
+    const uri = (file: string) => webview.asWebviewUri(vscode.Uri.joinPath(root, file));
+    const nonce = randomBytes(18).toString("base64");
+    webview.html = `<!doctype html>
+      <html lang="en"><head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https://avatars.githubusercontent.com/u/; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+        <link rel="stylesheet" href="${uri("session.css")}">
+      </head><body><div id="app"></div>
+        <script type="module" nonce="${nonce}" src="${uri("session.js")}"></script>
+      </body></html>`;
+    void this.watch().catch(error => {
+      if (!this.closed) {
+        this.disconnected = true;
+        this.monitor.show(false);
+        if (panel.active) this.workspaceFocus.clear();
+        session.detach();
+        this.send({ type: "error", message: `${error} Close and reopen this tab to reconnect.`, disconnected: true });
+        this.panel.title = `Disconnected · ${session.id}`;
+      }
+    });
+  }
+
+  dispose() {
+    this.closed = true;
+    clearTimeout(this.totalsTimer);
+    this.reviewListener.dispose();
+    this.monitor.show(false);
+    void this.session.detach();
+  }
+
+  private refreshTotals(delay = 0) {
+    if (this.closed || !this.panel.visible || this.disconnected) return;
+    clearTimeout(this.totalsTimer);
+    const revision = ++this.totalsRevision;
+    this.totalsTimer = setTimeout(async () => {
+      if (!this.panel.visible || this.disconnected) return;
+      const settings = vscode.workspace.getConfiguration("polytoken", vscode.Uri.file(this.projectPath));
+      const base = settings.get<string>("diffBase")?.trim() || "current";
+      this.monitor.refreshDiffs(settings.get<string>("diffTrunk")?.trim() || "auto");
+      const cwd = this.cwd;
+      const kind = this.snapshot?.sourceControl?.kind;
+      if (!cwd) return;
+      const totals = kind ? await diffTotals(this.projectPath, cwd, kind, base) : undefined;
+      if (revision === this.totalsRevision && cwd === this.cwd && kind === this.snapshot?.sourceControl?.kind) {
+        this.send({ type: "diffTotals", totals, base });
+        this.tree.directory(this.session.id, this.followedDirectory() ?? cwd, true);
+      }
+    }, delay);
+  }
+
+  private sendPending() {
+    if (!this.pending) return;
+    const annotations: Record<string, string> = {};
+    const edited: string[] = [];
+    for (const request of this.pending.decisions) {
+      if (request.type === "interrogative" && request.interrogative_type === "plan_handoff") {
+        annotations[request.interrogative_id] = this.plans.feedback(this.session.id, request.plan_handoff.plan_text);
+        if (this.plans.edited(this.session.id, request.plan_handoff.plan_text)) edited.push(request.interrogative_id);
+      }
+    }
+    this.send({ type: "pending", pending: { ...this.pending, annotations, edited } });
+  }
+
+  private followedDirectory() {
+    const focus = this.activity?.focus;
+    return focus?.kind === "child"
+      ? this.activity?.jobs.find(job => job.subagentHandle === focus.handle)?.location
+      : this.cwd;
+  }
+
+  private focusDirectory() {
+    if (this.closed || this.disconnected) return;
+    const cwd = this.followedDirectory();
+    if (cwd) this.tree.directory(this.session.id, cwd);
+    if (!this.panel.active) return;
+    if (cwd) void this.workspaceFocus.focus(this.projectPath, cwd).catch(error => this.failed(error));
+    else this.workspaceFocus.clear();
+  }
+
+  private sendNotesStatus() {
+    const status = this.review.statusFor({ projectPath: this.projectPath, sessionId: this.session.id });
+    this.send({ type: "fileNotes", ...status });
+  }
+
+  private send(message: HostMessage) {
+    if (!this.closed) void this.panel.webview.postMessage(message);
+  }
+
+  private sendContext() {
+    this.send({ type: "context", excerpts: Array.from(this.excerpts, ([id, part]) => ({ ...part, id })) });
+  }
+
+  attach(part: Excerpt) {
+    if (this.closed || this.disconnected) throw new Error("Reopen this session before attaching a selection.");
+    this.excerpts.set(++this.nextExcerpt, part);
+    this.sendContext();
+  }
+
+  async sendFeedback(content: string) {
+    if (this.closed || this.disconnected) throw new Error("Reopen this session before sending feedback.");
+    const queued = await this.session.sendFeedback(content);
+    this.refreshTotals();
+    void this.reload().catch(error => this.failed(error));
+    return queued;
+  }
+
+  private failed(error: unknown) {
+    this.send({ type: "error", message: String(error) });
+  }
+
+  private sendThoughtSettings() {
+    const mode = vscode.workspace.getConfiguration("polytoken").get<AutoHideThoughts>("autoHideThoughts", "whenDone");
+    this.send({ type: "thoughtSettings", mode });
+  }
+
+  private async sendAvatar() {
+    const revision = ++this.avatarRevision;
+    let githubId: string | undefined;
+    if (vscode.workspace.getConfiguration("polytoken").get("githubAvatar", true)) {
+      try {
+        const accounts = await vscode.authentication.getAccounts("github");
+        if (accounts.length === 1 && /^\d+$/.test(accounts[0].id)) githubId = accounts[0].id;
+      } catch {
+        // GitHub authentication is optional, including on VS Code forks.
+      }
+    }
+    if (revision === this.avatarRevision) this.send({ type: "avatar", githubId });
+  }
+
+  private async loadSettings() {
+    const revision = ++this.settingsRevision;
+    const settings: Settings = JSON.parse(await this.session.settings());
+    if (revision === this.settingsRevision) this.send({ type: "settings", settings });
+    return settings;
+  }
+
+  private async changeSetting(name: string, value: string) {
+    if (!settingNames.some(key => key === name) || typeof value !== "string") throw new Error("Invalid session setting.");
+    if (this.changingSetting) throw new Error("Wait for the current setting change to finish.");
+    this.changingSetting = true;
+    try {
+      const settings = await this.loadSettings();
+      const control = settings[name as Setting];
+      if (!control?.options.length) throw new Error(`${name} is unavailable for this session.`);
+      if (!value) {
+        const choice = await vscode.window.showQuickPick(control.options.map(option => ({
+          ...option, description: option.value === control.value ? "Current" : option.value,
+        })), { title: `Polytoken: ${name}` });
+        if (!choice) return;
+        value = choice.value;
+      }
+      const choice = control.options.find(option => option.value === value);
+      if (!choice) throw new Error(`Unknown ${name}: ${value}. Use the selector to see available options.`);
+      if (value === control.value) return;
+      if (name === "permission" && await vscode.window.showWarningMessage(
+        `Change the permission policy for ${this.session.id} from ${control.value} to ${choice.label} (${value})?`,
+        { modal: true, detail: `${value.startsWith("bypass") ? "Bypass modes can allow tools to run without asking you. " : ""}This affects all clients attached to this session.` },
+        "Change Policy") !== "Change Policy") return;
+      if (this.closed || this.disconnected) return;
+      await this.session.setSetting(name, value);
+    } finally {
+      this.changingSetting = false;
+      if (!this.closed && !this.disconnected) await this.loadSettings();
+    }
+  }
+
+  private async rewind(promptId?: string) {
+    if (this.rewinding || this.closed || this.disconnected) return;
+    const snapshot = this.snapshot;
+    if (!snapshot || snapshot.status !== "idle") throw new Error("Wait for the turn to finish before rewinding.");
+    if (!snapshot.historyRevision) throw new Error("Refresh the session before rewinding.");
+    const choices = snapshot.messages.flatMap(message => {
+      if (message.kind !== "user" || !message.promptId) return [];
+      return [{
+        label: message.text.trim().replace(/\s+/g, " ").slice(0, 140) || "(empty prompt)",
+        description: message.timestamp ? new Date(message.timestamp).toLocaleString() : undefined,
+        promptId: message.promptId, text: message.text,
+      }];
+    }).reverse();
+    if (!choices.length) throw new Error("Nothing to rewind to.");
+    this.rewinding = true;
+    try {
+      const target = promptId ? choices.find(choice => choice.promptId === promptId)
+        : await vscode.window.showQuickPick(choices, { title: "Rewind conversation", placeHolder: "Select a prompt" });
+      if (!target) {
+        if (promptId) throw new Error("That prompt is no longer available.");
+        return;
+      }
+      const answer = await vscode.window.showWarningMessage("Rewind to this prompt?", {
+        modal: true,
+        detail: `${target.label}\n\nRestore the conversation, todos, and flags to just before this prompt. Files stay unchanged.`,
+      }, "Rewind");
+      if (answer !== "Rewind" || this.closed || this.disconnected) return;
+      await this.session.rewind(target.promptId, snapshot.historyRevision);
+      this.send({ type: "rewound", text: target.text });
+    } finally {
+      this.rewinding = false;
+    }
+  }
+
+  private async runCommand({ name, args }: NonNullable<ReturnType<typeof parseCommand>>): Promise<string> {
+    switch (name) {
+      case "help": {
+        const matches = commands.filter(command => !args || command.name === args.replace(/^\//, ""));
+        return matches.map(command => `/${command.name}   ${command.description}`).join("\n") || "No such command.";
+      }
+      case "model": case "reasoning": case "facet": case "permissions":
+        await this.changeSetting(name === "permissions" ? "permission" : name, args);
+        return "";
+      case "detach": this.panel.dispose(); return "";
+      case "tui": openTui({ projectPath: this.projectPath, sessionId: this.session.id }); return "";
+      case "refresh": this.refresh(); this.refreshTotals(); await Promise.all([this.approvals.refresh(), this.loadSettings()]); return "";
+      case "pins": return this.snapshot?.flags.map(file => `${file.mode}: ${file.path}`).join("\n") || "No flagged files.";
+      case "plan": await this.showPlan(); return "";
+      case "rewind": await this.rewind(args || undefined); return "";
+      case "todo": return this.snapshot?.todos.map(todo => `${todo.id} · ${todo.status} · ${todo.title}`).join("\n") || "No todos.";
+      case "fyi": return this.snapshot?.updates.at(-1)?.text ?? "No status updates.";
+      case "jobs": case "subagents": {
+        const jobs = this.activity?.jobs.filter(job => name === "jobs" || job.subagentHandle) ?? [];
+        if (!jobs.length) return "No matching jobs.";
+        const selected = args ? jobs.find(job => job.handle === args || job.subagentHandle === args)
+          : await vscode.window.showQuickPick(jobs.map(job => ({ label: job.title, description: job.status, handle: job.handle })));
+        if (args && !selected) throw new Error(`Unknown job: ${args}`);
+        if (selected) {
+          this.monitor.select(selected.handle);
+          this.send({ type: "showActivity" });
+        }
+        return "";
+      }
+      default: {
+        if (name === "clear" || name === "reset-shell" || (name === "goal" && args === "clear")) {
+          const action = name === "clear" ? "Clear working context" : name === "goal" ? "Clear goal" : "Reset shell";
+          if (await vscode.window.showWarningMessage(`${action} for ${this.session.id}?`, { modal: true }, action) !== action) return "";
+        }
+        const result = JSON.parse(await this.session.command(name, args));
+        if (result.prompt) {
+          await this.session.prompt(result.prompt);
+          this.refreshTotals();
+        }
+        if (name === "title" || name === "star-session") this.refresh();
+        if (name === "daemon-reload") await this.loadSettings();
+        // The response only acknowledges admission. Progress comes from the event stream.
+        return name === "compact" ? "" : result.message;
+      }
+    }
+  }
+
+  private async showPlan(requestId?: string) {
+    const text = requestId ? this.approvals.plan(requestId) : this.snapshot?.plan?.text;
+    if (!text) throw new Error("No current plan is available.");
+    const plan = this.snapshot?.plan;
+    await this.plans.show(this.session.id, text, plan?.text === text ? plan.path : undefined,
+      plan?.directory, (original, feedback) => this.submitReview(original, feedback));
+  }
+
+  private async submitReview(original: string, feedback: string) {
+    if (this.closed || this.disconnected) throw new Error("Reopen this session and its plan before submitting.");
+    await this.approvals.refresh();
+    const handoff = this.pending?.decisions.find(request =>
+      request.type === "interrogative" && request.interrogative_type === "plan_handoff");
+    if (handoff) {
+      if (this.approvals.plan(handoff.interrogative_id) !== original) {
+        throw new Error("The agent submitted a different revision. Open the latest plan before reviewing.");
+      }
+      await this.approvals.respond(handoff.interrogative_id, {
+        kind: "plan_handoff_answer", decision: { refuse: { feedback } },
+      });
+      return "Review submitted. Changes requested.";
+    }
+    const queued = await this.session.submitReview(feedback);
+    return queued ? "Review queued for the agent." : "Review sent to the agent.";
+  }
+
+  private async receive(message: WebviewMessage) {
+    switch (message?.type) {
+      case "rewind":
+        if (message.promptId !== undefined && (typeof message.promptId !== "string" || !message.promptId)) return;
+        await this.rewind(message.promptId);
+        return this.reload();
+      case "highlight": {
+        const { id, language, source } = message;
+        if (!Number.isSafeInteger(id) || typeof language !== "string" || typeof source !== "string") return;
+        try {
+          const ranges = JSON.parse(await native.highlight(language, source));
+          this.send({ type: "highlightResult", id, ranges });
+        } catch (error) {
+          console.warn("Polytoken: syntax highlighting unavailable", error);
+          this.send({ type: "highlightResult", id, ranges: [] });
+        }
+        return;
+      }
+      case "ready":
+        if (this.disconnected) {
+          return this.send({ type: "error", message: "Close and reopen this tab to reconnect.", disconnected: true });
+        }
+        this.monitor.show(this.panel.visible);
+        if (this.compaction) this.send(this.compaction);
+        this.sendThoughtSettings();
+        void this.sendAvatar();
+        this.sendNotesStatus();
+        this.sendContext();
+        void this.approvals.refresh().catch(error => this.failed(error));
+        void this.loadSettings().catch(error => this.failed(error));
+        await this.reload();
+        this.refreshTotals();
+        return;
+      case "setting":
+        await this.changeSetting(message.name, message.value);
+        return this.reload();
+      case "inspect":
+        return this.monitor.select(message.handle);
+      case "visibleJobs":
+        if (Array.isArray(message.handles)) this.monitor.visibleJobs(message.handles);
+        return;
+      case "revealAgent": {
+        if (this.closed || this.disconnected) return;
+        const job = this.activity?.jobs.find(item => item.handle === message.handle);
+        if (message.handle !== null && (!job?.subagentHandle || this.activity?.selectedHandle !== job.handle ||
+            this.activity.detail?.state !== "transcript")) return;
+        const directory = job ? job.location : this.cwd;
+        if (!directory) return;
+        // Set the explicit target first so the monitor's synchronous update
+        // doesn't also trigger automatic navigation.
+        const reveal = this.workspaceFocus.reveal(this.projectPath, directory);
+        this.monitor.setFocus(job?.subagentHandle ? { kind: "child", handle: job.subagentHandle } : { kind: "parent" });
+        return reveal;
+      }
+      case "removeContext":
+        this.excerpts.delete(message.id);
+        this.sendContext();
+        return;
+      case "sendNotes":
+        if (this.closed || this.disconnected) return;
+        return this.review.submit({ projectPath: this.projectPath, sessionId: this.session.id });
+      case "send": {
+        if (typeof message.content !== "string" || !message.content.trim()) return;
+        const command = parseCommand(message.content);
+        if (command) {
+          const result = await this.runCommand(command);
+          this.send({ type: "commandResult", message: result });
+        } else {
+          const ids = new Set(message.context);
+          const parts = Array.from(ids, id => {
+            const part = this.excerpts.get(id);
+            if (!part) throw new Error("Selection context changed. Check the attachments before sending.");
+            return formatExcerpt(part);
+          });
+          const prompt = message.content.replace(/^\/\//, "/");
+          await this.session.prompt([prompt, ...parts].join("\n\n"));
+          this.refreshTotals();
+          for (const id of ids) this.excerpts.delete(id);
+          if (ids.size) this.sendContext();
+        }
+        return this.reload();
+      }
+      case "cancel":
+        if (this.promptId && this.promptId === message.promptId) await this.session.cancel(this.promptId);
+        return this.reload();
+      case "permission":
+      case "answer":
+        try {
+          if (message.type === "permission") await this.approvals.answer(message.id, message.granted);
+          else {
+            const plan = this.approvals.plan(message.id);
+            if (plan && this.plans.edited(this.session.id, plan) && "decision" in message.answer &&
+                typeof message.answer.decision === "string" && message.answer.decision.startsWith("implement_")) {
+              throw new Error("Submit your edited plan for review before implementing.");
+            }
+            const decision = "decision" in message.answer ? message.answer.decision : undefined;
+            const refusal = decision && typeof decision === "object" && "refuse" in decision ? decision.refuse : undefined;
+            if (plan && refusal && typeof refusal === "object" && "feedback" in refusal && typeof refusal.feedback === "string") {
+              await this.plans.prepare(this.session.id, plan, refusal.feedback);
+            }
+            await this.approvals.respond(message.id, message.answer);
+            if (plan && refusal) this.plans.submitted(this.session.id, plan);
+          }
+        } catch (error) {
+          this.failed(error);
+        }
+        void this.approvals.refresh().catch(error => this.failed(error));
+        return this.reload();
+      case "openTui":
+        return openTui({ projectPath: this.projectPath, sessionId: this.session.id });
+      case "openPlan":
+        return this.showPlan(message.requestId);
+      case "openFile": {
+        const detail = this.activity?.detail;
+        const childLink = detail?.state === "transcript" && detail.messages.some(entry =>
+          entry.kind === "tool" && entry.locations.some(file => file.path === message.path));
+        const changed = detail?.state === "transcript" && [detail.changes.tool, detail.changes.workspace]
+          .some(group => group?.files.some(file => file.path === message.path));
+        if (!this.files.has(message.path) && !childLink && !changed) {
+          throw new Error("That file is no longer referenced by this session. Refresh the conversation and try again.");
+        }
+        if (message.path === this.snapshot?.plan?.path) return this.showPlan();
+        return openLocation(this.projectPath, message);
+      }
+    }
+  }
+
+  private async notifyCompletion() {
+    const mode = vscode.workspace.getConfiguration("polytoken").get<string>("completionNotifications", "background");
+    if (mode === "off" || (mode === "background" && this.panel.active && vscode.window.state.focused)) return;
+    const ref = { projectPath: this.projectPath, sessionId: this.session.id };
+    const choice = await vscode.window.showInformationMessage(`Polytoken finished: ${this.panel.title}`, "Open session");
+    if (choice === "Open session") await vscode.commands.executeCommand("polytoken.openSession", ref);
+  }
+
+  private async watch() {
+    const edits = new Set<string>();
+    for await (const event of events(this.session)) {
+      if (this.closed) return;
+      if (event.type === "turn_outcome_v1" && event.outcome === "completed" &&
+          !event.subagent_handle && !event.superseded_by) {
+        void this.notifyCompletion().catch(error => vscode.window.showErrorMessage(String(error)));
+      }
+      const notice = providerNotice(event);
+      if (notice) {
+        if (event.subagent_handle) {
+          this.send({ type: "provider", notice: { ...notice, text: `${event.subagent_handle}: ${notice.text}` } });
+        } else if (notice.level === "error" && typeof event.prompt_id === "string") {
+          // The daemon can send the reason after it has already ended the turn.
+          this.failures.set(event.prompt_id, notice.text);
+          void this.reload().catch(error => this.failed(error));
+        } else {
+          this.send({ type: "provider", notice });
+        }
+      }
+      if (!event.subagent_handle && ["message_start", "turn_outcome_v1", "session_idle", "session_rewound"].includes(event.type)) {
+        this.send({ type: "provider" });
+      }
+      const progress = compactionEvent(event);
+      if (progress) {
+        this.compaction = progress.active ? progress : undefined;
+        this.send(progress);
+        if (!progress.active) void this.reload().catch(error => this.failed(error));
+        continue;
+      }
+      if (event.type === "tool_call" && (editTools.has(event.name) || event.name === "shell_exec")) {
+        edits.add(event.call_id);
+      }
+      if (event.type === "tool_result" && edits.delete(event.call_id) && !event.is_error) this.refreshTotals(3000);
+      if (event.type === "session_idle") {
+        edits.clear();
+        this.refreshTotals();
+      }
+      const handle = event.subagent_handle ?? undefined;
+      if (event.type === "content_block_delta") {
+        const part = streamPart(event.delta);
+        if (part && (!handle || this.monitor.inspectingChild(handle))) this.send({ type: "stream", handle, part });
+        continue;
+      }
+      if (["message_start", "message_complete", "turn_cancelled", "turn_outcome_v1", "session_idle", "session_rewound", "context_cleared"].includes(event.type)) {
+        if (!handle || this.monitor.inspectingChild(handle)) this.send({ type: "stream", handle, part: null });
+      }
+      if (event.type.startsWith("job_") || event.type.startsWith("subagent_") ||
+          event.source_subagent_handle || (event.subagent_handle &&
+          ["message_complete", "tool_call", "tool_result"].includes(event.type))) {
+        this.monitor.refresh();
+      }
+      if (event.subagent_handle && !["interrogative", "interrogative_withdrawn", "ask_user_question"].includes(event.type)) continue;
+      if (["interrogative", "interrogative_withdrawn", "ask_user_question", "session_idle",
+           "turn_outcome_v1", "tool_result", "context_cleared"].includes(event.type)) {
+        void this.approvals.refresh().catch(error => this.failed(error));
+      }
+      if (["model_switch", "facet_switch", "model_options_changed", "permission_monitor_switch",
+           "reload_completed", "daemon_catalog_changed"].includes(event.type)) {
+        void this.loadSettings().catch(error => this.failed(error));
+      }
+      if (["session_rewound", "context_cleared"].includes(event.type)) this.monitor.reset();
+      if (event.type === "session_rewound") {
+        this.refresh();
+        void Promise.all([this.approvals.refresh(), this.loadSettings()]).catch(error => this.failed(error));
+      }
+      if (["message_start", "message_complete", "turn_outcome_v1", "session_idle",
+        "session_state_changed", "session_title_changed", "session_rewound", "context_cleared", "goal_driver_update", "systemic_failure_changed_v1",
+        "tool_call", "tool_result", "interrogative", "interrogative_withdrawn", "ask_user_question",
+        "model_switch", "facet_switch"].includes(event.type)) {
+        if (event.type === "session_title_changed") this.refresh();
+        void this.reload().catch(error => this.failed(error));
+      }
+    }
+  }
+
+  private async reload() {
+    this.dirty = true;
+    if (this.loading) return;
+    this.loading = true;
+    try {
+      while (this.dirty && !this.closed) {
+        this.dirty = false;
+        let snapshot;
+        try {
+          snapshot = JSON.parse(await this.session.snapshot());
+        } catch (error) {
+          if (this.dirty) continue;
+          throw error;
+        }
+        if (this.closed || this.disconnected) return;
+        if (this.dirty) continue;
+        const session = sessionFromNative(snapshot, { id: this.session.id, projectPath: this.projectPath }, this.failures);
+        session.cwd = resolve(this.projectPath, session.cwd ?? ".");
+        const changed = session.cwd !== this.cwd || session.sourceControl?.kind !== this.snapshot?.sourceControl?.kind;
+        this.snapshot = session;
+        this.cwd = session.cwd;
+        this.focusDirectory();
+        this.monitor.refresh(snapshot.history);
+        this.promptId = session.promptId;
+        this.panel.title = session.title || this.session.id;
+        this.files.clear();
+        if (session.goal?.path) this.files.add(session.goal.path);
+        for (const file of session.flags) this.files.add(file.path);
+        for (const message of session.messages) {
+          if (message.kind === "tool") for (const file of message.locations) this.files.add(file.path);
+        }
+        this.send({ type: "snapshot", session });
+        if (changed) this.refreshTotals();
+      }
+    } finally {
+      this.loading = false;
+    }
+  }
+}

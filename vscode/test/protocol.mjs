@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { compactionEvent, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
+import { ChildHistory, projectJobs } from '../dist/activity.js';
+import { parseCommand } from '../dist/commands.js';
+import { Approvals, pendingRequests } from '../dist/permissions.js';
+import { providerNotice } from '../dist/provider.js';
+
+test('provider failures stay on the affected turn; cancellation and retries are not failed turns', () => {
+  const history = [
+    { type: 'user', content: 'first', prompt_id: 'a' },
+    { type: 'turn_outcome_v1', prompt_id: 'a', outcome: 'errored' },
+    { type: 'user', content: 'second', prompt_id: 'b' },
+    { type: 'turn_outcome_v1', prompt_id: 'b', outcome: 'cancelled' },
+  ];
+  assert.equal(transcript(history)[1].kind, 'failure');
+  const notice = providerNotice({ type: 'model_error', error: {
+    type: 'transport', kind: 'stream_interrupted', message: 'HTTP 502: sensitive body', source_detail: 'secret',
+  } });
+  const rows = transcript(history, new Map([['a', notice.text]]));
+  assert.deepEqual(rows.map(row => row.kind), ['user', 'failure', 'user']);
+  assert.match(rows[1].text, /502/);
+  assert.doesNotMatch(rows[1].text, /sensitive|secret/);
+  const retry = providerNotice({ type: 'retry_wait', error_type: 'rate_limited', error_summary: 'HTTP 429: secret',
+    attempt: 2, max_retries: 4, delay_ms: 3000 });
+  assert.equal(retry.level, 'warning');
+  assert.match(retry.text, /2\/4.*3s.*429/);
+  assert.doesNotMatch(retry.text, /secret/);
+});
+
+test('standalone slash commands stay local and destructive aliases use the same confirmation path', () => {
+  assert.deepEqual(parseCommand('/new'), { name: 'clear', args: '' });
+  assert.deepEqual(parseCommand('/permission standard'), { name: 'permissions', args: 'standard' });
+  assert.deepEqual(parseCommand('/goal set check tests\nand docs'), { name: 'goal', args: 'set check tests\nand docs' });
+  assert.throws(() => parseCommand('/goal clear something'));
+  assert.throws(() => parseCommand('/quit'));
+  assert.equal(parseCommand('Explain /clear'), null);
+  assert.equal(parseCommand('//clear'), null);
+  assert.equal(parseCommand('/src/main.rs'), null);
+});
+
+test('thoughts group by run and expose only provider display fields', () => {
+  const messages = transcript([{ type: 'assistant', thinking_run_durations: [
+    { first_block_index: 7, duration_ms: 123 }, { first_block_index: 11, duration_ms: 900 },
+  ], blocks: [
+    { type: 'thinking', text: 'First', signature: 'private' },
+    { type: 'redacted_thinking', data: 'private' },
+    { type: 'open_ai_reasoning_opaque', data: 'private', summary: 'Second' },
+    { type: 'text', text: 'Answer' },
+    { type: 'copilot_reasoning_v1', record: { payload: 'private', reasoning_text: 'Third' } },
+  ] }]);
+  assert.deepEqual(messages.map(m => [m.kind, m.text, m.durationMs]), [
+    ['thought', 'First\n\nSecond', 123], ['assistant', 'Answer', undefined], ['thought', 'Third', 900],
+  ]);
+  assert.ok(!JSON.stringify(messages).includes('private'));
+  for (const type of ['thinking', 'open_ai_reasoning_summary', 'copilot_reasoning_text_v1']) {
+    assert.deepEqual(streamPart({ type, text: 'visible', data: 'private' }), { kind: 'thought', text: 'visible' });
+  }
+  for (const type of ['signature_delta', 'open_ai_reasoning_opaque', 'copilot_reasoning_evidence_v1', 'redacted_thinking']) {
+    assert.equal(streamPart({ type, text: 'private' }), undefined);
+  }
+});
+
+test('a busy turn never repeats committed messages from active_blocks after tool calls', () => {
+  const blocks = [{ type: 'text', text: 'Starting' }, { type: 'tool_use', name: 'glob', id: 'first' }];
+  const snapshot = {
+    sync: { active_blocks: blocks }, turnInFlight: true,
+    state: { flags: [], todos: [], pending_interrogatives: [],
+      context_usage: { used_tokens: 12500, limit_tokens: 50000, source: 'estimated' } },
+    history: [{ type: 'assistant', blocks }, { type: 'tool_result', call_id: 'first', content: 'a.rs' }],
+  };
+  const { messages, usage } = sessionFromNative(snapshot, { id: 'example', projectPath: '/work' });
+  assert.deepEqual(usage, { used: 12500, limit: 50000, estimated: true });
+  assert.deepEqual(messages.map(m => m.text), ['Starting', 'a.rs']);
+  assert.equal(messages[1].status, 'Completed');
+});
+
+test('worker history follows nested directory changes independently of parent and job identity', async () => {
+  const jobs = projectJobs([
+    { handle: 'job:1', kind: 'subagent', subagent_handle: 'worker:a', status: { status: 'running' } },
+    { handle: 'job:2', kind: 'shell', parent: { handle: 'worker:a' }, status: { status: 'running' } },
+  ], [{ type: 'subagent_spawn_v2', handle: 'worker:a', launch: { cwd: '/project' } }]);
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[1].parentHandle, jobs[0].subagentHandle);
+  assert.equal(jobs[0].location, '/project');
+  const history = new ChildHistory();
+  const items = [];
+  const source = { subagentHistory: async (_, offset) => JSON.stringify(items.slice(offset)) };
+  for (const [type, path, cwd] of [['pushd', '/worktree', '/worktree'], ['pushd', '/worktree/src', '/worktree/src'],
+    ['popd', null, '/worktree'], ['popd', null, undefined]]) {
+    items.push({ type: 'state_update', delta: { type, path } });
+    await history.read(source, 'worker:a');
+    assert.equal(history.cwd, cwd);
+  }
+});
+
+test('status and flags stay outside the transcript, and capability grants are distinct from tool permissions', () => {
+  const state = {
+    flags: [{ path: 'src/main.rs', mode: 'included' }],
+    todos: [],
+    conversation_updates: [{ text: 'Starting' }, { text: 'Checking edits', emitted_at: '2026-06-15T12:45:00Z' }],
+    source_control: { kind: 'git', label: 'main', ahead: 2, behind: 0, dirty: true },
+    current_goal: { summary: 'Ship it', lifecycle: 'blocked', file: { path: '/session/goal.md' },
+      terminal_reason: { detail: 'Missing approval' } },
+    pending_interrogatives: [
+      { type: 'interrogative', interrogative_type: 'capability', question: 'Grant access?', interrogative_id: 'persistent' },
+      { interrogative_type: 'permission', question: 'Run tool?', interrogative_id: 'once' },
+    ],
+  };
+  const view = sessionFromNative({
+    state, sync: { turn: { prompt_id: 'current' } }, turnInFlight: true,
+    history: [{ type: 'user', content: 'Review the changes' }],
+  }, { id: 'example', projectPath: '/work' });
+  assert.deepEqual(view.updates, [{ text: 'Starting', timestamp: undefined },
+    { text: 'Checking edits', timestamp: '2026-06-15T12:45:00Z' }]);
+  assert.deepEqual(view.sourceControl, state.source_control);
+  assert.deepEqual(view.goal, { summary: 'Ship it', lifecycle: 'blocked', path: '/session/goal.md', reason: 'Missing approval' });
+  assert.deepEqual(view.messages.map(m => m.text), ['Review the changes']);
+  assert.equal(view.flags[0].path, 'src/main.rs');
+  const pending = pendingRequests(state.pending_interrogatives);
+  assert.deepEqual(pending.permissions.map(p => p.id), ['once']);
+  assert.equal(pending.decisions[0].interrogative_type, 'capability');
+  assert.equal(pending.needsTui, false);
+  assert.equal(view.promptId, 'current');
+});
+
+test('replies before and after a model switch retain the model that wrote them', () => {
+  const reply = { type: 'assistant', blocks: [{ type: 'text', text: 'reply' }] };
+  const view = sessionFromNative({
+    state: { flags: [], todos: [], active_model: 'google/gemini' }, sync: {}, turnInFlight: false,
+    history: [reply, { type: 'model_switch', from_model: 'codex/gpt', to_model: 'anthropic/claude' }, reply,
+      { type: 'model_switch_v2', selection: { from_model: 'anthropic/claude', to_model: 'google/gemini' } }, reply],
+  }, { id: 'example', projectPath: '/work' });
+  assert.deepEqual(view.messages.map(m => m.kind === 'notice' ? m.text : m.model), [
+    'codex/gpt', 'Model: codex/gpt → anthropic/claude', 'anthropic/claude',
+    'Model: anthropic/claude → google/gemini', 'google/gemini',
+  ]);
+});
+
+test('history keeps compactions and facet switches in order without exposing private prompt fields', () => {
+  const entries = transcript([
+    { type: 'user', content: 'first' },
+    { type: 'compaction_fencepost', compaction_id: 'first', summary: 'Summary', continuation_prompt: 'private' },
+    { type: 'facet_switch', from_facet: 'plan', to_facet: 'execute' },
+    { type: 'model_switch_v2', selection: { from_model: 'same', to_model: 'same' }, facet_from: 'plan', facet_to: 'execute' },
+    { type: 'native_compaction_boundary_v1', boundary: { compaction_id: 'second', carriers: ['private'] } },
+    { type: 'user', content: 'next' },
+  ]);
+  assert.deepEqual(entries.map(e => e.text ?? e.summary ?? e.id),
+    ['first', 'Summary', 'Facet: plan → execute', 'compaction:second', 'next']);
+  assert.ok(!JSON.stringify(entries).includes('private'));
+});
+
+test('compaction progress distinguishes failures from success and excludes subagents', () => {
+  assert.equal(compactionEvent({ type: 'compaction_queued' }).active, true);
+  assert.equal(compactionEvent({ type: 'compaction_complete', compaction_id: 'done' }).id, 'done');
+  const failure = compactionEvent({ type: 'compaction_failed', reason: { type: 'rate_limited', detail: 'private' } });
+  assert.equal(failure.active, false);
+  assert.match(failure.text, /rate limited/);
+  assert.ok(!failure.text.includes('private'));
+  assert.equal(compactionEvent({ type: 'compaction_started', subagent_handle: 'other' }), undefined);
+});
+
+test('unknown and malformed requests stay with the terminal', () => {
+  const pending = pendingRequests([
+    { type: 'interrogative', interrogative_type: 'unknown', interrogative_id: 'unknown', question: '?' },
+    { type: 'ask_user_question', interrogative_id: 'incomplete', payload: { questions: [] } },
+  ]);
+  assert.deepEqual(pending, { decisions: [], permissions: [], needsTui: true });
+});
+
+test('a stale read cannot resurrect an answered request or cause a second submission', async () => {
+  const items = JSON.stringify([{ interrogative_type: 'permission', interrogative_id: 'p', question: 'Write?' }]);
+  const stale = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  let reads = 0;
+  const writes = [];
+  let screen;
+  const approvals = new Approvals({
+    pendingPermissions: () => ++reads === 1 ? Promise.resolve(items) : stale.promise,
+    answerPermission: (id, granted) => { writes.push([id, granted]); return answer.promise; },
+  }, value => { screen = value; });
+  await approvals.refresh();
+  const read = approvals.refresh();
+  const submit = approvals.answer('p', true);
+  await approvals.answer('p', false);
+  answer.resolve();
+  await submit;
+  stale.resolve(items);
+  await read;
+  assert.deepEqual(screen.permissions, []);
+  await approvals.answer('p', true);
+  assert.deepEqual(writes, [['p', true]]);
+});

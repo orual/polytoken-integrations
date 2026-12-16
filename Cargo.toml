@@ -6,6 +6,10 @@ license = "Apache-2.0"
 publish = false
 default-run = "polytoken-attach-acp"
 
+[workspace]
+members = ["crates/core", "crates/highlight", "crates/native"]
+resolver = "3"
+
 [[bin]]
 name = "polytoken-attach-acp"
 path = "src/polytoken.rs"
@@ -15,6 +19,7 @@ name = "petal-acp"
 path = "src/petal_acp.rs"
 
 [dependencies]
+polytoken-core = { path = "crates/core" }
 agent-client-protocol = { version = "5.9", features = ["stdio"] }
 anyhow = "1"
 base64 = "0.22"

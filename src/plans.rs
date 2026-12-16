@@ -21,27 +21,7 @@ pub struct Plans {
     writes: HashSet<String>,
 }
 
-// write_plan replaces the previous included flag. Never guess a filename
-// from the newest entry on disk: older plans can outlive a rewind.
-fn plan_path(state: &Value) -> Option<std::path::PathBuf> {
-    let dir = Path::new(state["session_dir"].as_str()?);
-    let mut candidates = state["flags"].as_array()?.iter().filter_map(|flag| {
-        let path = Path::new(flag["path"].as_str()?);
-        if flag["mode"] != "included" || !path.is_absolute() || path.parent()? != dir {
-            return None;
-        }
-        let name = path.file_name()?.to_str()?;
-        if name != "plan.md" {
-            name.strip_prefix("plan-")?
-                .strip_suffix(".md")?
-                .parse::<u32>()
-                .ok()?;
-        }
-        Some(path)
-    });
-    let path = candidates.next()?;
-    candidates.next().is_none().then(|| path.to_owned())
-}
+use polytoken_core::plans::plan_path;
 
 fn pinned_document(state: &Value) -> Option<PlanMarkdown> {
     let text = crate::inspect_commands::pins(state, false)?;

@@ -1,0 +1,662 @@
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+use eventsource_stream::Eventsource;
+use futures::StreamExt;
+use napi::bindgen_prelude::*;
+use napi_derive::napi;
+use polytoken_core::{Daemon, Launch};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, mpsc, watch};
+
+fn js_error(error: impl std::fmt::Display) -> Error {
+    Error::from_reason(format!("{error:#}"))
+}
+
+#[napi]
+pub async fn highlight(language: String, source: String) -> Result<String> {
+    if source.len() > 256 * 1024 || language.len() > 64 {
+        return Ok("[]".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        let spans = polytoken_highlight::highlight(&language, &source).map_err(js_error)?;
+        serde_json::to_string(&spans).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi(object)]
+pub struct SessionInfo {
+    pub id: String,
+    pub project_path: String,
+    pub title: String,
+    pub updated_at: String,
+    pub is_live: bool,
+}
+
+#[napi]
+pub async fn list_sessions(project_path: Option<String>) -> Result<Vec<SessionInfo>> {
+    let rows = Launch::default()
+        .list(project_path.as_deref().map(Path::new))
+        .await
+        .map_err(js_error)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let path = row.project_path?;
+            let title = row
+                .effective_title
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| row.session_id.clone());
+            Some(SessionInfo {
+                id: row.session_id,
+                project_path: path.to_string_lossy().into_owned(),
+                title,
+                updated_at: row.last_activity_at,
+                is_live: row.is_live,
+            })
+        })
+        .collect())
+}
+
+#[napi]
+pub async fn create_session(project_path: String) -> Result<Session> {
+    open_session(project_path, None).await
+}
+
+#[napi]
+pub async fn attach_session(project_path: String, session_id: String) -> Result<Session> {
+    open_session(project_path, Some(session_id)).await
+}
+
+async fn open_session(project_path: String, requested: Option<String>) -> Result<Session> {
+    let (id, daemon) = Launch::default()
+        .connect(Path::new(&project_path), requested.as_deref())
+        .await
+        .map_err(js_error)?;
+    let response = daemon.events().await.map_err(js_error)?;
+    let (events_tx, events_rx) = mpsc::channel(64);
+    let (detached, mut closed) = watch::channel(false);
+    let event_id = id.clone();
+    tokio::spawn(async move {
+        let mut stream = response.bytes_stream().eventsource();
+        loop {
+            let event = tokio::select! {
+                _ = closed.changed() => break,
+                event = stream.next() => event,
+            };
+            let message = match event {
+                Some(Ok(event)) => match serde_json::from_str::<Value>(&event.data) {
+                    Ok(value) if value["session_id"] == event_id => Ok(event.data),
+                    Ok(_) => Err("Daemon event session ID mismatch".to_owned()),
+                    Err(error) => Err(format!("Invalid daemon event: {error}")),
+                },
+                Some(Err(error)) => Err(format!("Daemon event stream failed: {error}")),
+                None => Err("Daemon event stream closed".to_owned()),
+            };
+            let terminal = message.is_err();
+            tokio::select! {
+                _ = closed.changed() => break,
+                result = events_tx.send(message) => if result.is_err() { break },
+            }
+            if terminal {
+                break;
+            }
+        }
+    });
+    Ok(Session {
+        id,
+        daemon: Arc::new(daemon),
+        events: Mutex::new(events_rx),
+        detached,
+    })
+}
+
+#[napi]
+pub struct Session {
+    id: String,
+    daemon: Arc<Daemon>,
+    events: Mutex<mpsc::Receiver<std::result::Result<String, String>>>,
+    detached: watch::Sender<bool>,
+}
+
+#[napi]
+impl Session {
+    #[napi(getter)]
+    pub fn id(&self) -> String {
+        self.id.clone()
+    }
+
+    #[napi]
+    pub async fn next_event(&self) -> Result<Option<String>> {
+        let mut detached = self.detached.subscribe();
+        if *detached.borrow() {
+            return Ok(None);
+        }
+        // Serialize consumers so each daemon event is delivered only once.
+        let mut events = self.events.lock().await;
+        if *detached.borrow() {
+            return Ok(None);
+        }
+        tokio::select! {
+            biased;
+            _ = detached.changed() => Ok(None),
+            event = events.recv() => match event {
+                Some(Ok(event)) => Ok(Some(event)),
+                Some(Err(error)) => Err(Error::from_reason(error)),
+                None => Ok(None),
+            }
+        }
+    }
+
+    #[napi]
+    pub fn detach(&self) {
+        self.detached.send_replace(true);
+    }
+
+    #[napi]
+    pub async fn snapshot(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let sync = self.daemon.snapshot().await.map_err(js_error)?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        let pages = polytoken_core::history::snapshot_pages(&self.daemon, &self.id)
+            .await
+            .map_err(js_error)?;
+        let mut history = pages.items;
+        project_history(&mut history);
+        serde_json::to_string(&json!({
+            "sync": sync,
+            "historyRevision": pages.revision.map(|revision| revision.to_string()),
+            "history": history,
+            "turnInFlight": state["turn_in_flight"].as_bool().unwrap_or(false),
+            "state": {
+                "flags": array_or_empty(&state["flags"]),
+                "conversation_updates": array_or_empty(&state["conversation_updates"]),
+                "todos": array_or_empty(&state["todos"]),
+                "active_model": state["active_model"],
+                "context_usage": state["context_usage"],
+                "active_backoff": state["active_backoff"],
+                "active_cooldown": state["active_cooldown"],
+                "systemic_failure": state["systemic_failure"],
+                "source_control": state["source_control"],
+                "active_facet": state["active_facet"],
+                "session_title": state["session_title"],
+                "cwd": state["cwd"],
+                "active_plan": state["active_plan"],
+                "current_goal": state["current_goal"],
+                "session_dir": state["session_dir"],
+                "plan_path": polytoken_core::plans::plan_path(&state),
+            },
+        }))
+        .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn pending_permissions(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        let pending = pending_interrogatives(&state)?;
+        serde_json::to_string(pending).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn command(&self, name: String, args: String) -> Result<String> {
+        self.ensure_attached()?;
+        let outcome = match name.as_str() {
+            "goal" | "title" | "star-session" | "compact" | "clear" | "reset-shell"
+            | "bg-shell" | "daemon-reload" => {
+                polytoken_core::commands::run(&self.daemon, &format!("/{name}"), &args)
+                    .await
+                    .map_err(js_error)?
+            }
+            "version" => {
+                if !args.trim().is_empty() {
+                    return Err(Error::from_reason("version does not take arguments"));
+                }
+                let version = self.daemon.get("/version").await.map_err(js_error)?;
+                let version = version["version"].as_str().unwrap_or("unknown");
+                polytoken_core::commands::Outcome::Message(format!(
+                    "Daemon version: {version}\nNative adapter version: {}",
+                    env!("CARGO_PKG_VERSION")
+                ))
+            }
+            _ => return Err(Error::from_reason("Unsupported command")),
+        };
+        let (message, prompt) = match outcome {
+            polytoken_core::commands::Outcome::Message(message) => (message, None),
+            polytoken_core::commands::Outcome::Prompt { message, text } => (message, Some(text)),
+        };
+        serde_json::to_string(&json!({ "message": message, "prompt": prompt })).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn settings(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let settings = polytoken_core::settings::get(&self.daemon)
+            .await
+            .map_err(js_error)?;
+        serde_json::to_string(&settings).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn set_setting(&self, name: String, value: String) -> Result<()> {
+        self.ensure_attached()?;
+        polytoken_core::settings::set(&self.daemon, &name, &value)
+            .await
+            .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn jobs(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let jobs = self.daemon.jobs().await.map_err(js_error)?;
+        serde_json::to_string(&jobs).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn job_output(
+        &self,
+        handle: String,
+        channel: String,
+        offset: Option<f64>,
+        limit: Option<f64>,
+    ) -> Result<String> {
+        self.ensure_attached()?;
+        let page = self
+            .daemon
+            .job_output(&handle, &channel, page_number(offset)?, page_number(limit)?)
+            .await
+            .map_err(js_error)?;
+        serde_json::to_string(&page).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn subagent_history(
+        &self,
+        handle: String,
+        offset: Option<f64>,
+        limit: Option<f64>,
+    ) -> Result<String> {
+        self.ensure_attached()?;
+        let mut items = self
+            .daemon
+            .subagent_history(&handle, page_number(offset)?, page_number(limit)?)
+            .await
+            .map_err(js_error)?;
+        if let Some(items) = items.as_array_mut() {
+            project_history(items);
+        }
+        serde_json::to_string(&items).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn rewind(&self, prompt_id: String, history_revision: String) -> Result<()> {
+        self.ensure_attached()?;
+        let idle = self.daemon.idle_snapshot().await.map_err(js_error)?;
+        if idle.is_none() {
+            return Err(Error::from_reason(
+                "Wait for the turn to finish before rewinding",
+            ));
+        }
+        let pages = polytoken_core::history::snapshot_pages(&self.daemon, &self.id)
+            .await
+            .map_err(js_error)?;
+        if pages.revision.map(|revision| revision.to_string()) != Some(history_revision)
+            || !pages.items.iter().any(|item| {
+                item["type"] == "user"
+                    && (item["kind"].is_null() || item["kind"] == "human")
+                    && item["prompt_id"] == prompt_id
+            })
+        {
+            return Err(Error::from_reason(
+                "Session history changed. Select the prompt again.",
+            ));
+        }
+        self.ensure_attached()?;
+        polytoken_core::commands::rewind(&self.daemon, &prompt_id)
+            .await
+            .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn prompt(&self, text: String) -> Result<String> {
+        self.ensure_attached()?;
+        if text.trim().is_empty() {
+            return Err(Error::from_reason("Empty prompt"));
+        }
+        let snapshot = self
+            .daemon
+            .idle_snapshot()
+            .await
+            .map_err(js_error)?
+            .ok_or_else(|| Error::from_reason("Session is busy"))?;
+        let reply = self
+            .daemon
+            .prompt(json!({"content": text, "images": []}), snapshot)
+            .await
+            .map_err(js_error)?;
+        if reply["session_id"] != self.id || !reply["queued_item"].is_null() {
+            return Err(Error::from_reason(
+                "Prompt was not admitted as an independent turn; check Polytoken before retrying",
+            ));
+        }
+        reply["prompt_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::from_reason("Missing prompt ID; check Polytoken before retrying"))
+    }
+
+    #[napi]
+    pub async fn submit_review(&self, feedback: String) -> Result<bool> {
+        if feedback.trim().is_empty() {
+            return Err(Error::from_reason("Empty plan review"));
+        }
+        self.send_feedback(format!("Plan review — please revise the plan:\n\n{feedback}"))
+            .await
+    }
+
+    #[napi]
+    pub async fn send_feedback(&self, content: String) -> Result<bool> {
+        self.ensure_attached()?;
+        if content.trim().is_empty() {
+            return Err(Error::from_reason("Empty feedback"));
+        }
+        let reply = self
+            .daemon
+            .post("/prompt", json!({"content": content, "images": []}))
+            .await
+            .map_err(js_error)?;
+        if reply["session_id"] != self.id || !reply["prompt_id"].is_string() {
+            return Err(Error::from_reason(
+                "Could not confirm feedback; check the session before retrying",
+            ));
+        }
+        Ok(!reply["queued_item"].is_null())
+    }
+
+    #[napi]
+    pub async fn cancel(&self, prompt_id: Option<String>) -> Result<Option<String>> {
+        self.ensure_attached()?;
+        self.daemon
+            .cancel(prompt_id.as_deref())
+            .await
+            .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn answer_permission(&self, id: String, granted: bool) -> Result<()> {
+        self.ensure_attached()?;
+        let id = uuid::Uuid::parse_str(&id).map_err(js_error)?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        let pending = pending_interrogatives(&state)?;
+        let found = pending.iter().any(|event| is_permission(event, id));
+        if !found {
+            return Err(Error::from_reason("No matching pending permission"));
+        }
+        self.daemon
+            .post(
+                &format!("/interrogative/{id}/respond"),
+                json!({"kind":"permission_answer", "granted":granted}),
+            )
+            .await
+            .map_err(js_error)?;
+        Ok(())
+    }
+
+    #[napi]
+    pub async fn answer_request(&self, id: String, answer_json: String) -> Result<()> {
+        self.ensure_attached()?;
+        let id = uuid::Uuid::parse_str(&id).map_err(js_error)?;
+        let answer: Value = serde_json::from_str(&answer_json).map_err(js_error)?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        let pending = pending_interrogatives(&state)?;
+        let mut matching = pending.iter().filter(|event| {
+            event["interrogative_id"]
+                .as_str()
+                .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                == Some(id)
+        });
+        let event = matching
+            .next()
+            .ok_or_else(|| Error::from_reason("No matching pending request"))?;
+        if matching.next().is_some() {
+            return Err(Error::from_reason("Ambiguous pending request"));
+        }
+        match (event["type"].as_str(), event["interrogative_type"].as_str()) {
+            (Some("ask_user_question"), _)
+            | (Some("interrogative"), Some("confirmation" | "clarification")) => {
+                polytoken_core::questions::validate_answer(event, &answer)
+            }
+            (Some("interrogative"), Some("goal_proposal" | "plan_handoff")) => {
+                polytoken_core::decisions::validate_answer(event, &answer)
+            }
+            (Some("interrogative"), Some("permission" | "capability")) => {
+                polytoken_core::permissions::validate_answer(event, &answer)
+            }
+            _ => return Err(Error::from_reason("Unsupported pending request")),
+        }
+        .map_err(js_error)?;
+        self.daemon
+            .post(&format!("/interrogative/{id}/respond"), answer)
+            .await
+            .map_err(js_error)?;
+        Ok(())
+    }
+}
+
+fn project_history(items: &mut [Value]) {
+    let mut calls = HashMap::new();
+    for item in items {
+        if item["type"] == "assistant" {
+            if let Some(blocks) = item["blocks"].as_array_mut() {
+                for block in blocks {
+                    match block["type"].as_str() {
+                        Some("tool_use") => {
+                            if let (Some(id), Some(name)) =
+                                (block["id"].as_str(), block["name"].as_str())
+                            {
+                                calls.insert(id.to_owned(), name.to_owned());
+                            }
+                            if let Some(input) = block.get_mut("input") {
+                                *input = polytoken_core::tool_detail::detail(input);
+                            }
+                        }
+                        Some("tool_result") => project_result(block, &calls),
+                        _ => {}
+                    }
+                }
+            }
+        } else if item["type"] == "tool_result" {
+            if let Some(results) = item["results"].as_array_mut() {
+                for result in results {
+                    project_result(result, &calls);
+                }
+            } else {
+                project_result(item, &calls);
+            }
+        }
+    }
+}
+
+fn project_result(result: &mut Value, calls: &HashMap<String, String>) {
+    let name = result["call_id"]
+        .as_str()
+        .or_else(|| result["tool_use_id"].as_str())
+        .and_then(|id| calls.get(id));
+    let search = if result["is_error"] == true {
+        None
+    } else {
+        let text = result["content_full"]["text"]
+            .as_str()
+            .or_else(|| result["live_display"]["text"].as_str())
+            .or_else(|| result["content"]["text"].as_str())
+            .or_else(|| result["content"].as_str());
+        let clean = text.map(|text| polytoken_core::tool_detail::redact(&json!(text)));
+        name.and_then(|name| {
+            clean
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|text| polytoken_core::tool_detail::search(name, text))
+                .map(|search| json!(search))
+        })
+    };
+    if let Some(fields) = result.as_object_mut() {
+        for (key, value) in fields.iter_mut() {
+            if !matches!(
+                key.as_str(),
+                "type" | "call_id" | "tool_use_id" | "is_error"
+            ) {
+                *value = polytoken_core::tool_detail::detail(value);
+            }
+        }
+    }
+    if let Some(search) = search {
+        result["search"] = search;
+    }
+}
+
+fn page_number(value: Option<f64>) -> Result<Option<u64>> {
+    value
+        .map(|number| {
+            if !number.is_finite()
+                || number.fract() != 0.0
+                || !(0.0..=9_007_199_254_740_991.0).contains(&number)
+            {
+                return Err(Error::from_reason("Expected a non-negative safe integer"));
+            }
+            Ok(number as u64)
+        })
+        .transpose()
+}
+
+fn array_or_empty(value: &Value) -> Value {
+    if value.is_null() {
+        json!([])
+    } else {
+        value.clone()
+    }
+}
+
+fn pending_interrogatives(state: &Value) -> Result<&[Value]> {
+    match state.get("pending_interrogatives") {
+        None => Ok(&[]),
+        Some(Value::Array(pending)) => Ok(pending),
+        Some(_) => Err(Error::from_reason("Invalid pending interrogatives")),
+    }
+}
+
+fn is_permission(event: &Value, id: uuid::Uuid) -> bool {
+    event["type"] == "interrogative"
+        && event["interrogative_type"] == "permission"
+        && event["interrogative_id"]
+            .as_str()
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+            == Some(id)
+}
+
+impl Session {
+    fn ensure_attached(&self) -> Result<()> {
+        if *self.detached.borrow() {
+            return Err(Error::from_reason("Session is detached"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_redacts_tool_details_and_projects_search_results() {
+        let mut items = vec![
+            json!({"type":"assistant","blocks":[
+                {"type":"text","text":"ordinary message"},
+                {"type":"tool_use","id":"a","name":"grep","input":{"pattern":"needle","authorization":"secret","nested":"{\"api_key\":\"key\"}"}},
+                {"type":"tool_use","id":"b","name":"glob","input":{}}
+            ]}),
+            json!({"type":"tool_result","call_id":"a","content":{"text":"src/a.rs:12:3:needle\ncontext"}}),
+            json!({"type":"tool_result","results":[
+                {"tool_use_id":"b","content":{"text":"src/a.rs\n\nwalk budget exhausted; results are partial"}},
+                {"tool_use_id":"other","content":{"text":"{\"nested\":[{\"password\":\"secret\"}]}"}}
+            ]}),
+        ];
+        project_history(&mut items);
+        assert_eq!(items[0]["blocks"][0]["text"], "ordinary message");
+        assert_eq!(
+            items[0]["blocks"][1]["input"]["authorization"],
+            "[redacted]"
+        );
+        assert_eq!(
+            items[0]["blocks"][1]["input"]["nested"],
+            r#"{"api_key":"[redacted]"}"#
+        );
+        assert_eq!(
+            items[1]["search"],
+            json!({"count":2,"partial":false,"locations":[{"path":"src/a.rs","line":12}]})
+        );
+        assert_eq!(
+            items[2]["results"][0]["search"],
+            json!({"count":1,"partial":true,"locations":[]})
+        );
+        assert_eq!(
+            items[2]["results"][1]["content"]["text"],
+            r#"{"nested":[{"password":"[redacted]"}]}"#
+        );
+    }
+
+    #[test]
+    fn failed_and_large_searches_do_not_advertise_locations() {
+        let mut items = vec![
+            json!({"type":"assistant","blocks":[{"type":"tool_use","id":"a","name":"glob","input":{}}]}),
+            json!({"type":"tool_result","call_id":"a","is_error":true,"content":{"text":"failure"}}),
+            json!({"type":"tool_result","call_id":"a","content":{"text":(0..11).map(|i| format!("{i}.rs")).collect::<Vec<_>>().join("\n")}}),
+        ];
+        project_history(&mut items);
+        assert!(items[1].get("search").is_none());
+        assert_eq!(
+            items[2]["search"],
+            json!({"count":11,"partial":false,"locations":[]})
+        );
+    }
+
+    #[test]
+    fn only_the_pending_permission_can_be_answered() {
+        let id = uuid::Uuid::parse_str("134ff91b-d4e1-4eda-9ab7-04a0de50b256")
+            .expect("fixture is a UUID");
+        let mut event = json!({
+            "type": "interrogative",
+            "interrogative_type": "permission",
+            "interrogative_id": id.to_string(),
+        });
+        assert!(is_permission(&event, id));
+        event["interrogative_type"] = json!("capability");
+        assert!(!is_permission(&event, id));
+        event["interrogative_type"] = json!("permission");
+        event["interrogative_id"] = json!("4c2ee826-89cc-480f-a25f-b43e3ed0e8b3");
+        assert!(!is_permission(&event, id));
+    }
+
+    #[test]
+    fn missing_state_arrays_are_empty_without_hiding_invalid_values() {
+        assert_eq!(array_or_empty(&Value::Null), json!([]));
+        assert_eq!(array_or_empty(&json!([1])), json!([1]));
+        assert_eq!(array_or_empty(&json!("invalid")), json!("invalid"));
+        assert!(pending_interrogatives(&json!({})).unwrap().is_empty());
+        assert_eq!(
+            pending_interrogatives(&json!({"pending_interrogatives": [1]})).unwrap(),
+            &[json!(1)]
+        );
+        assert!(pending_interrogatives(&json!({"pending_interrogatives": null})).is_err());
+    }
+
+    #[test]
+    fn page_numbers_reject_unsafe_javascript_numbers() {
+        assert_eq!(page_number(None).unwrap(), None);
+        assert_eq!(page_number(Some(0.0)).unwrap(), Some(0));
+        assert_eq!(page_number(Some(42.0)).unwrap(), Some(42));
+        for value in [-1.0, 1.5, f64::NAN, f64::INFINITY, 9_007_199_254_740_992.0] {
+            assert!(page_number(Some(value)).is_err());
+        }
+    }
+}

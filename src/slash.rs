@@ -489,16 +489,7 @@ async fn rewind(session: &crate::Session<'_>, args: &str) -> Result<String> {
     if !confirmed(session, &question).await? {
         return Ok("Rewind cancelled.".into());
     }
-    session
-        .daemon
-        .control(
-            Method::POST,
-            "/rewind",
-            Some(json!({
-                "to_prompt_id":target,"domains":["conversation","todos","flags"]
-            })),
-        )
-        .await?;
+    polytoken_core::commands::rewind(session.daemon, &target).await?;
     Ok("Polytoken rewound. Reload this thread to refresh the editor transcript.".into())
 }
 

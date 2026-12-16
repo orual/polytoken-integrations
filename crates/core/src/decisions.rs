@@ -212,6 +212,31 @@ pub fn answer(event: &Value, response: &Value) -> Result<Value> {
     }
 }
 
+pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
+    let prompt = parse(event).context("Unsupported or malformed decision")?;
+    if body == &json!({"kind":"cancel"}) {
+        return Ok(());
+    }
+    let content = match prompt {
+        Decision::Goal { .. } => {
+            let accepted = body["accepted"].as_bool().context("Missing decision")?;
+            json!({"decision": if accepted {"accept"} else {"reject"}})
+        }
+        Decision::Plan { .. } => match &body["decision"] {
+            Value::String(decision) => json!({"decision":decision}),
+            Value::Object(_) => {
+                json!({"decision":"refuse","feedback":body["decision"]["refuse"]["feedback"]})
+            }
+            _ => bail!("Missing decision"),
+        },
+    };
+    ensure!(
+        answer(event, &json!({"action":"accept","content":content}))? == *body,
+        "Invalid answer fields"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +357,33 @@ mod tests {
         ] {
             assert!(answer(&plan(), &response).is_err());
         }
+    }
+
+    #[test]
+    fn daemon_decisions_require_explicit_matching_answers() {
+        assert!(
+            validate_answer(
+                &goal(),
+                &json!({"kind":"goal_proposal_answer","accepted":false})
+            )
+            .is_ok()
+        );
+        assert!(validate_answer(&goal(), &json!({"kind":"goal_proposal_answer"})).is_err());
+        assert!(
+            validate_answer(
+                &plan(),
+                &json!({"kind":"plan_handoff_answer","decision":{"refuse":{"feedback":"revise"}}})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_answer(
+                &plan(),
+                &json!({"kind":"plan_handoff_answer","decision":{"refuse":{"feedback":" "}}})
+            )
+            .is_err()
+        );
+        assert!(validate_answer(&plan(), &json!({"kind":"plan_handoff_answer","decision":"implement_current_context","extra":true})).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ struct ReplayOptions {
 #[path = "history_images.rs"]
 mod history_images;
 
-const PAGE_SIZE: usize = 128;
+use polytoken_core::history::snapshot_pages;
 // Raw child history has no revision or total and each request rereads its log.
 // Bound both requests and memory, even for a continuously growing session.
 const CHILD_PAGE_SIZE: usize = 256;
@@ -159,17 +159,6 @@ pub async fn disabled_mcp(daemon: &crate::daemon::Daemon) -> Result<HashSet<Stri
     anyhow::bail!("MCP switch history too large")
 }
 
-async fn snapshot_pages(daemon: &crate::daemon::Daemon, id: &str) -> Result<HistoryPages> {
-    let mut pages = HistoryPages::default();
-    loop {
-        let path = format!("/history?offset={}&limit={PAGE_SIZE}", pages.items.len());
-        let page = daemon.get(&path).await?;
-        if pages.push(id, page)? {
-            return Ok(pages);
-        }
-    }
-}
-
 fn child_path(handle: &str, offset: usize) -> Option<String> {
     // Native handles use route-safe ASCII (including `:`); reject anything
     // that could alter the path or query instead of interpolating arbitrary data.
@@ -201,46 +190,6 @@ async fn child_history(daemon: &crate::daemon::Daemon, handle: &str) -> Result<V
         }
     }
     Ok(items)
-}
-
-#[derive(Default)]
-struct HistoryPages {
-    revision: Option<u64>,
-    total: Option<u64>,
-    items: Vec<Value>,
-}
-
-impl HistoryPages {
-    fn push(&mut self, id: &str, page: Value) -> Result<bool> {
-        ensure!(page["session_id"] == id, "History session ID mismatch");
-        let revision = page["history_revision"]
-            .as_u64()
-            .context("Missing history revision")?;
-        let total = page["total_projected_items"]
-            .as_u64()
-            .context("Missing history total")?;
-        ensure!(
-            page["offset"].as_u64() == Some(self.items.len() as u64),
-            "Unexpected history offset"
-        );
-        ensure!(
-            self.revision.is_none_or(|r| r == revision) && self.total.is_none_or(|t| t == total),
-            "History changed during replay"
-        );
-        let items = page["items"].as_array().context("Missing history items")?;
-        ensure!(items.len() <= PAGE_SIZE, "Invalid history page size");
-        let end = (self.items.len() as u64)
-            .checked_add(items.len() as u64)
-            .context("History length overflow")?;
-        ensure!(
-            end <= total && (end == total || !items.is_empty()),
-            "Incomplete history page"
-        );
-        self.revision = Some(revision);
-        self.total = Some(total);
-        self.items.extend(items.iter().cloned());
-        Ok(end == total)
-    }
 }
 
 #[cfg(test)]
@@ -448,21 +397,6 @@ fn replay_updates_with_images(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn page(offset: usize, total: usize, revision: u64, items: Value) -> Value {
-        json!({"session_id":"s", "offset":offset, "total_projected_items":total,
-            "history_revision":revision, "items":items})
-    }
-
-    #[test]
-    fn pagination_validates_identity_revision_and_progress() {
-        let mut pages = HistoryPages::default();
-        assert!(!pages.push("s", page(0, 2, 1, json!([{}]))).unwrap());
-        assert!(pages.push("s", page(1, 2, 2, json!([{}]))).is_err());
-        assert!(pages.push("other", page(1, 2, 1, json!([{}]))).is_err());
-        assert!(pages.push("s", page(1, 2, 1, json!([]))).is_err());
-        assert!(pages.push("s", page(1, 2, 1, json!([{}]))).unwrap());
-    }
 
     #[test]
     fn replay_includes_rehydrated_images_without_exposing_reference_paths() {

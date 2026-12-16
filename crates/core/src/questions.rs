@@ -319,6 +319,68 @@ pub fn answer(event: &Value, response: &Value) -> Result<Value> {
     Ok(result)
 }
 
+pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
+    let prompt = parse(event).context("Unsupported or malformed interrogative")?;
+    if body == &json!({"kind":"cancel"}) {
+        return Ok(());
+    }
+    let mut content = Map::new();
+    match prompt {
+        Prompt::Confirmation(_) => {
+            content.insert("confirmed".into(), body["confirmed"].clone());
+        }
+        Prompt::Clarification(_, _) => match body["kind"].as_str() {
+            Some("clarification_choice") => {
+                content.insert("choice".into(), body["choice"].clone());
+            }
+            Some("clarification_text") => {
+                content.insert("text".into(), body["text"].clone());
+            }
+            _ => bail!("Invalid clarification answer"),
+        },
+        Prompt::Batch(questions) => {
+            let answers = body["answers"].as_array().context("Missing answers")?;
+            ensure!(answers.len() == questions.len(), "Incorrect answer count");
+            for (i, question) in questions.iter().enumerate() {
+                let matching: Vec<_> = answers
+                    .iter()
+                    .filter(|answer| answer["question_id"] == question.id)
+                    .collect();
+                ensure!(matching.len() == 1, "Missing or duplicate question answer");
+                let item = matching[0];
+                if let Some(selected) = item.get("selected_option_ids") {
+                    let selected = selected.as_array().context("Expected option IDs")?;
+                    let value = if question.mode == "multi_select" {
+                        json!(selected)
+                    } else {
+                        ensure!(selected.len() == 1, "Expected one option");
+                        selected[0].clone()
+                    };
+                    content.insert(format!("q{i}_selected"), value);
+                }
+                if let Some(text) = item.get("free_text") {
+                    content.insert(format!("q{i}_text"), text.clone());
+                }
+            }
+        }
+    }
+    let validated = answer(event, &json!({"action":"accept","content":content}))?;
+    if validated != *body {
+        // Answer order does not carry meaning, but no fields may be discarded.
+        let mut expected = validated.clone();
+        let mut actual = body.clone();
+        if let (Some(a), Some(b)) = (
+            expected["answers"].as_array_mut(),
+            actual["answers"].as_array_mut(),
+        ) {
+            a.sort_by(|x, y| x["question_id"].as_str().cmp(&y["question_id"].as_str()));
+            b.sort_by(|x, y| x["question_id"].as_str().cmp(&y["question_id"].as_str()));
+        }
+        ensure!(expected == actual, "Invalid answer fields");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,9 +397,6 @@ mod tests {
     fn batch_roundtrip_and_schema() {
         let e = batch();
         let f = form("session", &e).unwrap();
-        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
-            serde_json::from_value(f.clone()).unwrap();
-        let f = serde_json::to_value(request).unwrap();
         assert_eq!(f["sessionId"], "session");
         let fields = &f["requestedSchema"]["properties"];
         assert_eq!(fields["q0_text"]["title"], "Notes? (required)");
@@ -384,6 +443,33 @@ mod tests {
             json!({"kind":"cancel"})
         );
         assert!(answer(&e, &json!({"action":"unknown"})).is_err());
+    }
+
+    #[test]
+    fn daemon_answers_are_validated_against_each_question() {
+        let event = batch();
+        let body = json!({"kind":"ask_user_question_answers","answers":[
+            {"question_id":"m","selected_option_ids":["b","c"]},
+            {"question_id":"t","free_text":"notes"},
+            {"question_id":"s","selected_option_ids":["a"]}
+        ]});
+        assert!(validate_answer(&event, &body).is_ok());
+        let mut bad = body.clone();
+        bad["answers"][0]["selected_option_ids"] = json!(["b", "b"]);
+        assert!(validate_answer(&event, &bad).is_err());
+        bad = body.clone();
+        bad["answers"][1]["question_id"] = json!("m");
+        assert!(validate_answer(&event, &bad).is_err());
+        bad = body.clone();
+        bad["answers"][2]["extra"] = json!(true);
+        assert!(validate_answer(&event, &bad).is_err());
+        assert!(
+            validate_answer(
+                &json!({"type":"ask_user_question"}),
+                &json!({"kind":"cancel"})
+            )
+            .is_err()
+        );
     }
 
     #[test]
