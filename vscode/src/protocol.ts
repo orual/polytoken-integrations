@@ -28,6 +28,7 @@ export interface ToolEntry {
   rewind?: RewindPoint;
   id: string;
   kind: "tool";
+  editCallId?: string;
   model?: string;
   title: string;
   brief?: string;
@@ -516,6 +517,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         const target = typeof item.write_target === "string" ? item.write_target : undefined;
         const saved = record(item.content) ? item.content.diff_preview : undefined;
         tool.diff = previewDiff(full ?? live ?? saved, tool.title, target);
+        if (tool.diff && target && !tool.title.startsWith("scratch_")) tool.editCallId = id;
         if (!tool.diff && editName === "patch_edit") {
           tool.diff = patchDiff(tool.input.find(field => field.label === "patch")?.value);
         }

@@ -123,7 +123,7 @@
       </div>
     {:else if message.kind === "tool"}
       {@const hasDiff = !!message.diff}
-      <details class="tool" open={hasDiff} class:failed={message.status === "Failed"}
+      <details class="tool" data-message-id={message.id} open={hasDiff} class:failed={message.status === "Failed"}
         ontoggle={event => {
           if (!hasDiff && event.currentTarget.open) expanded.add(message.id);
           else expanded.delete(message.id);

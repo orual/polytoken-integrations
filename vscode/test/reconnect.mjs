@@ -185,6 +185,26 @@ function replay(packets) {
   return session;
 }
 
+test('attribution opens the matching edit after a new panel has replayed its history', async t => {
+  const session = source('edits');
+  const { webview, messages, conversation } = panel(t, session);
+  const history = ['first', 'second'].flatMap(id => [
+    { type: 'assistant', blocks: [{ type: 'tool_use', id, name: 'file_write', input: {} }] },
+    { type: 'tool_result', call_id: id, write_target: '/project/a.ts', is_error: false,
+      content: { diff_preview: { new_path: 'a.ts', lines: [{ added: id }], omitted_line_count: 0 } } },
+  ]);
+  session.snapshot = async () => JSON.stringify({ history, sync: {}, state: { flags: [], todos: [] }, turnInFlight: false });
+  conversation.revealEdit('second');
+  webview.receive({ type: 'ready' });
+  await tick();
+  const snapshot = messages.findIndex(message => message.type === 'snapshot');
+  const reveal = messages.findIndex(message => message.type === 'revealMessage');
+  assert.ok(snapshot >= 0 && reveal > snapshot);
+  assert.equal(messages[reveal].id, messages[snapshot].session.messages[1].id);
+  conversation.revealEdit('removed');
+  assert.equal(messages.filter(message => message.type === 'revealMessage').length, 1);
+});
+
 test('long transcripts reuse stable rows, replace completed calls and resync after dropped updates', async t => {
   const session = source('long');
   const { webview, messages } = panel(t, session);

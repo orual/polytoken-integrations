@@ -18,6 +18,35 @@ fn js_error(error: impl std::fmt::Display) -> Error {
 }
 
 #[napi]
+pub async fn index_edits(
+    db: String,
+    project: String,
+    session: String,
+    title: String,
+    edits: String,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let edits: Vec<polytoken_core::attribution::Edit> =
+            serde_json::from_str(&edits).map_err(js_error)?;
+        polytoken_core::attribution::replace(Path::new(&db), &project, &session, &title, &edits)
+            .map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
+pub async fn match_edits(db: String, path: String, document: String) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let hits = polytoken_core::attribution::lookup(Path::new(&db), &path, &document)
+            .map_err(js_error)?;
+        serde_json::to_string(&hits).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
 pub async fn highlight(language: String, source: String) -> Result<String> {
     if source.len() > 256 * 1024 || language.len() > 64 {
         return Ok("[]".into());

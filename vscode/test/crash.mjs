@@ -374,6 +374,7 @@ if (process.argv[2] === '--host') {
       assert.equal(tool('glob').summary, '1 file');
       assert.deepEqual(tool('glob').locations, [{ path: 'monitor.txt' }]);
       assert.equal(tool('file_write').diff.files[0].lines.find(line => line.kind === 'added').text, 'approved');
+      assert.equal(tool('file_write').editCallId, 'call_file_write');
       let update;
       const monitor = new ActivityMonitor(other, activity => {
         if (activity.detail?.state !== 'loading') update.resolve(activity);

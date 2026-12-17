@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { join } from "node:path";
 import { Draft } from "./draft";
+import { Attribution } from "./attribution";
 import { chooseProject, native, openTui, Sessions, type SessionRef } from "./sessions";
 import { participant } from "./chat";
 import { Conversation } from "./conversation";
@@ -20,6 +21,10 @@ export function activate(context: vscode.ExtensionContext) {
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
   const plans = new Plans(review);
+  const attribution = new Attribution(context.globalStorageUri.fsPath, async (target, callId) => {
+    const conversation = await open(target);
+    conversation?.revealEdit(callId);
+  });
   const viewType = "polytoken.session";
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
   let shuttingDown = false;
@@ -36,7 +41,7 @@ export function activate(context: vscode.ExtensionContext) {
     const panel = restored ?? vscode.window.createWebviewPanel(
       viewType, `Polytoken · ${session.id}`, vscode.ViewColumn.Active,
     );
-    const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree, draft);
+    const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree, draft, attribution);
     tree.activity.track(session.id, panel);
     panels.set(session.id, { panel, conversation });
     const trackFocus = () => {
@@ -115,6 +120,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     sessions,
+    attribution,
     review,
     plans,
     vscode.commands.registerCommand("polytoken.sendSelection", () => selectionAction("send")),

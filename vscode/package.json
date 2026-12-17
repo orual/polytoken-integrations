@@ -20,6 +20,12 @@
     "configuration": {
       "title": "Polytoken",
       "properties": {
+        "polytoken.agentAttribution": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Index edit fingerprints on the workspace host and show matching Polytoken conversations for the current line or selection."
+        },
         "polytoken.completionNotifications": {
           "type": "string",
           "scope": "application",
@@ -92,6 +98,7 @@
       }
     },
     "commands": [
+      { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
       { "command": "polytoken.removeAttachment", "title": "Remove Attachment", "category": "Polytoken" },
       { "command": "polytoken.sendSelection", "title": "Send to Polytoken", "category": "Polytoken", "icon": "$(send)" },

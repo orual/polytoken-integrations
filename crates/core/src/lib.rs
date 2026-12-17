@@ -10,6 +10,7 @@ use std::{
 };
 use tokio::process::Command;
 
+pub mod attribution;
 pub mod commands;
 pub mod decisions;
 pub mod history;

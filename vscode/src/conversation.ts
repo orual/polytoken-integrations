@@ -4,6 +4,7 @@ import { basename, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Draft } from "./draft";
+import type { Attribution } from "./attribution";
 import { attachmentPreview, checkedAttachment, presentAttachments } from "./stagedFiles";
 import { realpath } from "node:fs/promises";
 import type { Session } from "../native";
@@ -40,7 +41,7 @@ export class Conversation {
   private snapshot?: SessionSnapshot;
   private published?: SessionSnapshot["messages"];
   private panelReady = false;
-  private searchTarget?: { hit: SearchHit; query: string };
+  private searchTarget?: { hit: SearchHit; query: string } | { callId: string };
   private sequence = 0;
   private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
@@ -81,6 +82,7 @@ export class Conversation {
     private readonly review: ReviewQueue,
     private readonly tree: SessionTree,
     private readonly draft: Draft,
+    private readonly attribution?: Attribution,
   ) {
     this.approvals = this.createApprovals(session);
     this.monitor = this.createMonitor(session);
@@ -501,11 +503,18 @@ export class Conversation {
     if (this.published) this.revealTarget();
   }
 
+  revealEdit(callId: string) {
+    this.searchTarget = { callId };
+    if (this.published) this.revealTarget();
+  }
+
   private revealTarget() {
     if (!this.searchTarget || !this.snapshot) return;
-    const { hit, query } = this.searchTarget;
+    const target = this.searchTarget;
     this.searchTarget = undefined;
-    const row = matchingRow(this.snapshot.messages, hit, query);
+    const query = "query" in target ? target.query : "";
+    const row = "hit" in target ? matchingRow(this.snapshot.messages, target.hit, query) :
+      this.snapshot.messages.find(message => message.kind === "tool" && message.editCallId === target.callId);
     if (row) this.send({ type: "revealMessage", id: row.id, query });
     else this.failed("The matching message is no longer in this transcript.");
   }
@@ -1223,6 +1232,7 @@ export class Conversation {
 
   private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
     if (history !== null) {
+      this.attribution?.index(this.projectPath, session);
       this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages);
       this.historyTotal = history.length;
       const last = history.findLast((row: { type: string }) => row.type === "turn_outcome_v1" || row.type === "user");

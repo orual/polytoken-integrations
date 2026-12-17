@@ -51,15 +51,18 @@ test('history projection prefers native previews and preserves failed edit resul
   const tool = transcript(history('file_edit_hashline', { path: 'a.ts', edits: [{ replace: 'x' }] },
     { live_display: { diff_preview: preview }, write_target: '/work/a.ts' }))[0];
   assert.equal(tool.diff.files[0].path, '/work/a.ts');
+  assert.equal(tool.editCallId, 'x');
   assert.equal(tool.text, undefined);
   assert.equal(tool.input.some(f => f.label === 'edits'), false);
   const failed = transcript(history('patch_edit', { patch: '*** Add File: a\n+x' },
     { is_error: true, content: 'partially applied' }))[0];
   assert.equal(failed.diff, undefined);
+  assert.equal(failed.editCallId, undefined);
   assert.equal(failed.text, 'partially applied');
   const fallback = transcript(history('patch_edit', { patch: '*** Add File: a\n+x' },
     { content: 'done' }))[0];
   assert.equal(fallback.diff.files[0].lines[0].text, 'x');
+  assert.equal(fallback.editCallId, undefined);
   const replacement = transcript(history('file_edit_search_replace',
     { path: 'a', old_string: 'before', new_string: 'after' }, { content: 'done' }))[0];
   assert.deepEqual(replacement.diff.files[0].lines.map(l => l.text), ['before', 'after']);
