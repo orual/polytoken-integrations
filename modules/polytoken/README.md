@@ -31,6 +31,42 @@ Use native [configuration keys](https://docs.polytoken.dev/reference/configurati
 Values enter the Nix store; reference credentials at runtime. This module always
 writes the Home Manager XDG path, regardless of CLI config-path overrides.
 
+## VS Code
+
+```nix
+programs.vscode.enable = true;
+programs.polytoken = {
+  enable = true;
+  vscode = {
+    enable = true;
+    server.enable = true;
+    commentPlugin.enable = true;
+  };
+};
+```
+
+`vscode.enable` adds the extension to Home Manager's default desktop
+profile. `vscode.server.enable` installs the same build in the stable
+VS Code Server on this host during activation. On a headless host, set
+only `programs.polytoken.enable` and `programs.polytoken.vscode.server.enable`.
+
+For SSH, Tunnels, and WSL, enable the server option on the machine or
+distribution running the workspace. If the server isn't installed yet,
+connect once and run `polytoken-install-vscode-server` or activate Home
+Manager again. The installer uses `VSCODE_AGENT_FOLDER` when set and
+otherwise targets `~/.vscode-server`. Disabling the option stops updates
+but leaves the server's copy installed.
+
+### Comment plugin
+
+Set `programs.polytoken.vscode.commentPlugin.enable = true;` to add
+`polytoken-install-comment` to your path and trust the `comment` plugin
+signed by this repository's VSIX workflow on `main`. Run
+`polytoken-install-comment .` in each project or use **Polytoken: Install
+Comment Plugin…** in VS Code. Polytoken still asks for approval.
+See [comment plugin setup](../../plugins/comment/README.md) for facet
+configuration and how to revoke trust.
+
 ## Shared MCP servers
 
 ```nix

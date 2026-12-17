@@ -94,6 +94,10 @@
             home.homeDirectory = "/@POLYTOKEN_TEST_HOME@";
             home.stateVersion = "24.11";
             programs.mcp = options.mcp or {};
+            programs.vscode = pkgs.lib.mkIf (options.vscode.enable or false) {
+              enable = true;
+              package = null;
+            };
             programs.polytoken = removeAttrs options ["mcp"];
           }
         ]
@@ -113,6 +117,15 @@
         ];
     };
   homes = {
+    desktop = mkHome {
+      enable = true;
+      vscode.enable = true;
+      vscode.commentPlugin.enable = true;
+    };
+    server = mkHome {
+      enable = true;
+      vscode.server.enable = true;
+    };
     configured = mkHome {
       enable = true;
       settings = declared;
@@ -206,6 +219,7 @@
       ${(home.config.home.activation.checkPolytokenConfig or {data = "";}).data}
       ${(home.config.home.activation.polytokenSettings or {data = "";}).data}
       ${(home.config.home.activation.polytokenBootstrap or {data = "";}).data}
+      ${(home.config.home.activation.polytokenVSCodeServer or {data = "";}).data}
       ${(home.config.home.activation.petalSettings or {data = "";}).data}
       ${(home.config.home.activation.polytokenPetal or {data = "";}).data}
     '';
@@ -222,6 +236,10 @@ in
   assert rejected "legacy" {type = "sse";};
   assert rejected "broken" {headers.Authorization = "{env:bad-ref}";};
   assert !(homes.direct.config.home.activation ? polytokenPetal);
+  assert map (extension: extension.vscodeExtUniqueId) homes.desktop.config.programs.vscode.profiles.default.extensions == ["orual.polytoken"];
+  assert !(homes.desktop.config.home.activation ? polytokenVSCodeServer);
+  assert !homes.server.config.programs.vscode.enable;
+  assert !(homes.server.config.home.activation ? polytokenSettings);
   assert !(homes.direct.config.home.activation ? polytokenSettings);
   assert !(homes.sharedOff.config.home.activation ? polytokenSettings);
   assert builtins.all (a: a.assertion) homes.sharedOnly.config.assertions;

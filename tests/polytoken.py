@@ -59,6 +59,47 @@ class PolytokenModuleTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
         self.assertEqual(self.read_config(), MANIFEST["declared"])
 
+    def test_comment_publisher_preserves_existing_trust(self):
+        other = {"plugin_name": "other", "issuer": "https://example.org", "identity": "other"}
+        self.config.write_text(json.dumps({"plugin_trust": {"trusted_publishers": [other]}}))
+        self.activate("desktop")
+        self.activate("desktop")
+        trust = self.read_config()["plugin_trust"]
+        self.assertFalse(trust.get("allow_unsigned_local", False))
+        existing, publisher = trust["trusted_publishers"]
+        self.assertEqual(existing, other)
+        self.assertEqual(publisher["plugin_name"], "comment")
+        self.assertEqual(publisher["issuer"], "https://token.actions.githubusercontent.com")
+        self.assertTrue(publisher["identity"].endswith("/vsix.yml@refs/heads/main"))
+
+    def test_server_install_waits_for_first_connection_and_is_idempotent(self):
+        self.activate("server")
+        self.assertFalse((self.home / ".vscode-server").exists())
+        cli = self.home / ".vscode/cli/servers/Stable-test/server/bin/code-server"
+        cli.parent.mkdir(parents=True)
+        cli.write_text(
+            "#!" + str(Path(sys.executable)) + "\n"
+            "import os, pathlib, sys, zipfile, json\n"
+            "data = pathlib.Path(os.environ['HOME']) / '.vscode-server'\n"
+            "assert sys.argv[1:5] == ['--server-data-dir', str(data), '--extensions-dir', str(data / 'extensions')]\n"
+            "data.mkdir(exist_ok=True)\n"
+            "log = data / 'installed'\n"
+            "if sys.argv[5] == '--install-extension':\n"
+            "    with zipfile.ZipFile(sys.argv[6]) as vsix:\n"
+            "        package = json.loads(vsix.read('extension/package.json'))\n"
+            "        assert 'extension/native/polytoken.node' in vsix.namelist()\n"
+            "    with log.open('a') as out:\n"
+            "        print(package['publisher'] + '.' + package['name'] + '@' + package['version'], file=out)\n"
+            "else:\n"
+            "    print(log.read_text())\n"
+        )
+        cli.chmod(0o755)
+        self.activate("server", dry_run=True)
+        self.assertFalse((self.home / ".vscode-server").exists())
+        self.activate("server")
+        self.activate("server")
+        self.assertEqual(len((self.home / ".vscode-server/installed").read_text().splitlines()), 1)
+
     def test_shared_servers_without_other_settings(self):
         self.config.write_text(
             json.dumps(

@@ -7,10 +7,22 @@ Node module and the ACP adapter share the Rust daemon client in `crates/core`.
 Build the extension with `nix build .#vscode` or add it to Home Manager:
 
 ```nix
-programs.vscode.profiles.default.extensions = [
-  inputs.polytoken-integrations.packages.${pkgs.stdenv.hostPlatform.system}.vscode
-];
+programs.vscode.enable = true;
+programs.polytoken = {
+  enable = true;
+  vscode = {
+    enable = true; # desktop
+    server.enable = true; # SSH, Tunnels, or WSL on this host
+    commentPlugin.enable = true; # optional installer and publisher trust
+  };
+};
 ```
+
+Desktop and server installation are independent. See the
+[Home Manager module](modules/polytoken/README.md#vs-code) for server setup.
+For inline replies, see the [comment plugin](plugins/comment/README.md).
+`nix run .#comment-plugin -- /path/to/project` installs a signed release
+on the workspace host.
 
 `polytoken-attach-acp` is a Rust ACP v1 adapter for **new and existing local
 Polytoken sessions**. Polytoken owns the conversation, model, tools and permissions. The

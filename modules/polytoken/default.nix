@@ -5,6 +5,8 @@
   ...
 }: let
   cfg = config.programs.polytoken;
+  extension = pkgs.callPackage ../../vscode {};
+  serverInstaller = import ./vscode-server.nix {inherit pkgs extension;};
   yaml = pkgs.formats.yaml {};
   configDirectory = "${config.xdg.configHome}/polytoken";
   configPath = "${configDirectory}/${cfg.configFileName}";
@@ -39,6 +41,15 @@
 in {
   options.programs.polytoken = {
     enable = lib.mkEnableOption "Polytoken";
+    vscode.enable = lib.mkEnableOption "the Polytoken extension in Home Manager's default VS Code profile";
+    vscode.server.enable = lib.mkEnableOption ''
+      installing the Polytoken extension in an existing stable VS Code Server
+      on this host for SSH, Tunnels, or WSL, independently of desktop VS Code
+    '';
+    vscode.commentPlugin.enable = lib.mkEnableOption ''
+      the comment plugin installer and trust for the publisher of signed
+      comment releases. Installation and approval are per project
+    '';
     enableMcpIntegration = lib.mkEnableOption ''
       importing enabled stdio and HTTP servers from programs.mcp.servers.
       Explicit programs.polytoken.settings.mcp_servers entries win by name
@@ -71,6 +82,27 @@ in {
   };
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
+    (lib.mkIf cfg.vscode.enable {
+      assertions = [
+        {
+          assertion = config.programs.vscode.enable;
+          message = "Enable programs.vscode to install the Polytoken VS Code extension.";
+        }
+      ];
+      programs.vscode.profiles.default.extensions = [extension];
+    })
+    (lib.mkIf cfg.vscode.server.enable {
+      home.packages = [serverInstaller];
+      home.activation.polytokenVSCodeServer = lib.hm.dag.entryAfter ["linkGeneration"] ''
+        run ${lib.getExe serverInstaller}
+      '';
+    })
+    (lib.mkIf cfg.vscode.commentPlugin.enable {
+      home.packages = [(pkgs.callPackage ../../plugins/comment {})];
+      programs.polytoken.settings.plugin_trust.trusted_publishers = [
+        (builtins.fromJSON (builtins.readFile ../../plugins/comment/publisher.json))
+      ];
+    })
     (lib.mkIf (settings != {}) {
       home.activation.checkPolytokenConfig = lib.hm.dag.entryBefore ["writeBoundary"] ''
         for other in ${lib.escapeShellArgs (map (name: "${configDirectory}/${name}") otherConfigNames)}; do
