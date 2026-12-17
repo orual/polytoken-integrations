@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { Draft } from "./draft";
 import { attachmentPreview, checkedAttachment, presentAttachments } from "./stagedFiles";
 import { realpath } from "node:fs/promises";
@@ -35,6 +36,8 @@ export class Conversation {
   private monitor: ActivityMonitor;
   private activity?: Activity;
   private snapshot?: SessionSnapshot;
+  private published?: SessionSnapshot["messages"];
+  private sequence = 0;
   private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
   private diagnosticRevision = 0;
@@ -470,7 +473,18 @@ export class Conversation {
 
   private publishSnapshot() {
     if (!this.snapshot || this.disconnected) return;
-    this.send({ type: "snapshot", session: { ...this.snapshot, messages: this.diagnostics.merge(this.snapshot.messages) } });
+    const messages = this.diagnostics.merge(this.snapshot.messages);
+    const previous = this.published;
+    let keep = 0;
+    if (previous === messages) keep = messages.length;
+    else if (previous) {
+      const end = Math.min(previous.length, messages.length);
+      while (keep < end && isDeepStrictEqual(previous[keep], messages[keep])) keep++;
+    }
+    // A result can update an earlier tool row; IDs alone don't imply equal content.
+    this.published = messages;
+    this.send({ type: "snapshot", sequence: ++this.sequence, keep: keep || undefined,
+      session: { ...this.snapshot, messages: keep ? messages.slice(keep) : messages } });
   }
 
   private async refreshDiagnostics() {
@@ -877,8 +891,12 @@ export class Conversation {
       case "reconnect":
         if (this.connection === "offline" && !this.closed) await this.reconnect(0);
         return;
+      case "resync":
+        this.published = undefined;
+        return this.publishSnapshot();
       case "ready": {
         const source = this.session;
+        this.published = undefined;
         this.imageKey = undefined;
         this.historyTotal = undefined;
         if (this.compaction) this.send(this.compaction);

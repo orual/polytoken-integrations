@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Draft } from '../dist/draft.js';
+import { parseHostMessage, restoreSnapshot } from '../dist/protocol.js';
 
 const noop = () => {};
 const vscode = {
@@ -89,6 +90,58 @@ test('selection recovery survives a rejected prompt and clears after delivery', 
   await assert.rejects(new Draft(dir, '/project', session.id, key).restore(), { code: 'ENOENT' });
 });
 
+function replay(packets) {
+  let session = null;
+  let sequence;
+  for (const packet of packets) {
+    const message = parseHostMessage(packet);
+    assert.equal(message.type, 'snapshot');
+    session = restoreSnapshot(message, session, sequence);
+    assert.ok(session);
+    sequence = message.sequence;
+  }
+  return session;
+}
+
+test('long transcripts reuse stable rows, replace completed calls and resync after dropped updates', async t => {
+  const session = source('long');
+  const { webview, messages } = panel(t, session);
+  const history = Array.from({ length: 500 }, (_, i) => ({ type: 'user', content: `prompt ${i}` }));
+  history.push({ type: 'assistant', blocks: [{ type: 'tool_use', id: 'call', name: 'file_read', input: {} }] });
+  const requests = [];
+  session.snapshot = async (revision, total) => {
+    requests.push([revision, total]);
+    return JSON.stringify({ historyRevision: String(history.length),
+      history: revision === String(history.length) && total === history.length ? null : history,
+      sync: {}, state: { flags: [], todos: [] }, turnInFlight: true });
+  };
+  const packets = () => messages.filter(m => m.type === 'snapshot');
+  webview.receive({ type: 'ready' });
+  await tick();
+  const first = packets()[0];
+  assert.equal(first.session.messages.at(-1).status, 'Running');
+  webview.receive({ type: 'cancel' });
+  await tick();
+  assert.deepEqual(requests.at(-1), ['501', 501]);
+  assert.equal(packets().at(-1).session.messages.length, 0);
+  history.push({ type: 'tool_result', call_id: 'call', content: 'done' });
+  webview.receive({ type: 'cancel' });
+  await tick();
+  const update = packets().at(-1);
+  assert.equal(update.keep, 500);
+  assert.equal(update.session.messages.length, 1);
+  const updated = replay(packets());
+  assert.equal(updated.messages[0], first.session.messages[0]);
+  assert.equal(updated.messages.at(-1).status, 'Completed');
+  assert.equal(restoreSnapshot(update, first.session, first.sequence), undefined);
+  webview.receive({ type: 'resync' });
+  assert.deepEqual(replay([packets().at(-1)]), updated);
+  history.splice(4);
+  webview.receive({ type: 'cancel' });
+  await tick();
+  assert.equal(replay(packets()).messages.length, 4);
+});
+
 test('a stream gap replaces stale history, refreshes approvals and keeps draft files', async t => {
   const old = source('stale');
   const current = source('caught up');
@@ -109,7 +162,7 @@ test('a stream gap replaces stale history, refreshes approvals and keeps draft f
   stale.resolve(await source('stale').snapshot());
   await tick();
   const snapshots = messages.filter(m => m.type === 'snapshot');
-  assert.equal(snapshots.at(-1).session.messages[0].text, 'caught up');
+  assert.equal(replay(snapshots).messages[0].text, 'caught up');
   assert.ok(!snapshots.some(m => m.session.title === 'stale'));
   webview.receive({ type: 'ready' });
   await tick();

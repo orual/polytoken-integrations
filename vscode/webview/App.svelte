@@ -10,7 +10,7 @@
 
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { maxAttachmentBytes, maxAttachments, parseHostMessage, type AttachmentInfo, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
+  import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, type AttachmentInfo, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import Navigation from "./Navigation.svelte";
   import { clientFile, resizeHostImages } from "./imageFiles";
@@ -40,7 +40,8 @@
     await tick();
     if (narrowWindow.matches) (open ? closeButton : toggle)?.focus();
   }
-  let session = $state<SessionSnapshot | null>(null);
+  let session = $state.raw<SessionSnapshot | null>(null);
+  let sequence: number | undefined;
   let connectionLost = $state<"retrying" | "offline">();
   let report = $state<Extract<HostMessage, { type: "report" }>>();
   let reportResult = $state("");
@@ -368,7 +369,7 @@
       }
       if (message.type === "disconnected") {
         connectionLost = message.retrying ? "retrying" : "offline";
-        if (session) session.status = "disconnected";
+        if (session) session = { ...session, status: "disconnected" };
         streaming = [];
         childStream = [];
         compaction = undefined;
@@ -392,11 +393,17 @@
         answering = [];
         return;
       }
+      const next = restoreSnapshot(message, session, sequence);
+      if (!next) {
+        vscode.postMessage({ type: "resync" });
+        return;
+      }
+      sequence = message.sequence;
       if (session?.cwd !== message.session.cwd || session?.sourceControl?.kind !== message.session.sourceControl?.kind) {
         totals = undefined;
       }
       connectionLost = undefined;
-      session = message.session;
+      session = next;
       if (session.providerWait || session.status === "idle") provider = session.providerWait;
       if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
         compaction = undefined;

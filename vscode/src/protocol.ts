@@ -105,6 +105,24 @@ export interface StreamPart { kind: "thought" | "text"; text: string }
 export type AutoHideThoughts = "always" | "whenDone" | "never";
 export type ReportAction = "copy" | "upstream";
 
+export interface SnapshotMessage {
+  type: "snapshot";
+  session: SessionSnapshot;
+  sequence?: number;
+  /** Retain this many rows from the immediately preceding snapshot. */
+  keep?: number;
+}
+
+export function restoreSnapshot(message: SnapshotMessage, previous: SessionSnapshot | null, sequence?: number) {
+  const { session, keep } = message;
+  if (keep === undefined) return session;
+  if (!previous || previous.id !== session.id || sequence === undefined ||
+      message.sequence !== sequence + 1 || keep > previous.messages.length) return;
+  const messages = keep === previous.messages.length && !session.messages.length
+    ? previous.messages : previous.messages.slice(0, keep).concat(session.messages);
+  return { ...session, messages };
+}
+
 export type HostMessage =
   | { type: "draftRecovery"; key?: string }
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
@@ -132,11 +150,12 @@ export type HostMessage =
   | { type: "commandResult"; message: string }
   | { type: "stream"; handle?: string; part: StreamPart | null }
   | { type: "activity"; activity: Activity }
-  | { type: "snapshot"; session: SessionSnapshot }
+  | SnapshotMessage
   | { type: "disconnected"; retrying: boolean }
   | { type: "error"; message: string; action?: string };
 
 export type WebviewMessage =
+  | { type: "resync" }
   | { type: "reconnect" }
   | { type: "shareReport"; action: ReportAction; text: string }
   | { type: "shell"; command: string; shared: boolean }
@@ -284,7 +303,11 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
       typeof t.description === "string" &&
       (t.status === "pending" || t.status === "in_progress" || t.status === "done" || t.status === "blocked"))
   ) return null;
-  return { type: "snapshot", session: s as unknown as SessionSnapshot };
+  if (value.sequence !== undefined && !Number.isSafeInteger(value.sequence)) return null;
+  if (value.keep !== undefined && (typeof value.keep !== "number" || !Number.isSafeInteger(value.keep) ||
+      value.keep < 0 || value.sequence === undefined)) return null;
+  return { type: "snapshot", session: s as unknown as SessionSnapshot,
+    sequence: value.sequence as number | undefined, keep: value.keep };
 }
 
 function readable(value: unknown): string {

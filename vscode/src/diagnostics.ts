@@ -149,7 +149,8 @@ export class ThreadDiagnostics {
     const groups = new Map<string | undefined, LocalEntry[]>();
     for (const entry of this.entries) {
       const group = groups.get(entry.after) ?? [];
-      group.push(entry.message);
+      // Warning text can change in place. Preserve what the panel actually saw.
+      group.push(entry.message.kind === "diagnostic" ? { ...entry.message } : entry.message);
       groups.set(entry.after, group);
     }
     const combined: TranscriptEntry[] = [...groups.get(undefined) ?? []];
