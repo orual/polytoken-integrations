@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::Arc,
+};
 
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
@@ -285,6 +289,59 @@ impl Session {
             polytoken_core::commands::Outcome::Prompt { message, text } => (message, Some(text)),
         };
         serde_json::to_string(&json!({ "message": message, "prompt": prompt })).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn inspect(&self, section: String) -> Result<String> {
+        self.ensure_attached()?;
+        let path = match section.as_str() {
+            "plugins" => "/plugins",
+            "lsp" => "/lsp/status",
+            "tools" => "/tools/effective",
+            _ => return Err(Error::from_reason("Unknown inspection section")),
+        };
+        let data = self.daemon.get(path).await.map_err(js_error)?;
+        serde_json::to_string(&data).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn diagnostics(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        let catalog = self.daemon.get("/daemon-state").await.map_err(js_error)?;
+        let mut providers = BTreeMap::new();
+        for model in catalog["models"].as_array().into_iter().flatten() {
+            if let Some(provider) = model["provider"].as_str() {
+                *providers.entry(provider).or_insert(0usize) += 1;
+            }
+        }
+        // Provider messages may contain response bodies or signed URLs.
+        let notices: Vec<_> = state["provider_notices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|notice| {
+                json!({
+                    "provider": notice["provider"],
+                    "code": notice["code"],
+                    "cached": notice["cached_models_available"],
+                })
+            })
+            .collect();
+        serde_json::to_string(&json!({
+            "providers": providers,
+            "notices": notices,
+            "servers": array_or_empty(&state["mcp_servers"]),
+        }))
+        .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn change_mcp_server(&self, server: String, action: String) -> Result<()> {
+        self.ensure_attached()?;
+        polytoken_core::commands::change_mcp_server(&self.daemon, &server, &action)
+            .await
+            .map_err(js_error)
     }
 
     #[napi]

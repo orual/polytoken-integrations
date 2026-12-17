@@ -19,6 +19,8 @@ h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsi
 .status-log { padding: 0 12px 5px; color: var(--vscode-descriptionForeground, #aaa); font-size: 12px; max-height: 25vh; overflow: auto; }
 .status { display: flex; align-items: baseline; gap: 7px; width: 100%; text-align: left; padding: 3px 0; background: transparent; border: 0; color: inherit; }
 .goal, .state { display: flex; gap: 6px; align-items: center; }
+.state { color: inherit; background: none; border: 0; padding: 0; }
+.state:hover:enabled { color: var(--vscode-textLink-foreground); text-decoration: underline; }
 .goal { padding-block: 3px; overflow-wrap: anywhere; }
 .goal strong { white-space: nowrap; color: var(--vscode-foreground); }
 .goal.blocked strong { color: var(--vscode-editorWarning-foreground, #cca700); }

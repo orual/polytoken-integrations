@@ -76,6 +76,36 @@ if (process.argv[2] === '--host') {
       await once(process, 'message');
     } else if (process.argv[3] === 'parallel') {
       const other = await native.createSession(process.argv[4]);
+      const diagnostics = async () => JSON.parse(await other.diagnostics());
+      const catalogStatus = await diagnostics();
+      assert.equal(catalogStatus.providers.mock, 2);
+      const { inspectionReport } = createRequire(import.meta.url)('../dist/diagnostics.js');
+      const report = async section => inspectionReport(section, await other.inspect(section));
+      assert.match(await report('plugins'), /plugins/i);
+      assert.match(await report('lsp'), /Language servers/);
+      assert.match(await report('tools'), /ask_user_question/);
+      await assert.rejects(other.inspect('/state'), /Unknown inspection section/);
+      assert.equal(catalogStatus.servers.find(server => server.server_name === 'fixture').status, 'disabled');
+      await assert.rejects(other.changeMcpServer('../turn', 'enable'), /Invalid MCP/);
+      await assert.rejects(other.changeMcpServer('fixture', '../terminate'), /Unknown MCP action/);
+      await assert.rejects(other.changeMcpServer('missing', 'enable'), /Unknown MCP server/);
+      for (const [action, status] of [['enable', 'connected'], ['disconnect', 'disconnected'],
+        ['reconnect', 'connected'], ['disable', 'disabled']]) {
+        await other.changeMcpServer('fixture', action);
+        await deadline((async () => {
+          for (;;) {
+            const server = (await diagnostics()).servers.find(server => server.server_name === 'fixture');
+            if (server.status === status) {
+              if (status === 'connected') {
+                assert.equal(server.tool_count, 1);
+                assert.match(await report('tools'), /mcp__fixture__probe/);
+              }
+              break;
+            }
+            await wait(100);
+          }
+        })(), `MCP ${action}`);
+      }
       const before = JSON.parse(await other.snapshot());
       assert.equal(before.turnInFlight, false);
       assert.ok(before.state.available_subagents.includes('critic'));
@@ -584,10 +614,29 @@ if (process.argv[2] === '--host') {
     await once(server, 'listening');
     const agents = path.join(home, '.config', 'polytoken', 'subagents');
     await mkdir(agents);
+    const mcp = path.join(root, 'server.cjs');
+    await writeFile(mcp, `
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const result = method === 'initialize' ? {
+          protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' }
+        } : method === 'tools/list' ? {
+          tools: [{ name: 'probe', description: 'Test tool', inputSchema: { type: 'object', properties: {} } }]
+        } : {};
+        console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      });
+    `);
     await writeFile(path.join(agents, 'critic.md'), '---\nname: critic\npolytoken:\n  tools: []\n---\nReview the fixture.\n');
     await writeFile(path.join(home, '.config', 'polytoken', 'config.yaml'), `
 defaults: {full: mocktest}
 modelgroups: {reviewers: [mocktest, second]}
+mcp_servers:
+  fixture:
+    transport: stdio
+    default_enabled: false
+    command: ${JSON.stringify(process.execPath)}
+    args: [${JSON.stringify(mcp)}]
 updates: {automatic_check: false}
 daemon:
   scratch_space: false

@@ -401,6 +401,12 @@
               <div class="notice" role="status">{compaction.text}</div>
             {/if}
           {/if}
+          {#if provider}
+            <div class="provider-notice" class:error={provider.level === "error"} role="status">
+              <span>{provider.text}</span>
+              <button class="icon-button" aria-label="Dismiss provider notice" onclick={() => provider = undefined}>×</button>
+            </div>
+          {/if}
           <Composer bind:this={composer} bind:draft {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
             {matches} catalogue={session ?? undefined}
             searchFiles={query => vscode.postMessage({ type: "searchFiles", query })}
@@ -440,12 +446,6 @@
           </section>
         {/if}
         {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}
-        {#if provider}
-          <div class="provider-notice" class:error={provider.level === "error"} role="status">
-            <span>{provider.text}</span>
-            <button class="icon-button" aria-label="Dismiss provider notice" onclick={() => provider = undefined}>×</button>
-          </div>
-        {/if}
         {#if savedDrafts.length}
           <div class="saved-drafts">
             {#each savedDrafts as text, index}
@@ -519,9 +519,10 @@
   </div>
 
   <footer class="composer-footer" inert={drawer}>
-          <span class="state" role="status" class:busy={session?.status === "busy"} class:offline={session?.status === "disconnected"}>
-            <span class="status-dot"></span>{session ? statusLabels[session.status] : "Connecting"}
-          </span>
+          <button class="state" title="Inspect session" class:busy={session?.status === "busy"} class:offline={session?.status === "disconnected"}
+            disabled={!session || session.status === "disconnected"} onclick={() => vscode.postMessage({ type: "inspectSession" })}>
+            <span class="status-dot"></span><span role="status">{session ? statusLabels[session.status] : "Connecting"}</span>
+          </button>
           {#if session?.cwd}
             <div class="repo">
               <button class="cwd" title={`Show main agent in Explorer: ${session.cwd}`}
@@ -653,7 +654,7 @@
   #file-sources { margin: 0; inset: auto 12px 36px auto; padding: 4px; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, #555)); border-radius: 5px; color: var(--vscode-menu-foreground, inherit); background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526)); box-shadow: 0 3px 12px var(--vscode-widget-shadow, #0005); }
   #file-sources button { display: block; width: 100%; border: none; border-radius: 3px; padding: 5px 12px; text-align: left; color: inherit; background: transparent; font-size: 12px; }
   #file-sources button:is(:hover, :focus-visible) { color: var(--vscode-menu-selectionForeground, white); background: var(--vscode-menu-selectionBackground, #094771); }
-  .provider-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; }
+  .provider-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; margin: 5px 0 5px 24px; font-size: 12px; }
   .provider-notice:not(.error) { color: var(--vscode-editorWarning-foreground, #cca700); }
   .saved-drafts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .saved-drafts .terminal-button { text-align: left; overflow: hidden; text-overflow: ellipsis; }

@@ -14,6 +14,12 @@ const catalogue = {
   goal: "Show the goal, set TEXT, pause, resume, or clear",
   jobs: "Inspect a command or agent",
   subagents: "Inspect a subagent",
+  mcp: "Inspect MCP servers and manage their connections",
+  providers: "List providers, model counts, and discovery warnings",
+  inspect: "Inspect this session and its integrations",
+  plugins: "List loaded plugins and their status",
+  lsp: "Inspect language servers and recent failures",
+  tools: "List tools available to the active facet",
   pins: "Show flagged files",
   plan: "Open the active plan beside the conversation",
   todo: "Show todos",
@@ -48,7 +54,8 @@ export function parseCommand(text: string) {
   if (name === "goal" && args && !/^(?:set\s+[\s\S]+|pause|resume|clear)$/.test(args)) {
     throw new Error("Use /goal, /goal set TEXT, /goal pause, /goal resume or /goal clear.");
   }
-  if (args && ["pins", "plan", "todo", "fyi", "refresh", "tui", "detach"].includes(name)) {
+  if (name === "lsp" && args && args !== "status") throw new Error("Use /lsp or /lsp status.");
+  if (args && ["inspect", "plugins", "providers", "pins", "plan", "todo", "fyi", "refresh", "tui", "detach"].includes(name)) {
     throw new Error(`/${name} takes no arguments.`);
   }
   return { name: name as keyof typeof catalogue, args };

@@ -8,6 +8,35 @@ use serde_json::{Value, json};
 
 use crate::Daemon;
 
+pub fn safe_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 512
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+}
+
+pub async fn change_mcp_server(daemon: &Daemon, server: &str, action: &str) -> Result<()> {
+    ensure!(safe_segment(server), "Invalid MCP server name");
+    ensure!(
+        matches!(action, "enable" | "disable" | "disconnect" | "reconnect"),
+        "Unknown MCP action"
+    );
+    let state = daemon.get("/state").await?;
+    let servers = state["mcp_servers"]
+        .as_array()
+        .context("MCP server status unavailable")?;
+    ensure!(
+        servers.iter().any(|entry| entry["server_name"] == server),
+        "Unknown MCP server"
+    );
+    let path = format!("/mcp/{server}/{action}");
+    daemon.control(Method::POST, &path, None).await?;
+    Ok(())
+}
+
 pub enum RewindTarget<'a> {
     Prompt(&'a str),
     Boundary(u64),

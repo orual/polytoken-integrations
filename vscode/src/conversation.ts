@@ -16,6 +16,7 @@ import type { Activity } from "./monitor";
 import type { WorkspaceFocus } from "./focus";
 import type { SessionTree } from "./sessionTree";
 import { providerNotice } from "./provider";
+import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sessionReport, type Diagnostics } from "./diagnostics";
 
 export class Conversation {
   private closed = false;
@@ -25,6 +26,8 @@ export class Conversation {
   private readonly monitor: ActivityMonitor;
   private activity?: Activity;
   private snapshot?: SessionSnapshot;
+  private readonly diagnostics = new ThreadDiagnostics();
+  private diagnosticRevision = 0;
   private readonly failures = new Map<string, string>();
   private compaction?: Extract<HostMessage, { type: "compaction" }>;
   private totalsTimer?: NodeJS.Timeout;
@@ -360,8 +363,109 @@ export class Conversation {
     }
   }
 
+  private publishSnapshot() {
+    if (!this.snapshot) return;
+    this.send({ type: "snapshot", session: { ...this.snapshot, messages: this.diagnostics.merge(this.snapshot.messages) } });
+  }
+
+  private async refreshDiagnostics() {
+    const revision = ++this.diagnosticRevision;
+    const raw = await this.session.diagnostics().catch(() => {
+      throw new Error("Could not read session diagnostics. Use /refresh to retry.");
+    });
+    const data: Diagnostics = JSON.parse(raw);
+    if (revision === this.diagnosticRevision) {
+      this.diagnostics.update(this.snapshot?.messages.at(-1)?.id, data);
+      this.publishSnapshot();
+    }
+    return data;
+  }
+
+  private updateDiagnostics() {
+    void this.refreshDiagnostics().catch(error => {
+      this.diagnostics.add(this.snapshot?.messages.at(-1)?.id, "error", String(error));
+      this.publishSnapshot();
+    });
+  }
+
+  private async manageServer(data: Diagnostics, args: string) {
+    if (!data.servers.length) return "No MCP servers configured.";
+    const [name, requested, extra] = args.split(/\s+/);
+    if (extra) throw new Error("Use /mcp SERVER [enable|disable|reconnect|disconnect].");
+    let selected = data.servers.find(server => server.server_name === name);
+    if (!name) {
+      const items = data.servers.map(server => ({ label: server.server_name, description: serverStatus(server), server }));
+      const choice = await vscode.window.showQuickPick([...items, { label: "Show all in thread" }], {
+        title: "Polytoken · MCP servers", placeHolder: "Select a server to manage its connection",
+      });
+      if (!choice) return "";
+      if (!("server" in choice)) return items.map(item => `MCP ${item.label}: ${item.description}`).join("\n");
+      selected = choice.server;
+    }
+    if (!selected) throw new Error("Unknown MCP server. Use /mcp to see configured servers.");
+    const server = selected.server_name;
+    const options = selected.status === "disabled" ? ["enable"] :
+      selected.status === "connected" || selected.status === "reconnecting" ? ["disconnect", "disable"] : ["reconnect", "disable"];
+    const action = requested ?? await vscode.window.showQuickPick(options, {
+      title: `MCP · ${server} · ${serverStatus(selected)}`,
+      placeHolder: "Choose a connection action",
+    });
+    if (!action) return "";
+    if (!options.includes(action)) throw new Error(`Available actions for ${server}: ${options.join(", ")}.`);
+    const confirm = action[0].toUpperCase() + action.slice(1);
+    const detail = action === "enable" || action === "reconnect"
+      ? "This can start a configured process or connect to a remote service on the workspace host."
+      : "Tools from this server will become unavailable to all clients of this session.";
+    if (await vscode.window.showWarningMessage(`${confirm} MCP server ${server}?`, { modal: true, detail }, confirm) !== confirm ||
+        this.closed || this.disconnected) return "";
+    try {
+      await this.session.changeMcpServer(server, action);
+    } catch {
+      throw new Error(`MCP ${server}: ${action} failed. Check /mcp for the current status.`);
+    }
+    this.updateDiagnostics();
+    return `MCP ${server}: ${action} requested`;
+  }
+
+  private async inspectSession() {
+    if (!this.snapshot || this.closed || this.disconnected) return;
+    const items = [
+      { label: "Session details", name: "session", description: this.session.id },
+      { label: "Providers", name: "providers", description: this.snapshot.model },
+      { label: "MCP servers", name: "mcp", description: "Status and connection controls" },
+      { label: "Effective tools", name: "tools", description: this.snapshot.facet },
+      { label: "Plugins", name: "plugins" },
+      { label: "Language servers", name: "lsp" },
+    ] as const;
+    const item = await vscode.window.showQuickPick(items, { title: "Polytoken · Inspect session" });
+    if (!item || this.closed || this.disconnected) return;
+    if (item.name === "session") {
+      this.diagnostics.add(this.snapshot.messages.at(-1)?.id, "info", sessionReport(this.snapshot));
+      this.publishSnapshot();
+    } else {
+      await this.runCommand({ name: item.name, args: "" });
+    }
+  }
+
   private async runCommand({ name, args }: NonNullable<ReturnType<typeof parseCommand>>): Promise<string> {
     switch (name) {
+      case "inspect": await this.inspectSession(); return "";
+      case "plugins": case "lsp": case "tools": case "mcp": case "providers": {
+        try {
+          let text: string;
+          if (name === "mcp" || name === "providers") {
+            const data = await this.refreshDiagnostics();
+            text = name === "mcp" ? await this.manageServer(data, args) : providerReport(data);
+          } else {
+            text = inspectionReport(name, await this.session.inspect(name), args);
+          }
+          if (text) this.diagnostics.add(this.snapshot?.messages.at(-1)?.id, "info", text);
+        } catch (error) {
+          this.diagnostics.add(this.snapshot?.messages.at(-1)?.id, "error", String(error));
+        }
+        this.publishSnapshot();
+        return "";
+      }
       case "help": {
         const matches = commands.filter(command => !args || command.name === args.replace(/^\//, ""));
         return matches.map(command => `/${command.name}   ${command.description}`).join("\n") || "No such command.";
@@ -371,7 +475,7 @@ export class Conversation {
         return "";
       case "detach": this.panel.dispose(); return "";
       case "tui": openTui({ projectPath: this.projectPath, sessionId: this.session.id }); return "";
-      case "refresh": this.refresh(); this.refreshTotals(); await Promise.all([this.approvals.refresh(), this.loadSettings()]); return "";
+      case "refresh": this.refresh(); this.refreshTotals(); await Promise.all([this.approvals.refresh(), this.loadSettings(), this.refreshDiagnostics()]); return "";
       case "pins": return this.snapshot?.flags.map(file => `${file.mode}: ${file.path}`).join("\n") || "No flagged files.";
       case "plan": await this.showPlan(); return "";
       case "rewind": await this.rewind(args || undefined); return "";
@@ -435,6 +539,8 @@ export class Conversation {
 
   private async receive(message: WebviewMessage) {
     switch (message?.type) {
+      case "inspectSession":
+        return this.inspectSession();
       case "searchFiles": {
         const { query } = message;
         if (typeof query !== "string" || query.length > 1024) return;
@@ -482,6 +588,7 @@ export class Conversation {
         void this.approvals.refresh().catch(error => this.failed(error));
         void this.loadSettings().catch(error => this.failed(error));
         await this.reload();
+        this.updateDiagnostics();
         this.refreshTotals();
         return;
       case "setting":
@@ -685,8 +792,16 @@ export class Conversation {
       }
       if (["session_rewound", "context_cleared"].includes(event.type)) this.monitor.reset();
       if (event.type === "session_rewound") {
+        this.diagnostics.clear();
         this.refresh();
         void Promise.all([this.approvals.refresh(), this.loadSettings()]).catch(error => this.failed(error));
+      }
+      if (event.type === "mcp_server_catalog_shrank") {
+        this.diagnostics.add(this.snapshot?.messages.at(-1)?.id, "warning", `MCP ${event.server_name}: fewer tools available`);
+        this.publishSnapshot();
+      }
+      if (event.type.startsWith("mcp_server_") || ["session_rewound", "reload_completed", "daemon_catalog_changed"].includes(event.type)) {
+        this.updateDiagnostics();
       }
       if (["message_start", "message_complete", "turn_outcome_v1", "session_idle",
         "pending_turn_input_queued", "pending_turn_input_dequeued", "pending_turn_input_drained", "pending_turn_input_discarded",
@@ -731,7 +846,7 @@ export class Conversation {
         for (const message of session.messages) {
           if (message.kind === "tool") for (const file of message.locations) this.files.add(file.path);
         }
-        this.send({ type: "snapshot", session });
+        this.publishSnapshot();
         void this.sendPromptImages(snapshot.history);
         if (changed) this.refreshTotals();
       }

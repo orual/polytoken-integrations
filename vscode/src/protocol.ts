@@ -1,4 +1,5 @@
 import type { Activity } from "./monitor";
+import type { Diagnostic } from "./diagnostics";
 import { providerNotice, type ProviderNotice } from "./provider";
 import type { Pending } from "./permissions";
 import type { Excerpt } from "./selection";
@@ -38,6 +39,7 @@ export interface ToolEntry {
 }
 
 export type TranscriptEntry =
+  | Diagnostic
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string }
   | { id: string; kind: "user" | "assistant"; text: string; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
@@ -107,6 +109,7 @@ export type HostMessage =
   | { type: "error"; message: string; disconnected?: boolean; action?: string };
 
 export type WebviewMessage =
+  | { type: "inspectSession" }
   | { type: "searchFiles"; query: string }
   | { type: "rewind"; messageId: string; revision: string }
   | { type: "sendNotes" }
@@ -136,6 +139,7 @@ const optionalString = (value: unknown): boolean => value === undefined || typeo
 
 function entry(value: unknown): value is TranscriptEntry {
   if (!record(value) || typeof value.id !== "string" || !optionalString(value.timestamp)) return false;
+  if (value.kind === "diagnostic") return typeof value.text === "string" && ["info", "warning", "error"].includes(String(value.level));
   if (value.kind === "thought") return typeof value.text === "string" &&
     (value.durationMs === undefined || Number.isSafeInteger(value.durationMs));
   if (value.kind === "compaction") return optionalString(value.summary) && optionalString(value.agent);

@@ -5,6 +5,47 @@ import { ChildHistory, projectJobs } from '../dist/activity.js';
 import { parseCommand } from '../dist/commands.js';
 import { Approvals, pendingRequests } from '../dist/permissions.js';
 import { providerNotice } from '../dist/provider.js';
+import { ThreadDiagnostics, inspectionReport, providerReport } from '../dist/diagnostics.js';
+
+test('inspection reports omit private fields and preserve tool exposure when filtered', () => {
+  const lsp = inspectionReport('lsp', JSON.stringify({
+    active: [{ server_id: 'rust', state: 'failed', command: 'private', failure: 'private' }],
+    installed: [], missing: [], failure_history: [{ server_id: 'rust', root: 'private', events: [{ phase: 'startup', kind: 'timeout' }] }],
+  }));
+  const plugins = inspectionReport('plugins', JSON.stringify({ plugins: [{
+    name: 'example', version: '1', state: 'ready', health: { last_error: 'private' }, tool_names: ['probe'],
+    skill_count: 0, facet_count: 0, subagent_count: 0,
+  }] }));
+  const tools = inspectionReport('tools', JSON.stringify({ facet: 'plan', model: 'example',
+    plan: { full_schema: [{ name: 'file_read', input_schema: 'private' }, { name: 'other' }], hidden: ['file_write'] },
+  }), 'FILE');
+  assert.match(lsp, /startup.*timeout/);
+  assert.match(plugins, /example.*ready/);
+  assert.match(tools, /Loaded.*file_read\nHidden.*file_write/);
+  assert.doesNotMatch(lsp + plugins + tools, /private|other/);
+});
+
+test('diagnostics stay inline across snapshots, coalesce retries and omit raw server messages', () => {
+  const diagnostics = new ThreadDiagnostics();
+  const messages = [{ id: 'a', kind: 'user', text: 'first' }, { id: 'b', kind: 'assistant', text: 'second' }];
+  const data = { providers: { mock: 2 },
+    servers: [{ server_name: 'docs', status: 'disconnected', tool_count: 0, reason: 'sensitive' }],
+    notices: [{ provider: 'mock', code: 'discovery_failed', cached: true, message: 'sensitive' }] };
+  diagnostics.update('a', data);
+  data.servers[0].status = 'reconnecting';
+  diagnostics.update('b', data);
+  diagnostics.update('b', data);
+  const rows = diagnostics.merge(messages);
+  assert.deepEqual(rows.map(row => row.kind), ['user', 'diagnostic', 'diagnostic', 'assistant']);
+  assert.match(rows[1].text, /cached models available/);
+  assert.match(rows[2].text, /reconnecting/);
+  assert.doesNotMatch(JSON.stringify(rows) + providerReport(data), /sensitive/);
+  data.servers[0].status = 'connected';
+  diagnostics.update('b', data);
+  assert.match(diagnostics.merge(messages).at(-1).text, /connected/);
+  diagnostics.clear();
+  assert.deepEqual(diagnostics.merge(messages), messages);
+});
 
 test('provider failures stay on the affected turn; cancellation and retries are not failed turns', () => {
   const history = [

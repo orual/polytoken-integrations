@@ -49,9 +49,11 @@ by Microsoft and contributors ([CC BY 4.0](https://creativecommons.org/licenses/
 Click or drag the position indicator at the right of the conversation to
 jump through the thread. The bottom tick resumes following new messages.
 
-Provider retries and cooldowns appear above the bottom bar. Failed turns
-stay in the transcript. The daemon sends detailed failure events live;
-after reopening a session, older turns may show only that they failed.
+Provider retries and cooldowns appear in the thread. Failed turns stay in
+the transcript. After reopening a session, older turns may show only that
+they failed. The editor also shows current provider discovery warnings,
+cached model availability, and MCP connection problems. These diagnostics
+stay in the editor and never become prompts.
 
 `polytoken.autoHideThoughts` controls provider-supplied thinking text and
 summaries in both main and subagent conversations. `whenDone` (default)
@@ -246,6 +248,17 @@ bottom bar, or use `/model`, `/facet`, `/reasoning`, or `/permissions`.
 Options come from the attached daemon. Reasoning levels appear only for
 models that offer them. Permission changes require confirmation and affect
 all clients of this session.
+
+Click **Ready** or **Working** in the bottom bar, or use `/inspect`, to
+inspect the session without changing your draft. Reports appear in the thread.
+Use `/plugins` for plugin status, `/lsp` for language servers and recent
+failures, and `/tools` for the active facet’s tool list. Filter tool names
+with `/tools file` or `/tools mcp__`.
+
+Use `/providers` for model counts and provider warnings. `/mcp` opens a
+server picker with connection status and tool counts. Select a server to
+manage it, or type `/mcp SERVER enable`, `disable`, `disconnect`, or
+`reconnect`. Changes require confirmation. Use `/tui` for MCP authentication.
 
 `/jobs` and `/subagents` open an activity picker. `/goal set TEXT` and
 `/goal resume` can start agent work. `/new` is an alias for `/clear`;

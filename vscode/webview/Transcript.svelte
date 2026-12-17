@@ -113,6 +113,8 @@
       {:else}
         <div class="notice" title={timestamp}>{label}{@render rewindButton(message)}</div>
       {/if}
+    {:else if message.kind === "diagnostic"}
+      <div class="diagnostic" class:warning={message.level === "warning"} class:failed={message.level === "error"} role="status">{message.text}</div>
     {:else if message.kind === "failure"}
       <div class="failure" title={timestamp} role="alert">{message.text}</div>
     {:else if message.kind === "notice"}
@@ -146,6 +148,9 @@
 </div>
 
 <style>
+  .diagnostic { margin: 5px 0 5px 24px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--vscode-descriptionForeground, #aaa); }
+  .diagnostic.warning { color: var(--vscode-editorWarning-foreground, #cca700); }
+  .diagnostic.failed { color: var(--vscode-errorForeground, #f48771); }
   .failure { margin: 5px 0 5px 24px; color: var(--vscode-errorForeground, #f48771); overflow-wrap: anywhere; }
   .thought { margin-left: 24px; padding-block: 3px; font-size: 11px; color: var(--vscode-descriptionForeground, #999); }
   .inline-thought { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; }

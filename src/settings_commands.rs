@@ -5,6 +5,7 @@
 
 use agent_client_protocol::v1::schema::SetSessionConfigOptionRequest;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use polytoken_core::commands::safe_segment;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -100,27 +101,20 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
         }
         "/mcp" => {
             ensure!(args.len() <= 2, "Usage: /mcp [server [enable|disable]]");
-            let state = daemon.get("/state").await?;
-            let servers = state["mcp_servers"]
-                .as_array()
-                .context("MCP server status unavailable")?;
             if args.len() < 2 {
+                let state = daemon.get("/state").await?;
+                let servers = state["mcp_servers"]
+                    .as_array()
+                    .context("MCP server status unavailable")?;
                 return render_mcp(servers, args.first().map(String::as_str));
             }
             let server = &args[0];
             let action = args[1].as_str();
-            ensure!(safe_segment(server), "Invalid MCP server name");
             ensure!(
                 matches!(action, "enable" | "disable"),
                 "Expected enable or disable"
             );
-            ensure!(
-                servers.iter().any(|s| s["server_name"] == *server),
-                "Unknown MCP server"
-            );
-            let path = format!("/mcp/{server}/{action}");
-            let (status, _) = daemon.control(Method::POST, &path, None).await?;
-            ensure!(status.is_success(), "MCP action failed ({status})");
+            polytoken_core::commands::change_mcp_server(daemon, server, action).await?;
             Ok(if action == "enable" {
                 format!("Enable requested for {server}; connection is asynchronous.")
             } else {
@@ -276,16 +270,6 @@ fn permission_mode(value: &str) -> Option<&'static str> {
         "bypass+" | "bypass_plus" => Some("bypass_plus"),
         _ => None,
     }
-}
-
-pub(crate) fn safe_segment(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 512
-        && value != "."
-        && value != ".."
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
 }
 
 fn render_choices(label: &str, option: &Value) -> Result<String> {
