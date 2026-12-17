@@ -40,6 +40,7 @@
     if (narrowWindow.matches) (open ? closeButton : toggle)?.focus();
   }
   let session = $state<SessionSnapshot | null>(null);
+  let connectionLost = $state<"retrying" | "offline">();
   let report = $state<Extract<HostMessage, { type: "report" }>>();
   let reportResult = $state("");
   let githubId = $state<string>();
@@ -354,16 +355,25 @@
         activity = message.activity;
         return;
       }
+      if (message.type === "disconnected") {
+        connectionLost = message.retrying ? "retrying" : "offline";
+        if (session) session.status = "disconnected";
+        streaming = [];
+        childStream = [];
+        compaction = undefined;
+        provider = undefined;
+        pending = { permissions: [], decisions: [], needsTui: false };
+        activity = { jobs: [], selectedHandle: null, detail: null, focus: { kind: "parent" } };
+        cancelling = false;
+        answering = [];
+        return;
+      }
       if (message.type === "error") {
         error = message.message;
-        if (message.action === "shell" || message.disconnected) runningShell = false;
+        if (message.action === "shell") runningShell = false;
         if (message.action === "attachFiles" || message.action === "pickFiles") uploading = "";
         if (message.action === "withdraw") withdrawing = false;
-        if (message.disconnected && session) {
-          session.status = "disconnected";
-          compaction = undefined;
-        }
-        if (sending && (message.action === "send" || message.disconnected)) {
+        if (sending && message.action === "send") {
           editDraft(submittedDraft);
           submittingDone();
         }
@@ -374,6 +384,7 @@
       if (session?.cwd !== message.session.cwd || session?.sourceControl?.kind !== message.session.sourceControl?.kind) {
         totals = undefined;
       }
+      connectionLost = undefined;
       session = message.session;
       if (session.providerWait || session.status === "idle") provider = session.providerWait;
       if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
@@ -407,7 +418,7 @@
 {/snippet}
 
 {#if report}
-  <Feedback initial={report} result={reportResult} disconnected={session?.status === "disconnected"}
+  <Feedback initial={report} result={reportResult} disconnected={!!connectionLost}
     close={() => report = undefined}
     share={(action, text) => {
       reportResult = "";
@@ -468,7 +479,7 @@
         }}>
           <div class="thread-content" class:welcome={firstMessage} bind:clientHeight={contentHeight}>
           {#if !session}
-            <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>Connecting your session</h2></div>
+            <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>{connectionLost === "offline" ? "Session disconnected" : "Connecting your session"}</h2></div>
           {:else if firstMessage}
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
@@ -522,7 +533,13 @@
 
       <div class="input-area">
         <div class="notices">
-        {#if session?.queue}
+        {#if connectionLost === "offline"}
+          <div class="error" role="alert">
+            <span>Couldn’t reconnect. Check that the session is running.</span>
+            <button class="terminal-button" onclick={() => vscode.postMessage({ type: "reconnect" })}>Retry</button>
+          </div>
+        {/if}
+        {#if session?.queue && !connectionLost}
           {@const queue = session.queue}
           <section class="queue" aria-label="Queued messages">
             <div class="section-heading">
@@ -614,8 +631,8 @@
 
   <footer class="composer-footer" inert={drawer}>
           <button class="state" title="Inspect session" class:busy={session?.status === "busy"} class:offline={session?.status === "disconnected"}
-            disabled={!session} onclick={() => vscode.postMessage({ type: "inspectSession" })}>
-            <span class="status-dot"></span><span role="status">{session ? statusLabels[session.status] : "Connecting"}</span>
+            disabled={!session && !connectionLost} onclick={() => vscode.postMessage({ type: "inspectSession" })}>
+            <span class="status-dot"></span><span role="status">{connectionLost === "retrying" ? "Reconnecting…" : connectionLost ? "Disconnected" : session ? statusLabels[session.status] : "Connecting"}</span>
           </button>
           {#if session?.autoHandoffActive}
             <span class="auto-handoff" title="Plan handoffs skip review. Use /auto-handoff off to disable.">Auto-handoff</span>

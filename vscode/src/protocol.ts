@@ -132,9 +132,11 @@ export type HostMessage =
   | { type: "stream"; handle?: string; part: StreamPart | null }
   | { type: "activity"; activity: Activity }
   | { type: "snapshot"; session: SessionSnapshot }
-  | { type: "error"; message: string; disconnected?: boolean; action?: string };
+  | { type: "disconnected"; retrying: boolean }
+  | { type: "error"; message: string; action?: string };
 
 export type WebviewMessage =
+  | { type: "reconnect" }
   | { type: "shareReport"; action: ReportAction; text: string }
   | { type: "shell"; command: string; shared: boolean }
   | { type: "deleteTodo"; id: number }
@@ -257,8 +259,9 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
   }
   if (value.type === "activity" && record(value.activity) && Array.isArray(value.activity.jobs) &&
       record(value.activity.focus)) return { type: "activity", activity: value.activity as unknown as Activity };
+  if (value.type === "disconnected") return { type: "disconnected", retrying: value.retrying === true };
   if (value.type === "error") return typeof value.message === "string" ?
-    { type: "error", message: value.message, disconnected: value.disconnected === true,
+    { type: "error", message: value.message,
       action: typeof value.action === "string" ? value.action : undefined } : null;
   if (value.type !== "snapshot" || !record(value.session)) return null;
   const s = value.session;

@@ -94,6 +94,12 @@ still targets the current turn. Use **Withdraw newest** to bring the most
 recent queued message and its images back for editing. If another client
 changes the queue first, check the refreshed list before trying again.
 Closing the tab detaches without stopping the daemon.
+If the event stream drops, the tab retries the same live session with
+increasing delays. Drafts and attachments stay in the tab. After reconnecting,
+the extension reloads history and pending approvals without resending prompts
+or commands. If automatic retries stop, click **Retry**. To resume a stopped
+daemon, close the tab and reopen the session from the sidebar.
+
 Use **Open TUI** to attach to the same session in a terminal for controls
 outside the editor. Only one TUI can attach at a time. If VS Code warns
 that another TUI is attached, detach it in the other terminal and retry.
