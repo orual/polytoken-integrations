@@ -1,15 +1,16 @@
 <script lang="ts">
-  import type { AutoHideThoughts, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
+  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
   import { SvelteSet } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
   import { visible } from "./highlight";
   import { toolText } from "./toolText";
+  import { disclosure, recentToolsStart } from "./disclosure";
   import Markdown from "./Markdown.svelte";
   import Diff from "./Diff.svelte";
   import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
 
-  let { messages, streaming, openFile, githubId, model, models, rewind, copy, autoHideThoughts, promptImages,
+  let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
     previews, previewAttachment, openAttachment, searching = false }: {
     searching?: boolean;
     previews?: Record<string, string>;
@@ -17,7 +18,7 @@
     openAttachment?: (path: string) => void;
     copy?: (text: string) => void;
     promptImages?: Record<string, string[]>;
-    autoHideThoughts: AutoHideThoughts;
+    transcriptSettings: TranscriptSettings;
     rewind?: (messageId: string) => void;
     model?: string;
     models?: { value: string; label: string }[];
@@ -28,6 +29,8 @@
   } = $props();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
   const expanded = new SvelteSet<string>();
+  const autoHideThoughts = $derived(transcriptSettings.autoHideThoughts);
+  const recentFrom = $derived(recentToolsStart(messages));
   const avatarRows = $derived.by(() => {
     const rows = new Set<number>();
     let previous: number | undefined;
@@ -119,11 +122,13 @@
     {:else if message.kind === "shell"}
       <div class="shell-row" class:opening={avatarRows.has(index)}>
         {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
-        <Terminal run={message} />
+        <Terminal run={message} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
+          message.source === "Agent" && message.status !== "Running"} />
       </div>
     {:else if message.kind === "tool"}
       {@const hasDiff = !!message.diff}
-      <details class="tool" data-message-id={message.id} data-edit-call={message.editCallId} open={hasDiff} class:failed={message.status === "Failed"}
+      <details class="tool" data-message-id={message.id} data-edit-call={message.editCallId}
+        use:disclosure={hasDiff && (!transcriptSettings.autoCollapseEdits || index >= recentFrom)} class:failed={message.status === "Failed"}
         ontoggle={event => {
           if (!hasDiff && event.currentTarget.open) expanded.add(message.id);
           else expanded.delete(message.id);

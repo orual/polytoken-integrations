@@ -10,7 +10,7 @@
 
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, type AttachmentInfo, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
+  import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, transcriptDefaults, type AttachmentInfo, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import Navigation from "./Navigation.svelte";
   import { findRanges, revealMatch } from "./transcriptFind";
@@ -93,7 +93,7 @@
   let submittedDraft = "";
   let cancelling = $state(false);
   let streaming = $state<StreamPart[]>([]);
-  let autoHideThoughts = $state<AutoHideThoughts>("whenDone");
+  let transcriptSettings = $state(transcriptDefaults);
   let firstMessage = $derived(session?.status === "idle" && !session.messages.length && !streaming.length && !sending && !compaction?.text);
   let childStream = $state<StreamPart[]>([]);
   let answering = $state<string[]>([]);
@@ -245,6 +245,7 @@
         void tick().then(() => {
           const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
           if (!row) return;
+          if (row instanceof HTMLDetailsElement) row.open = true;
           const [match] = findRanges(row, message.query);
           if (match) revealMatch(match, transcript);
           else row.scrollIntoView({ block: "center" });
@@ -308,8 +309,8 @@
         provider = message.notice;
         return;
       }
-      if (message.type === "thoughtSettings") {
-        autoHideThoughts = message.mode;
+      if (message.type === "transcriptSettings") {
+        transcriptSettings = message.settings;
         return;
       }
       if (message.type === "showActivity") {
@@ -529,7 +530,7 @@
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
             {@const revision = session.historyRevision}
-            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages} {searching}
+            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               rewind={session.status === "idle" && revision && !sending
@@ -779,7 +780,7 @@
           </ul>
         {/if}
       </section>
-      <Monitor {...activity} {childStream} {openFile} {autoHideThoughts} models={settings.model?.options}
+      <Monitor {...activity} {childStream} {openFile} {transcriptSettings} models={settings.model?.options}
         onstop={handle => vscode.postMessage({ type: "stopJob", handle })}
         onvisible={handles => vscode.postMessage({ type: "visibleJobs", handles })}
         revealAgent={handle => vscode.postMessage({ type: "revealAgent", handle })}

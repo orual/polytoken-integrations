@@ -104,6 +104,14 @@ export interface SessionSnapshot {
 
 export interface StreamPart { kind: "thought" | "text"; text: string }
 export type AutoHideThoughts = "always" | "whenDone" | "never";
+export interface TranscriptSettings {
+  autoHideThoughts: AutoHideThoughts;
+  autoCollapseShell: boolean;
+  autoCollapseEdits: boolean;
+}
+export const transcriptDefaults: TranscriptSettings = {
+  autoHideThoughts: "whenDone", autoCollapseShell: true, autoCollapseEdits: false,
+};
 export type ReportAction = "copy" | "upstream";
 
 export interface SnapshotMessage {
@@ -138,7 +146,7 @@ export type HostMessage =
   | { type: "recalled"; text?: string }
   | { type: "sent"; queued: boolean }
   | { type: "provider"; notice?: ProviderNotice }
-  | { type: "thoughtSettings"; mode: AutoHideThoughts }
+  | { type: "transcriptSettings"; settings: TranscriptSettings }
   | { type: "showActivity" }
   | { type: "compaction"; text: string; active: boolean; id?: string }
   | { type: "rewound"; text?: string }
@@ -246,8 +254,13 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
     if (!record(notice) || typeof notice.text !== "string" || (notice.level !== "error" && notice.level !== "warning")) return null;
     return { type: "provider", notice: { level: notice.level, text: notice.text } };
   }
-  if (value.type === "thoughtSettings" && (value.mode === "always" || value.mode === "whenDone" || value.mode === "never")) {
-    return { type: "thoughtSettings", mode: value.mode };
+  if (value.type === "transcriptSettings" && record(value.settings)) {
+    const { autoHideThoughts, autoCollapseShell, autoCollapseEdits } = value.settings;
+    if ((autoHideThoughts === "always" || autoHideThoughts === "whenDone" || autoHideThoughts === "never") &&
+        typeof autoCollapseShell === "boolean" && typeof autoCollapseEdits === "boolean") {
+      return { type: "transcriptSettings", settings: { autoHideThoughts, autoCollapseShell, autoCollapseEdits } };
+    }
+    return null;
   }
   if (value.type === "showActivity") return { type: "showActivity" };
   if (value.type === "compaction" && typeof value.text === "string" && typeof value.active === "boolean" && optionalString(value.id)) {

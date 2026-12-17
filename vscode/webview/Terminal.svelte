@@ -2,9 +2,11 @@
   import type { ShellEntry } from "../src/shell";
   import Highlight from "./Highlight.svelte";
   import { ansiRuns } from "./ansi";
+  import { disclosure } from "./disclosure";
 
-  let { run, stdout, stderr, follow = () => {} }: {
+  let { run, stdout, stderr, collapsed = false, follow = () => {} }: {
     run?: ShellEntry;
+    collapsed?: boolean;
     stdout?: string;
     stderr?: string;
     follow?: (node: HTMLElement) => void | { destroy: () => void };
@@ -30,7 +32,7 @@
 {/snippet}
 
 {#if run}
-  <details class="terminal" open>
+  <details class="terminal" use:disclosure={!collapsed}>
     <summary title={run.command}>
       <span class="command"><Highlight language="bash" source={run.command} /></span>
       <span class="meta">

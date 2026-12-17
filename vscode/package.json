@@ -50,6 +50,16 @@
           "default": "whenDone",
           "description": "When to collapse provider-supplied thought blocks in conversations and subagents. Individual blocks can still be toggled."
         },
+        "polytoken.autoCollapseShell": {
+          "type": "boolean",
+          "default": true,
+          "description": "Collapse finished agent shell commands after two more tool calls. Commands you ran yourself stay open."
+        },
+        "polytoken.autoCollapseEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Collapse file edit previews after two more tool calls."
+        },
         "polytoken.githubAvatar": {
           "type": "boolean",
           "scope": "application",

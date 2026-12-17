@@ -12,7 +12,7 @@ import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot, type ToolEntry } from "./protocol";
+import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type ToolEntry } from "./protocol";
 import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
@@ -103,7 +103,7 @@ export class Conversation {
           this.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
           if (this.snapshot) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
         }
-        if (event.affectsConfiguration("polytoken.autoHideThoughts")) this.sendThoughtSettings();
+        if (Object.keys(transcriptDefaults).some(key => event.affectsConfiguration(`polytoken.${key}`))) this.sendTranscriptSettings();
         if (event.affectsConfiguration("polytoken.diffBase") || event.affectsConfiguration("polytoken.diffTrunk")) {
           this.refreshTotals();
         }
@@ -404,9 +404,13 @@ export class Conversation {
     this.send({ type: "error", message: String(error), action });
   }
 
-  private sendThoughtSettings() {
-    const mode = vscode.workspace.getConfiguration("polytoken").get<AutoHideThoughts>("autoHideThoughts", "whenDone");
-    this.send({ type: "thoughtSettings", mode });
+  private sendTranscriptSettings() {
+    const config = vscode.workspace.getConfiguration("polytoken");
+    this.send({ type: "transcriptSettings", settings: {
+      autoHideThoughts: config.get("autoHideThoughts", transcriptDefaults.autoHideThoughts),
+      autoCollapseShell: config.get("autoCollapseShell", transcriptDefaults.autoCollapseShell),
+      autoCollapseEdits: config.get("autoCollapseEdits", transcriptDefaults.autoCollapseEdits),
+    } });
   }
 
   private async sendAvatar() {
@@ -965,7 +969,7 @@ export class Conversation {
         this.imageKey = undefined;
         this.historyTotal = undefined;
         if (this.compaction) this.send(this.compaction);
-        this.sendThoughtSettings();
+        this.sendTranscriptSettings();
         void this.sendAvatar();
         this.sendNotesStatus();
         this.send({ type: "draftRecovery", key: this.draft.recoveryKey });

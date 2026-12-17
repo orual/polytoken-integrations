@@ -1,15 +1,15 @@
 <script lang="ts">
   import { running, type Activity, type MonitorJob } from "../src/monitor";
-  import type { AutoHideThoughts, StreamPart, ToolLocation } from "../src/protocol";
+  import type { TranscriptSettings, StreamPart, ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import Terminal from "./Terminal.svelte";
   import Changes from "./Changes.svelte";
   import { tick } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
 
-  let { jobs, selectedHandle, detail, stopping, onstop, oninspect, childStream, openFile, revealAgent, onvisible, models, autoHideThoughts }: Activity & {
+  let { jobs, selectedHandle, detail, stopping, onstop, oninspect, childStream, openFile, revealAgent, onvisible, models, transcriptSettings }: Activity & {
     onstop: (handle: string) => void;
-    autoHideThoughts: AutoHideThoughts;
+    transcriptSettings: TranscriptSettings;
     models?: { value: string; label: string }[];
     onvisible: (handles: string[]) => void;
     revealAgent: (handle: string) => void;
@@ -136,13 +136,13 @@
         {:else}
           {#if activeDetail.earlierEdit}
             <div class="section-heading">Earlier edit</div>
-            <Transcript messages={[activeDetail.earlierEdit]} streaming={[]} {openFile} model={selected.model} {models} {autoHideThoughts} />
+            <Transcript messages={[activeDetail.earlierEdit]} streaming={[]} {openFile} model={selected.model} {models} {transcriptSettings} />
           {/if}
           <Changes changes={activeDetail.changes} {openFile}
             expanded={changeVisibility.get(selected.handle)}
             onexpand={open => changeVisibility.set(selected.handle, open)} />
           <div class="child-log" use:followTail>
-            <Transcript messages={activeDetail.messages} streaming={childStream} {openFile} model={selected.model} {models} {autoHideThoughts} />
+            <Transcript messages={activeDetail.messages} streaming={childStream} {openFile} model={selected.model} {models} {transcriptSettings} />
           </div>
         {/if}
       </div>

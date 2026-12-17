@@ -98,6 +98,13 @@ block collapsed and `never` starts every block expanded. Short, single-line
 summaries appear beside the duration unless you choose `always`. Click a
 longer block to toggle it. If the provider supplies only timing, the row has no body.
 
+After two more agent tool calls, finished shell commands collapse to their
+command and status, including failed commands. Click a command to expand
+it. Running commands and commands you ran yourself stay open. Set
+`polytoken.autoCollapseShell` to `false` to keep agent commands open, or
+`polytoken.autoCollapseEdits` to `true` to fold file edits on the same
+schedule. Each subagent counts its own tool calls.
+
 The bottom bar shows the
 main agent’s working directory, branch or jj change ID, and remaining context.
 Hover over the path or context percentage for the full path or token counts.
