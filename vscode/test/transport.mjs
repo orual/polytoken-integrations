@@ -7,23 +7,46 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-test('lost prompt receipts are ambiguous and detaching releases a blocked shell', { timeout: 15_000 }, async t => {
+test('lost prompt receipts, operation replay and detaching a blocked shell', { timeout: 15_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'polytoken-transport-'));
   const path = process.env.PATH;
   const shellStarted = Promise.withResolvers();
   const prompts = [];
+  const sync = { version: 1, daemon_epoch: 'epoch' };
+  let syncReads = 0;
   const server = http.createServer(async (req, res) => {
     if (req.url === '/health') return res.end('{"session_id":"fixture"}');
     if (req.url === '/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       return res.write(':\n\n');
     }
-    if (req.url === '/sync') return res.end('{"version":1}');
+    if (req.url === '/sync') {
+      syncReads++;
+      return res.end(JSON.stringify(sync));
+    }
     let body = '';
     for await (const chunk of req) body += chunk;
     if (req.url === '/prompt') {
-      prompts.push(JSON.parse(body).content);
-      return res.destroy();
+      const { content, operation_context } = JSON.parse(body);
+      prompts.push(body);
+      if (content === 'rejected') return res.writeHead(422).end();
+      if (prompts.at(-2) !== body) {
+        if (content === 'truncated') {
+          res.writeHead(202, { 'content-length': 100, connection: 'close' });
+          return res.end('{');
+        }
+        return res.destroy();
+      }
+      if (content === 'expired') return res.writeHead(409).end();
+      if (content === 'lost twice') return res.destroy();
+      res.writeHead(202).end(JSON.stringify({
+        session_id: 'fixture', prompt_id: 'accepted', queued_item: content === 'queued' ? { id: 'item' } : null,
+        operation_result: {
+          daemon_epoch: 'epoch', window_id: 'window', status: 'completed',
+          operation: content === 'mismatch' ? 'unrelated' : operation_context?.operation,
+        },
+      }));
+      return;
     }
     if (req.url === '/local-shell') return shellStarted.resolve();
     res.writeHead(404).end();
@@ -49,7 +72,23 @@ test('lost prompt receipts are ambiguous and detaching releases a blocked shell'
   const session = await native.reconnectSession(root, 'fixture');
   try {
     await assert.rejects(session.sendMessage('only once', '[]'), /Delivery unknown/);
-    assert.deepEqual(prompts, ['only once']);
+    assert.equal(prompts.length, 1);
+    sync.operation_window = { window_id: 'window', token: 'signed', expires_at: '2099-01-01T00:00:00Z' };
+    await assert.rejects(session.sendMessage('rejected'), /422/);
+    assert.equal(prompts.length, 2);
+    for (const text of ['queued', 'truncated', 'expired', 'mismatch', 'lost twice']) {
+      const before = prompts.length;
+      const sending = session.sendMessage(text, '[{"media_type":"image/png","data":"fixture"}]');
+      if (text === 'queued' || text === 'truncated') assert.equal(await sending, text === 'queued');
+      else await assert.rejects(sending, /Delivery unknown/);
+      assert.equal(prompts.length, before + 2);
+      assert.equal(prompts[before], prompts[before + 1]);
+      const { operation_context, images } = JSON.parse(prompts[before]);
+      assert.ok(operation_context.operation);
+      assert.equal(operation_context.window, 'signed');
+      assert.equal(images[0].data, 'fixture');
+    }
+    assert.equal(syncReads, 7, 'recovery must not obtain a fresh operation window');
     const shell = session.localShell('long command', false);
     await shellStarted.promise;
     session.detach();

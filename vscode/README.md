@@ -51,7 +51,7 @@ A few controls and shortcuts are tailored to the editor:
 
 Open tabs keep draft text, attachments, and selected code across window reloads. If the daemon stops responding, the tab tries to reconnect and reloads history and pending approvals. **Retry** looks for a running daemon. **Resume session** can also start a stopped daemon and run the project's startup hooks.
 
-The extension never resends a prompt automatically. If you see **Delivery unknown**, check the transcript and queue before sending the recovered draft again.
+If the connection drops while sending a message, the conversation editor can retry once with the same operation ID. This lets the daemon return its original receipt without adding a duplicate message. The editor never retries with a new ID or on a daemon that lacks this protection. If you see **Delivery unknown**, check the transcript and queue before sending the recovered draft again.
 
 ## Reviewing code and plans
 

@@ -227,6 +227,11 @@ pub struct Daemon {
     health: Value,
 }
 
+enum ReceiptPolicy {
+    Once,
+    RecoverPrompt,
+}
+
 impl LiveSession {
     pub async fn list() -> Result<Vec<Self>> {
         let output = Command::new("polytoken")
@@ -537,15 +542,29 @@ impl Daemon {
     }
 
     pub async fn prompt(&self, body: Value, snapshot: Value) -> Result<Value> {
-        self.post_synced("/prompt", body, snapshot).await
+        // A delayed retry could queue a prompt that requires an independent turn.
+        self.post_synced("/prompt", body, snapshot, ReceiptPolicy::Once)
+            .await
     }
 
     pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
         // A human may take longer to answer than the daemon's operation window.
-        self.post_synced(path, body, self.get("/sync").await?).await
+        let policy = if path == "/prompt" {
+            ReceiptPolicy::RecoverPrompt
+        } else {
+            ReceiptPolicy::Once
+        };
+        self.post_synced(path, body, self.get("/sync").await?, policy)
+            .await
     }
 
-    async fn post_synced(&self, path: &str, mut body: Value, snapshot: Value) -> Result<Value> {
+    async fn post_synced(
+        &self,
+        path: &str,
+        mut body: Value,
+        snapshot: Value,
+        policy: ReceiptPolicy,
+    ) -> Result<Value> {
         ensure!(
             snapshot["version"] == 1,
             "Unrecognized Polytoken sync protocol"
@@ -564,17 +583,39 @@ impl Daemon {
         } else {
             "Daemon response lost. Check Polytoken before retrying"
         };
-        let response = self
-            .request(Method::POST, path)
-            .json(&body)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .context(unconfirmed)?;
-        let status = response.status();
-        ensure!(!status.is_server_error(), "{unconfirmed} ({status})");
-        ensure!(status.is_success(), "Daemon returned {status}");
-        let bytes = response.bytes().await.context(unconfirmed)?;
+        // A lost receipt can only be recovered with the original signed window,
+        // epoch, operation ID and payload. Never re-sync or fall back to legacy.
+        let recover = !window.is_null() && matches!(policy, ReceiptPolicy::RecoverPrompt);
+        let mut replay = false;
+        let (status, bytes) = loop {
+            let response = self
+                .request(Method::POST, path)
+                .json(&body)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await;
+            let error = match response {
+                Ok(response) => {
+                    let status = response.status();
+                    if !status.is_success() {
+                        ensure!(
+                            !replay && !status.is_server_error(),
+                            "{unconfirmed} ({status})"
+                        );
+                        bail!("Daemon returned {status}");
+                    }
+                    match response.bytes().await {
+                        Ok(bytes) => break (status, bytes),
+                        Err(error) => error,
+                    }
+                }
+                Err(error) => error,
+            };
+            if !recover || replay || error.is_connect() {
+                return Err(error).context(unconfirmed);
+            }
+            replay = true;
+        };
         // Plugin-owned questions can still return an empty 200 with an operation context.
         if path.starts_with("/interrogative/") && status == 200 && bytes.is_empty() {
             return Ok(Value::Null);
@@ -587,7 +628,7 @@ impl Daemon {
                     && result["window_id"] == window["window_id"]
                     && result["daemon_epoch"] == snapshot["daemon_epoch"]
                     && result["status"] == "completed",
-                "Daemon did not confirm operation; check Polytoken before retrying"
+                "{unconfirmed}: daemon did not confirm operation"
             );
         }
         Ok(reply)
