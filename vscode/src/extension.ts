@@ -123,6 +123,39 @@ export function activate(context: vscode.ExtensionContext) {
     attribution,
     review,
     plans,
+    vscode.commands.registerCommand("polytoken.installCommentPlugin", async () => {
+      const folder = await chooseProject();
+      if (!folder) return;
+      const project = folder.uri.fsPath;
+      const version = context.extension.packageJSON.version;
+      const source = await vscode.window.showQuickPick([
+        { label: `Download from GitHub Release vscode-v${version}`, local: false },
+        { label: "Choose a signed package on the workspace host…", local: true },
+      ], { title: `Install Polytoken comment plugin · ${folder.name}` });
+      if (!source) return;
+      const file = source.local ? (await vscode.window.showOpenDialog({
+        title: "Select signed comment plugin", defaultUri: folder.uri, canSelectMany: false,
+        filters: { "Polytoken plugin": ["pt-plugin"] },
+      }))?.[0] : undefined;
+      if (source.local && !file) return;
+      const choice = await vscode.window.showInformationMessage("Install the comment plugin for this project?", {
+        modal: true, detail: `${project}\n\nPolytoken will verify the signature using your existing publisher trust settings. No settings or approvals will change.`,
+      }, "Install", "Replace Existing");
+      if (!choice) return;
+      const { install } = require("./install.cjs");
+      try {
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+          title: "Verifying and installing the Polytoken comment plugin…" },
+        () => install(version, project, file?.fsPath, choice === "Replace Existing"));
+      } catch (error) {
+        const help = "Setup instructions";
+        if (await vscode.window.showErrorMessage(`Comment plugin: ${error}`, help) === help) {
+          await vscode.env.openExternal(vscode.Uri.parse("https://github.com/orual/polytoken-integrations/tree/main/plugins/comment"));
+        }
+        return;
+      }
+      void vscode.window.showInformationMessage("Comment plugin installed. Start a session or run /daemon-reload, approve the plugin, and enable plugin__comment__reply in your facet.");
+    }),
     vscode.commands.registerCommand("polytoken.sendSelection", () => selectionAction("send")),
     vscode.commands.registerCommand("polytoken.addContext", () => selectionAction("attach")),
     vscode.commands.registerCommand("polytoken.removeAttachment", (item?: { sessionId: string; attachmentId: number }) => {

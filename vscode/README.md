@@ -232,6 +232,11 @@ run **Polytoken: Submit File Review** from the Command Palette.
 Busy agents queue feedback. Plan comments stay with
 the plan and use the [plan review workflow](#questions-and-plan-review).
 
+For inline replies, [configure the trusted publisher](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment)
+and run **Polytoken: Install Comment Plugin…**. Choose the project and
+either download the matching release or select a signed package on the
+workspace host. The command leaves trust settings and approvals unchanged.
+
 If the destination tab is open and its active facet exposes
 `plugin__comment__reply`, the preview includes a comment ID for each note.
 The agent can use the optional `comment` plugin to reply beside the selection.
@@ -510,8 +515,9 @@ and select a completed run. Download the artifact for the workspace host:
 `linux-arm64` for ARM Linux. The Linux packages target glibc.
 
 Maintainers can select **Run workflow** and choose a branch or tag. Builds
-run only on request. Check **Create a draft GitHub Release** to collect all
-three packages and `SHA256SUMS` in a draft after the builds pass. The tag
+run only on request. Only runs on `main` sign and verify the optional
+comment plugin. On `main`, check **Create a draft GitHub Release** to collect
+all three VSIXs, `comment.signed.pt-plugin`, and `SHA256SUMS` in a draft. The tag
 is `vscode-v<version>` from `vscode/package.json`. Review the draft and
 publish it separately. This workflow never publishes to the Marketplace.
 

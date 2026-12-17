@@ -1,0 +1,5 @@
+{
+  "plugin_name": "comment",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "identity": "https://github.com/orual/polytoken-integrations/.github/workflows/vsix.yml@refs/heads/main"
+}

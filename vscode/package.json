@@ -98,6 +98,7 @@
       }
     },
     "commands": [
+      { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
       { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(symbol-color)", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
       { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Originating Session", "category": "Polytoken" },
@@ -208,7 +209,7 @@
   "scripts": {
     "native": "napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
     "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",
-    "build": "npm run native && npm run check && tsc && vite build",
+    "build": "npm run native && npm run check && tsc && vite build && cp ../plugins/comment/install.cjs ../plugins/comment/publisher.json dist/",
     "test": "node --experimental-strip-types --test test/*.mjs webview/*.test.mjs",
     "package": "npm run build && node package.mjs"
   },

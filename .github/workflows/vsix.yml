@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_release:
-        description: Create a draft GitHub Release with the VSIX files and checksums
+        description: Draft a release from main with VSIX files, the signed comment plugin, and checksums
         type: boolean
         default: false
 
@@ -12,6 +12,26 @@ permissions:
   contents: read
 
 jobs:
+  plugin:
+    name: Build and sign comment plugin
+    if: github.repository == 'orual/polytoken-integrations' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, sign with GitHub OIDC, and verify the publisher offline
+        working-directory: plugins/comment
+        run: bash ci.sh sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: plugins/comment/dist/comment.signed.pt-plugin
+          archive: false
+          if-no-files-found: error
+
   build:
     name: Build ${{ matrix.target }}
     strategy:
@@ -42,7 +62,7 @@ jobs:
       - run: npm ci
       - run: npm run package
       - name: Run tests that don't require a daemon or jj
-        run: node --experimental-strip-types --test test/{attachments,diff,feedback,focus,protocol,reconnect,review}.mjs webview/*.test.mjs
+        run: node --experimental-strip-types --test test/{attachments,attribution,diff,feedback,focus,plugin,protocol,reconnect,review}.mjs webview/*.test.mjs
       - name: Verify packaged native module and webview
         env:
           TARGET: ${{ matrix.target }}
@@ -52,6 +72,8 @@ jobs:
           cd "$RUNNER_TEMP/package"
           grep -F "TargetPlatform=\"$TARGET\"" extension.vsixmanifest
           test -s extension/dist/extension.js
+          test -s extension/dist/install.cjs
+          test -s extension/dist/publisher.json
           test -s extension/dist/webview/session.js
           test -s extension/dist/webview/session.css
           node -e 'require("./extension/native/polytoken.node")'
@@ -63,12 +85,16 @@ jobs:
 
   release:
     name: Draft GitHub Release
-    needs: build
+    needs: [build, plugin]
     if: inputs.draft_release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comment.signed.pt-plugin
+          skip-decompress: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: polytoken-*.vsix
@@ -80,11 +106,13 @@ jobs:
         shell: bash
         run: |
           version=$(unzip -p polytoken-linux-x64-*.vsix extension/package.json | jq -er .version)
-          files=(polytoken-{darwin-arm64,linux-x64,linux-arm64}-"$version".vsix)
+          files=(polytoken-{darwin-arm64,linux-x64,linux-arm64}-"$version".vsix comment.signed.pt-plugin)
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "vscode-v$version" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "Polytoken for VS Code $version" \
             --notes 'Choose the VSIX for the machine hosting your workspace. Install Polytoken separately on that machine.
+
+          For inline replies, follow the [optional comment plugin instructions](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment).
 
           Maintained by orual. [Report extension bugs](https://github.com/orual/polytoken-integrations/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).'

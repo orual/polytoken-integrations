@@ -4,6 +4,8 @@
   nodejs,
   npmHooks,
   fetchNpmDeps,
+  pkg-config,
+  sqlite,
 }: let
   manifest = builtins.fromJSON (builtins.readFile ./package.json);
   id = "${manifest.publisher}.${manifest.name}";
@@ -19,6 +21,8 @@ in
         ../crates
         ../src
         ../LICENSE
+        ../plugins/comment/install.cjs
+        ../plugins/comment/publisher.json
         ./package.json
         ./package-lock.json
         ./tsconfig.json
@@ -31,7 +35,8 @@ in
       ];
     };
     cargoLock.lockFile = ../Cargo.lock;
-    nativeBuildInputs = [nodejs npmHooks.npmConfigHook];
+    nativeBuildInputs = [nodejs npmHooks.npmConfigHook pkg-config];
+    buildInputs = [sqlite];
     npmRoot = "vscode";
     npmDeps = fetchNpmDeps {
       name = "polytoken-vscode-npm-deps";
