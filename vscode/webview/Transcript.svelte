@@ -94,7 +94,7 @@
       <div class="reasoning">{text}</div>
     </details>
   {:else}
-    <span title="The provider did not supply display text.">{label}</span>
+    <span title="No reasoning text returned by the provider.">{label}</span>
   {/if}
 {/snippet}
 

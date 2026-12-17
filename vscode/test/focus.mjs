@@ -41,8 +41,8 @@ const vscode = {
     },
   },
   window: {
-    showInformationMessage: async text => { prompts.push(text); },
-    showWarningMessage: async text => { prompts.push(text); return answer; },
+    showInformationMessage: async (_text, options) => { prompts.push({ kind: 'info', modal: Boolean(options?.modal) }); },
+    showWarningMessage: async (_text, options) => { prompts.push({ kind: 'warning', modal: Boolean(options?.modal) }); return answer; },
   },
   extensions: { getExtension: () => undefined },
   commands: { executeCommand: async (command, uri) => { reveals.push({ command, uri }); } },
@@ -71,7 +71,7 @@ test('workspace following validates paths, preserves roots, and asks before rest
   assert.equal(updates.length, 0, 'automatic following must not restart a single-folder host');
   answer = undefined;
   await focus.suggest();
-  assert.match(prompts.at(-1), /restart/);
+  assert.deepEqual(prompts.at(-1), { kind: 'warning', modal: true });
   assert.equal(updates.length, 0, 'dismissing confirmation must not alter roots');
   answer = 'Add Folder';
   await focus.suggest();
@@ -80,8 +80,12 @@ test('workspace following validates paths, preserves roots, and asks before rest
   vscode.workspace.workspaceFolders = [folder(project), folder(linked)];
   listener();
   focus.clear();
+  const revealsBefore = reveals.length;
+  const updatesBefore = updates.length;
   await focus.suggest();
-  assert.match(prompts.at(-1), /No focused/);
+  assert.deepEqual(prompts.at(-1), { kind: 'info', modal: false });
+  assert.equal(reveals.length, revealsBefore);
+  assert.equal(updates.length, updatesBefore);
 });
 
 test('automatic follow leaves the session tree visible, but explicit reveal opens Explorer', async t => {

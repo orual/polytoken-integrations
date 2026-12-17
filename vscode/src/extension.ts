@@ -148,9 +148,9 @@ export function activate(context: vscode.ExtensionContext) {
       const choice = await vscode.window.showWarningMessage(source.unsigned ?
         "Install the unsigned comment plugin preview?" : "Install the signed comment plugin?", {
         modal: true, detail: `${project}\n\n` + (source.unsigned ?
-          "A checksum checks the file, not the publisher. Loading it requires plugin_trust.allow_unsigned_local: true for ALL projects on this host under your account. Approve only the expected comment plugin with zero host capabilities." :
+          "A checksum verifies the file, not the publisher. Loading it requires enabling unsigned local plugins in your user config (which applies to all projects on this host). Approve only the comment plugin with zero host capabilities." :
           "Polytoken will verify the signature using your existing publisher trust settings.") +
-          "\n\nNo settings or approvals will change.",
+          "\n\nYour existing trust settings and approvals will stay unchanged.",
       }, "Install", "Replace Existing");
       if (!choice) return;
       try {
@@ -164,7 +164,7 @@ export function activate(context: vscode.ExtensionContext) {
         }
         return;
       }
-      void vscode.window.showInformationMessage("Comment plugin installed. Start a session or run /daemon-reload, approve the plugin, and enable plugin__comment__reply in your facet.");
+      void vscode.window.showInformationMessage("Comment plugin installed. Start a session or run /daemon-reload, approve the plugin, and add plugin__comment__reply to your facet.");
     }),
     vscode.commands.registerCommand("polytoken.sendSelection", () => selectionAction("send")),
     vscode.commands.registerCommand("polytoken.addContext", () => selectionAction("attach")),

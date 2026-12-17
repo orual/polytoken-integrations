@@ -53,7 +53,7 @@ export function inspectionReport(section: "tools" | "plugins" | "lsp", raw: stri
   const field = (value: unknown) => typeof value === "string" ? value.replace(/\s+/g, " ").slice(0, 200) : "unknown";
   const lines: string[] = [];
   if (section === "plugins") {
-    if (!data.plugins.length) return "No published plugins.";
+    if (!data.plugins.length) return "No loaded plugins.";
     lines.push(`Plugins · ${data.plugins.length}`);
     for (const plugin of data.plugins) {
       lines.push(`${field(plugin.name)} ${field(plugin.version)} · ${field(plugin.state)} · ${plugin.tool_names.length} tools · ${plugin.skill_count} skills · ${plugin.facet_count} facets · ${plugin.subagent_count} subagents`);
@@ -69,7 +69,7 @@ export function inspectionReport(section: "tools" | "plugins" | "lsp", raw: stri
       const names = data[key].map((server: { server_id: string }) => field(server.server_id));
       if (names.length) lines.push(`${key === "installed" ? "Installed" : "Missing"}: ${names.join(", ")}`);
     }
-    if (lines.length === 1) lines.push("No applicable language servers.");
+    if (lines.length === 1) lines.push("No language servers for this workspace.");
   } else {
     lines.push(`Tools · ${field(data.facet)} · ${field(data.model)}`);
     const query = filter.toLowerCase();

@@ -368,7 +368,7 @@ export class Conversation {
     for (const uri of uris) {
       const stat = await vscode.workspace.fs.stat(uri);
       if (!(stat.type & vscode.FileType.File) || size + stat.size > maxAttachmentBytes) {
-        throw new Error("Select regular files totalling at most 20 MiB.");
+        throw new Error("Select files totalling at most 20 MiB.");
       }
       const bytes = Uint8Array.from(await vscode.workspace.fs.readFile(uri));
       size += bytes.length;
@@ -453,8 +453,8 @@ export class Conversation {
       if (!choice) throw new Error(`Unknown ${name}: ${value}. Use the selector to see available options.`);
       if (value === control.value) return;
       if (name === "permission" && await vscode.window.showWarningMessage(
-        `Change the permission policy for ${this.session.id} from ${control.value} to ${choice.label} (${value})?`,
-        { modal: true, detail: `${value.startsWith("bypass") ? "Bypass modes can allow tools to run without asking you. " : ""}This affects all clients attached to this session.` },
+        `Change permission policy to ${choice.label}?`,
+        { modal: true, detail: `Session ${this.session.id} (${control.value} → ${value}). ${value.startsWith("bypass") ? "Bypass modes allow tools to run without asking. " : ""}Affects all clients attached to this session.` },
         "Change Policy") !== "Change Policy") return;
       if (this.closed || this.disconnected) return;
       await this.session.setSetting(name, value);
@@ -490,7 +490,7 @@ export class Conversation {
     try {
       const target = typeof request === "string" ? choices.find(choice => choice.promptId === request)
         : request ? choices.find(choice => choice.messageId === request.messageId)
-        : await vscode.window.showQuickPick(choices, { title: "Rewind conversation", placeHolder: "Select a prompt, context change, facet switch, or question" });
+        : await vscode.window.showQuickPick(choices, { title: "Rewind session", placeHolder: "Select a prompt, context change, facet switch, or question" });
       if (!target) {
         if (request) throw new Error("That rewind point is no longer available.");
         return;
@@ -500,8 +500,8 @@ export class Conversation {
         modal: true,
         detail: `${target.label}\n\n` +
           (target.point.batch ? `This discards the entire tool batch: ${target.point.batch}.\n\n` : "") +
-          "Restore the conversation, todos, and flags to just before this point for all clients. Later history is discarded. Files stay unchanged." +
-          (target.point.callId ? " Polytoken will ask the model to repeat the original question." : ""),
+          "Restores the session, todos, and flagged files to just before this point for all clients, discarding later history. Files on disk stay unchanged." +
+          (target.point.callId ? " The model will re-ask the original question." : ""),
       }, action);
       if (answer !== action || this.closed || this.disconnected) return;
       await this.session.rewind(target.point, snapshot.historyRevision);
@@ -601,8 +601,8 @@ export class Conversation {
     if (!options.includes(action)) throw new Error(`Available actions for ${server}: ${options.join(", ")}.`);
     const confirm = action[0].toUpperCase() + action.slice(1);
     const detail = action === "enable" || action === "reconnect"
-      ? "This can start a configured process or connect to a remote service on the workspace host."
-      : "Tools from this server will become unavailable to all clients of this session.";
+      ? "Starts a configured local process or connects to a remote MCP server on the workspace host."
+      : "Tools from this server will be unavailable to all clients in this session.";
     if (await vscode.window.showWarningMessage(`${confirm} MCP server ${server}?`, { modal: true, detail }, confirm) !== confirm ||
         this.closed || this.disconnected) return "";
     try {
@@ -669,8 +669,8 @@ export class Conversation {
     };
     if (args === "status") return describe(state.enabled);
     const detail = handoff
-      ? "When the facet supports plan handoff, the agent can proceed to implementation without waiting for your review."
-      : "When enabled, background notifications can trigger agent work without another prompt. When off, they wait for the next turn.";
+      ? "Lets the agent move from planning to implementation without waiting for your review when the facet supports plan handoff."
+      : "Lets background notifications start agent work automatically instead of waiting for your next prompt.";
     const choice = args || (await vscode.window.showQuickPick([
       { label: "On", value: "on", description: state.enabled ? "Current" : "", detail },
       { label: "Off", value: "off", description: state.enabled ? "" : "Current" },
@@ -691,7 +691,7 @@ export class Conversation {
         await this.session.planHandoff(enabled);
       } else {
         const updated = JSON.parse(await this.session.notificationAutodrain(enabled));
-        if (updated.enabled !== enabled) throw new Error("The daemon did not confirm the notification setting.");
+        if (updated.enabled !== enabled) throw new Error("Could not update notification auto-drain.");
       }
       await this.reload();
       return describe(enabled);
@@ -709,7 +709,7 @@ export class Conversation {
       { label: "Model options", name: "model-option", description: this.snapshot.model },
       { label: "Background notifications", name: "notifications",
         description: this.snapshot.notificationCount === undefined ? undefined : `${this.snapshot.notificationCount} pending` },
-      { label: "Automatic plan handoff", name: "auto-handoff", description: this.snapshot.autoHandoffActive ? "Active" : "Review settings" },
+      { label: "Automatic plan handoff", name: "auto-handoff", description: this.snapshot.autoHandoffActive ? "Active" : "Configure" },
       { label: "Providers", name: "providers", description: this.snapshot.model },
       { label: "MCP servers", name: "mcp", description: "Status and connection controls" },
       { label: "Effective tools", name: "tools", description: this.snapshot.facet },
@@ -747,7 +747,7 @@ export class Conversation {
       text: entry.text,
     })), {
       title: "Polytoken · Prompt history",
-      placeHolder: "Search this session · Enter restores the text without sending it",
+      placeHolder: "Search prompts · Enter loads into composer",
     });
     if (!this.closed) this.send({ type: "recalled", text: selected?.text });
   }
@@ -1087,7 +1087,7 @@ export class Conversation {
             const plan = this.approvals.plan(message.id);
             if (plan && this.plans.edited(this.session.id, plan) && "decision" in message.answer &&
                 typeof message.answer.decision === "string" && message.answer.decision.startsWith("implement_")) {
-              throw new Error("Submit your edited plan for review before implementing.");
+              throw new Error("Submit your edited plan before implementing.");
             }
             const decision = "decision" in message.answer ? message.answer.decision : undefined;
             const refusal = decision && typeof decision === "object" && "refuse" in decision ? decision.refuse : undefined;
@@ -1121,7 +1121,7 @@ export class Conversation {
         const changed = detail?.state === "transcript" && [detail.changes.tool, detail.changes.workspace]
           .some(group => group?.files.some(file => file.path === message.path));
         if (!this.files.has(message.path) && !childLink && !changed) {
-          throw new Error("That file is no longer referenced by this session. Refresh the conversation and try again.");
+          throw new Error("That file is no longer referenced by this session. Refresh the session and try again.");
         }
         if (message.path === this.snapshot?.plan?.path) return this.showPlan();
         return openLocation(this.projectPath, message);

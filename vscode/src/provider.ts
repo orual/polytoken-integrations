@@ -47,6 +47,6 @@ export function providerNotice(event: Record<string, unknown>): ProviderNotice |
     case "provider_cooldown_wait":
       return { level: "warning", text: `Provider cooldown${seconds ? ` · ${seconds}s remaining` : ""}` };
     case "harness_error":
-      return { level: "error", text: "Polytoken exhausted its recovery attempts. Check the session log." };
+      return { level: "error", text: "Polytoken stopped retrying after repeated failures. Check the session log." };
   }
 }

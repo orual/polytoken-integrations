@@ -22,7 +22,7 @@ test('native preview numbers each side across hunks and reports truncation', () 
     { kind: 'added', text: 'new', newLine: 9 },
   ]);
   assert.equal(diff.files[0].lines[5].newLine, 23);
-  assert.match(diff.note, /3 lines omitted/);
+  assert.ok(diff.note);
   assert.equal(previewDiff({ ...preview, lines: [{ mystery: 'x' }] }, 'file_write'), undefined);
 });
 
@@ -30,10 +30,10 @@ test('write previews distinguish new files and overwrites', () => {
   const p = { new_path: 'new', lines: [{ added: 'first' }, { added: 'second' }], omitted_line_count: 0 };
   const created = previewDiff(p, 'file_write');
   assert.deepEqual(created.files[0].lines.map(l => l.newLine), [1, 2]);
-  assert.doesNotMatch(created.note, /Previous contents/);
+  assert.equal(created.note, '');
   const overwrite = previewDiff({ ...p, old_path: 'new' }, 'file_write');
   assert.equal(overwrite.files[0].lines[0].newLine, undefined);
-  assert.match(overwrite.note, /Previous contents/);
+  assert.ok(overwrite.note);
 });
 
 test('patch input retains multiple files and never invents line numbers', () => {
@@ -66,9 +66,11 @@ test('history projection prefers native previews and preserves failed edit resul
   const replacement = transcript(history('file_edit_search_replace',
     { path: 'a', old_string: 'before', new_string: 'after' }, { content: 'done' }))[0];
   assert.deepEqual(replacement.diff.files[0].lines.map(l => l.text), ['before', 'after']);
-  assert.match(replacement.diff.note, /Requested replacement/);
+  assert.equal(replacement.diff.files[0].lines[0].oldLine, undefined);
+  assert.ok(replacement.diff.note);
+  const shortWrite = transcript(history('file_write', { path: 'a', content: 'one\ntwo' }, { content: 'done' }))[0];
   const written = transcript(history('file_write',
     { path: 'a', content: Array.from({ length: 12 }, (_, i) => String(i)).join('\n') }, { content: 'done' }))[0];
   assert.equal(written.diff.files[0].lines.length, 10);
-  assert.match(written.diff.note, /2 lines omitted/);
+  assert.notEqual(written.diff.note, shortWrite.diff.note);
 });

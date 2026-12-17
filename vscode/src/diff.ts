@@ -51,7 +51,7 @@ export function previewDiff(value: unknown, name: string, target?: string): Diff
   return {
     files: [{ path: target ?? value.new_path, lines }],
     note: notes.join(" "),
-    tooltip: "Preview: lines may be clipped; final newlines are not shown.",
+    tooltip: "Preview: lines may be clipped and final newlines are omitted.",
   };
 }
 
@@ -75,7 +75,7 @@ export function patchDiff(patch: unknown): DiffView | undefined {
       file.lines.push({ kind, text: line.slice(1) });
     }
   }
-  return files.length ? { files, note: "Patch input; line numbers are unavailable." } : undefined;
+  return files.length ? { files, note: "Patch preview (line numbers unavailable)." } : undefined;
 }
 
 export function inputDiff(name: string, input: { label: string; value: string }[]): DiffView | undefined {
@@ -93,10 +93,10 @@ export function inputDiff(name: string, input: { label: string; value: string }[
   let note: string;
   if (name === "file_write" && field("content") !== undefined) {
     omitted = append("added", field("content")!);
-    note = "Written content; previous contents and line numbers are unavailable.";
+    note = "Written content (previous contents and line numbers unavailable).";
   } else if (name === "file_edit_search_replace" && field("old string") !== undefined && field("new string") !== undefined) {
     omitted = append("removed", field("old string")!) + append("added", field("new string")!);
-    note = "Requested replacement; surrounding context and line numbers are unavailable.";
+    note = "Requested replacement (surrounding context and line numbers unavailable).";
   } else return;
   if (omitted) note += ` ${omitted} lines omitted.`;
   return { files: [{ path, lines }], note };

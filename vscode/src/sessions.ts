@@ -210,7 +210,7 @@ export class Sessions {
     if (!row.isLive) throw new Error("This session has already stopped.");
     const answer = await vscode.window.showWarningMessage(`Stop “${row.title}”?`, {
       modal: true,
-      detail: `${row.projectPath}\n${row.id}\n\nThis stops the daemon for all clients and interrupts running work. The tab closes and unsent drafts are lost. Saved history is kept, but empty sessions may disappear.`,
+      detail: `${row.projectPath}\n${row.id}\n\nStops the daemon for all clients, interrupts running work, and closes this tab (unsent drafts will be lost). Saved history is kept, though empty sessions may be discarded.`,
     }, "Stop Session");
     if (answer !== "Stop Session") return;
     await native.stopSession(row.projectPath, row.id);

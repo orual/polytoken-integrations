@@ -79,7 +79,7 @@
           {/each}
           {#if question.allow_free_text !== false}
             <label class="text-label">
-              {question.mode === "text" || !question.options?.length ? "Your answer" : "Custom answer (optional if an option is selected)"}
+              {question.mode === "text" || !question.options?.length ? "Your answer" : "Custom answer (optional)"}
               <textarea rows="2" bind:value={texts["$" + question.id]}></textarea>
             </label>
           {/if}
@@ -159,7 +159,7 @@
       <fieldset disabled={busy}>
         <label class="text-label">Feedback<textarea rows="2" bind:value={feedback} placeholder="Add feedback on the plan"></textarea></label>
         {#if annotations.trim()}<details><summary>Review notes and edits</summary><p>{annotations}</p></details>{/if}
-        {#if edited}<p class="detail">Submit your edits for a fresh review before implementing.</p>{/if}
+        {#if edited}<p class="detail">Submit your edited plan before implementing.</p>{/if}
       </fieldset>
       <div class="actions">
         <button type="button" disabled={busy} onclick={() => submitPlan("cancel")}>Cancel handoff</button>

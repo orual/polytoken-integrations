@@ -70,7 +70,7 @@
   {/if}
   {#if include || mode === "diagnostics"}<pre>{initial.diagnostics}</pre>{/if}
   {#if mode === "extension"}
-    <p>{issue.prefilled ? "GitHub receives your text in the URL. Review before posting." : "Too long for a link. Copy your report and paste it into GitHub."}</p>
+    <p>{issue.prefilled ? "Opens a prefilled GitHub issue — review before posting." : "Too long to prefill. Copy your report and paste it into GitHub."}</p>
   {/if}
   {#if waiting}<div role="status">{result || "Working…"}</div>{/if}
   <footer>

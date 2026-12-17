@@ -222,7 +222,7 @@ export class Plans implements vscode.Disposable {
 // directory the user has already opened. Never treat a file path as a URI.
 export async function openLocation(project: string, location: ToolLocation) {
   const file = await realpath(resolve(project, location.path));
-  if (!(await stat(file)).isFile()) throw new Error("This location is not a regular file.");
+  if (!(await stat(file)).isFile()) throw new Error("This path is not a file.");
   let uri: vscode.Uri | undefined;
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     const root = await realpath(folder.uri.fsPath).catch(() => undefined);

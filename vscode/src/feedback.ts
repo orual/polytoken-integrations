@@ -41,10 +41,10 @@ export async function shareReport(session: Session, action: ReportAction, text: 
   const choice = await vscode.window.showWarningMessage("Send this report to Polytoken?", {
     modal: true, detail: text,
   }, send);
-  if (choice !== send) return "Cancelled. Nothing was sent.";
+  if (choice !== send) return "Cancelled.";
   try {
     return await session.reportFeedback(text);
   } catch {
-    return "Feedback delivery unconfirmed. Check before resubmitting.";
+    return "Could not confirm feedback delivery. Check before sending again.";
   }
 }

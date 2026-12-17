@@ -1,35 +1,57 @@
 # Polytoken Home Manager module
 
-Available through the default home module or `homeModules.polytoken`.
+Manage the [Polytoken](https://polytoken.dev) CLI, writable configuration, shared MCP servers, VS Code extension, and ACP/Petal/Zed integrations through Home Manager.
+
+Add this flake as an input alongside `nixpkgs` and `home-manager` (and `petal` if you enable the Petal integration):
 
 ```nix
-programs.polytoken = {
-  enable = true;
-  settings.tui.theme = "dark";
+inputs.polytoken-integrations = {
+  url = "github:orual/polytoken-integrations";
+  inputs.nixpkgs.follows = "nixpkgs";
+  inputs.home-manager.follows = "home-manager";
+  inputs.petal.follows = "petal";
 };
 ```
 
-## Config
+Available module outputs (`homeModules` aliases `homeManagerModules`):
 
-Activation merges `settings` into writable `$XDG_CONFIG_HOME/polytoken/config.yaml`.
-Close Polytoken's configurator before activating.
+- `homeManagerModules.default` (alias for `.acp`) includes the CLI, config, VS Code, and ACP/Petal/Zed options.
+- `homeManagerModules.polytoken` includes only the CLI, writable YAML config, shared MCP servers, and VS Code options.
+
+Import each module once. If you are migrating from a local `programs.polytoken` module, replace that import and keep your existing `programs.polytoken.settings` and Petal settings.
+
+## Basic setup
+
+```nix
+{
+  imports = [
+    inputs.polytoken-integrations.homeManagerModules.default
+  ];
+
+  programs.polytoken = {
+    enable = true;
+    settings.tui.theme = "dark";
+  };
+}
+```
+
+### CLI installation
+
+If `~/.local/bin/polytoken` is missing, the Home Manager activation script runs the official Polytoken installer; on later activations, it runs `~/.local/bin/polytoken update`. The ACP adapters and VS Code extension are built by Nix.
+
+## Writable configuration
+
+The activation script merges `programs.polytoken.settings` into writable `$XDG_CONFIG_HOME/polytoken/config.yaml`. Close Polytoken's configurator before activating.
 
 - Maps merge recursively; declared scalars win.
-- Arrays keep manual order and append missing declared entries. Each value keeps
-  the greater occurrence count from either input; reactivation adds no duplicates.
-  Explicit `mcp_servers.<name>.args` replace the old command line instead.
-- Undeclared settings survive. Removing a declaration leaves its stored value.
-- YAML comments and formatting are rewritten. Existing permissions are retained;
-  new files use `0600`.
-- Empty `settings` without shared server imports leaves the file alone.
+- Arrays keep manual order and append missing declared entries without duplicating values on reactivation. Explicit `mcp_servers.<name>.args` replace the old argument list.
+- Undeclared settings survive, and removing a declaration leaves its stored value in YAML. Delete retired entries manually.
+- Existing file permissions are kept; new files use `0600`. YAML comments and formatting are rewritten.
+- Empty `settings` with no shared MCP imports leaves the file untouched.
 
-Malformed YAML, non-map roots, store symlinks and competing config files are
-rejected. Set `configFileName = "config.yml"` to use that filename; convert other
-formats before activation.
+Malformed YAML, non-map roots, store symlinks, and competing config files are rejected. Set `configFileName = "config.yml"` to use that filename instead.
 
-Use native [configuration keys](https://docs.polytoken.dev/reference/configuration/).
-Values enter the Nix store; reference credentials at runtime. This module always
-writes the Home Manager XDG path, regardless of CLI config-path overrides.
+Use Polytoken's native [configuration keys](https://docs.polytoken.dev/reference/configuration/). Because Nix values enter the Nix store, reference credentials via environment variables at runtime rather than putting secrets in Nix strings. This module always writes to Home Manager's XDG path regardless of CLI config-path overrides.
 
 ## VS Code
 
@@ -38,37 +60,57 @@ programs.vscode.enable = true;
 programs.polytoken = {
   enable = true;
   vscode = {
-    enable = true;
-    server.enable = true;
+    enable = true;        # desktop VS Code
+    server.enable = true; # VS Code Server (SSH, Tunnels, WSL) on this host
     commentPlugin.enable = true;
   };
 };
 ```
 
-`vscode.enable` adds the extension to Home Manager's default desktop
-profile. `vscode.server.enable` installs the same build in the stable
-VS Code Server on this host during activation. On a headless host, set
-only `programs.polytoken.enable` and `programs.polytoken.vscode.server.enable`.
+Desktop and server installation are independent. On a headless host, enable only `programs.polytoken.enable` and `programs.polytoken.vscode.server.enable`.
 
-For SSH, Tunnels, and WSL, enable the server option on the machine or
-distribution running the workspace. If the server isn't installed yet,
-connect once and run `polytoken-install-vscode-server` or activate Home
-Manager again. The installer uses `VSCODE_AGENT_FOLDER` when set and
-otherwise targets `~/.vscode-server`. Disabling the option stops updates
-but leaves the server's copy installed.
+For Remote SSH, Tunnels, and WSL, enable `server.enable` on the machine or distribution hosting the workspace. If VS Code Server is not installed yet, connect once and run `polytoken-install-vscode-server` or reactivate Home Manager. The installer uses `VSCODE_AGENT_FOLDER` when set and defaults to `~/.vscode-server`. Disabling the option stops updates without removing the installed copy.
 
 ### Comment plugin
 
-Set `programs.polytoken.vscode.commentPlugin.enable = true;` to add
-`polytoken-install-comment` to your path and trust the `comment` plugin
-signed by this repository's VSIX workflow on `main`. This alone does
-not allow unsigned plugins. The current preview is unsigned. Setting
-`programs.polytoken.vscode.commentPlugin.allowUnsignedLocal = true;`
-also permits **all unsigned local plugins across all projects** for your
-account on this host. Approval is still required. To undo it, disable the
-option and set `programs.polytoken.settings.plugin_trust.allow_unsigned_local = false;`.
-See [comment plugin setup](../../plugins/comment/README.md) for facet
-configuration and how to revoke trust.
+`programs.polytoken.vscode.commentPlugin.enable = true` adds `polytoken-install-comment` to `PATH` and trusts the `comment` plugin signed by this repository's release workflow. Because the current preview is unsigned, loading it also requires:
+
+```nix
+programs.polytoken.vscode.commentPlugin.allowUnsignedLocal = true;
+```
+
+Enabling `allowUnsignedLocal` permits **all unsigned local plugins across all projects** for your account on this host (Polytoken still asks for approval). To revoke it later, disable the option and explicitly set `programs.polytoken.settings.plugin_trust.allow_unsigned_local = false;`. See [Comment plugin](../../plugins/comment/README.md) for facet setup.
+
+## ACP, Petal, and Zed
+
+```nix
+{
+  imports = [
+    inputs.polytoken-integrations.homeManagerModules.default
+    inputs.petal.homeManagerModules.default
+  ];
+
+  programs.polytoken = {
+    enable = true;
+    acp = {
+      enable = true;
+      petal.enable = true;
+      zed.enable = true;
+      # petal.projectMemory = true; # pass --project-memory to Zed's Petal entry
+    };
+  };
+  programs.petal.enable = true;
+  programs.zed-editor.enable = true;
+}
+```
+
+For direct ACP without Petal or Zed, omit those imports and enable `programs.polytoken` and `programs.polytoken.acp`. Set `acp.mcpBridge.enable = true` to configure the `petal` and `acp` stdio bridge entries in Polytoken's YAML (enabled automatically when `acp.petal.enable` is on).
+
+Enable `acp.petal.enable` after configuring a working Polytoken model. The activation script runs `polytoken-attach-acp --print-petal-config` and updates the `polytoken` account in Petal's config with your live model catalog while preserving other accounts and embedding settings. Keep `programs.petal.mutableSettings` enabled and leave `programs.petal.settings.accounts` unset if you maintain other accounts manually. By default, `programs.petal.package` uses this flake's patched Petal build so shared Polytoken history is listed once per account instead of starting an adapter per model route; an explicit `programs.petal.package` overrides it.
+
+Enable `acp.zed.enable` to add `Polytoken` (and `Petal` when Petal is enabled) to `programs.zed-editor.userSettings.agent_servers`. Leave it off if you manage Zed manually. `acp.petal.projectMemory` adds `--project-memory` to the managed Petal entry; see [Petal integration](../../docs/petal.md#petal-acp-wrapper-and-project-memory).
+
+Generated Petal accounts and MCP bridge entries persist in writable config when disabled; remove them manually before garbage-collecting the package.
 
 ## Shared MCP servers
 
@@ -96,46 +138,17 @@ configuration and how to revoke trust.
 }
 ```
 
-The integration is off by default. It reads enabled `programs.mcp.servers`
-declarations, not the generated JSON file. `command` selects stdio, `url`
-selects streamable HTTP. Explicit `programs.polytoken.settings.mcp_servers`
-entries win by name, including the `acp` and `petal` bridges when configured.
-Use an explicit entry for Polytoken-specific options such as OAuth.
-Other clients' extra fields are not copied.
+This integration is off by default. When enabled, the module reads enabled `programs.mcp.servers` declarations directly (`command` selects stdio; `url` selects streamable HTTP) and imports them into Polytoken, including terminal sessions. Explicit `programs.polytoken.settings.mcp_servers` entries win by name; use those for Polytoken-specific options such as OAuth.
 
-Home Manager wraps stdio commands to read `env.NAME.file` at launch.
-In stdio `env` and HTTP `headers`, `{env:NAME}` becomes Polytoken's
-`${NAME}` at config load. Set the variable in Polytoken's environment;
-the example expects the complete header including any `Bearer ` prefix.
-`"Bearer {env:TOKEN}"` also works in Polytoken, but Petal requires a
-whole-header variable. Literal dollars are escaped. Don't put secret values
-in Nix strings.
+Home Manager wraps stdio commands to read `env.NAME.file` at launch. In stdio `env` and HTTP `headers`, `{env:NAME}` translates to Polytoken's `${NAME}` at config load (literal `$` is escaped). Set the variable in Polytoken's environment; `"Bearer {env:TOKEN}"` works in Polytoken, while Petal expects a whole-header variable.
 
-An imported server replaces the same-named entry in writable YAML so stale
-headers and environment variables aren't sent to a different endpoint.
-Unrelated entries survive. As with other writable settings, disabling or
-removing a declaration stops importing it but does not delete an existing
-entry. Remove that entry from YAML to retire it.
+Imported servers replace same-named entries in writable YAML so stale headers or environment variables are not left behind. Removing a declaration stops importing it but does not delete the existing YAML entry. When the managed ACP bridge is active, it excludes enabled shared server names (including `excludedMcpServers`) from its catch-all `acp` server to avoid launching duplicates.
 
-Direct imports work without an editor. The managed ACP bridge excludes
-enabled shared names from its catch-all server to avoid launching duplicates
-when Petal or Zed forwards the same stdio servers. This includes names in
-`excludedMcpServers`, so skipped imports don't come back through ACP.
-The filter only affects shared imports, not explicit Polytoken entries,
-native search providers, or other clients.
-
-## Binary
-
-Activation runs the official installer if `~/.local/bin/polytoken` is missing.
-It detects the host OS and architecture at activation, downloads the matching
-Linux or macOS executable and verifies its SHA-256 checksum. Later activations
-run `~/.local/bin/polytoken update`. Updater settings are unchanged.
-
-## Check
+## Verification
 
 ```sh
 nix build --no-link --print-build-logs .#checks.x86_64-linux.home-manager
 polytoken config validate --user
 ```
 
-The activation tests also run through `nix flake check`.
+The activation tests also run under `nix flake check` using fixture data instead of a live account.

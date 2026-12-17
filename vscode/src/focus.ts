@@ -85,11 +85,11 @@ export class WorkspaceFocus implements vscode.Disposable {
 
   async suggest(): Promise<void> {
     if (this.mode() === "off") {
-      void vscode.window.showInformationMessage("Enable polytoken.workspaceFocus to follow agent directories.");
+      void vscode.window.showInformationMessage("Enable the Workspace Focus setting to follow agent directories.");
       return;
     }
     if (!this.target) {
-      void vscode.window.showInformationMessage("Polytoken: No focused agent directory is available.");
+      void vscode.window.showInformationMessage("Polytoken: No active agent directory to follow.");
       return;
     }
     await this.apply(this.generation, true);
@@ -109,9 +109,9 @@ export class WorkspaceFocus implements vscode.Disposable {
     const target = this.target;
     if (!target || !this.current(generation)) return;
     try {
-      if (!isAbsolute(target.project) || !isAbsolute(target.directory)) throw new Error("The agent directory must be an absolute path.");
+      if (!isAbsolute(target.project) || !isAbsolute(target.directory)) throw new Error("Agent directory must be an absolute path.");
       const [project, directory] = await Promise.all([realpath(target.project), realpath(target.directory)]);
-      if (!(await stat(directory)).isDirectory()) throw new Error("The agent location is not a directory.");
+      if (!(await stat(directory)).isDirectory()) throw new Error("Agent path is not a directory.");
       const folders = vscode.workspace.workspaceFolders ?? [];
       const roots = await Promise.all(folders.filter(folder => folder.uri.scheme === "file")
         .map(async folder => realpath(folder.uri.fsPath).catch(() => "")));
@@ -133,9 +133,13 @@ export class WorkspaceFocus implements vscode.Disposable {
       if (!inWorkspace) {
         if (!explicit && (!related || vscode.workspace.workspaceFile?.scheme !== "untitled")) return;
         if (explicit) {
+          const details = [
+            related ? "" : "This directory is outside the session project.",
+            vscode.workspace.workspaceFile ? "" : "Creating a multi-folder workspace restarts the VS Code extension host.",
+          ].filter(Boolean).join(" ");
           const choice = await vscode.window.showWarningMessage(
-            `Add ${folder} to the current workspace?${related ? "" : " This directory is outside the session project."}${vscode.workspace.workspaceFile ? "" : " VS Code will restart the extension host when it creates a multi-folder workspace."}`,
-            { modal: true }, "Add Folder",
+            `Add ${folder} to the current workspace?`,
+            { modal: true, detail: details || undefined }, "Add Folder",
           );
           if (choice !== "Add Folder" || !this.current(generation)) return;
         }

@@ -1,7 +1,7 @@
 {
   "name": "polytoken",
   "displayName": "Polytoken",
-  "description": "Work with Polytoken daemon sessions on the workspace host.",
+  "description": "Work with Polytoken sessions directly in VS Code.",
   "publisher": "orual",
   "version": "0.1.3",
   "license": "Apache-2.0",
@@ -24,7 +24,7 @@
           "type": "boolean",
           "scope": "application",
           "default": true,
-          "description": "Index edit fingerprints on the workspace host and show matching Polytoken conversations for the current line or selection."
+          "description": "Highlight lines edited by Polytoken sessions and show matching sessions for the current line or selection."
         },
         "polytoken.completionNotifications": {
           "type": "string",
@@ -36,7 +36,7 @@
             "Notify even when the conversation is active.",
             "Do not show completion notifications."
           ],
-          "description": "Show a VS Code notification when the main agent finishes a turn in an open conversation."
+          "description": "Show a notification when the main agent finishes a turn in an open session."
         },
         "polytoken.autoHideThoughts": {
           "type": "string",
@@ -48,7 +48,7 @@
             "Start all thought blocks expanded, including those in history."
           ],
           "default": "whenDone",
-          "description": "When to collapse provider-supplied thought blocks in conversations and subagents. Individual blocks can still be toggled."
+          "description": "When to collapse thought blocks in sessions and subagents. Individual blocks can still be toggled."
         },
         "polytoken.autoCollapseShell": {
           "type": "boolean",
@@ -86,12 +86,12 @@
         "polytoken.fileComments": {
           "type": "boolean",
           "default": true,
-          "description": "Show Polytoken's comment gutter in ordinary files and untitled text editors."
+          "description": "Show the Polytoken comment gutter in text editors."
         },
         "polytoken.multilinePlanComments": {
           "type": "boolean",
           "default": true,
-          "description": "Enable VS Code’s larger inline discussion editor for adding multiline plan notes from the gutter."
+          "description": "Use VS Code's inline discussion editor for multiline plan notes from the gutter."
         },
         "polytoken.workspaceFocus": {
           "type": "string",
@@ -111,7 +111,7 @@
       { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
       { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(symbol-color)", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
-      { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Originating Session", "category": "Polytoken" },
+      { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Source Session", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
       { "command": "polytoken.removeAttachment", "title": "Remove Attachment", "category": "Polytoken" },
       { "command": "polytoken.sendSelection", "title": "Send to Polytoken", "category": "Polytoken", "icon": "$(send)" },
@@ -211,7 +211,7 @@
       "id": "orual.polytoken.agent",
       "name": "polytoken",
       "fullName": "Polytoken",
-      "description": "Start a Polytoken session on the workspace host",
+      "description": "Start a Polytoken session",
       "isSticky": true
     }]
   },

@@ -525,7 +525,7 @@
         }}>
           <div class="thread-content" class:welcome={firstMessage} bind:clientHeight={contentHeight}>
           {#if !session}
-            <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>{connectionLost === "offline" ? "Session disconnected" : "Connecting your session"}</h2></div>
+            <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>{connectionLost === "offline" ? "Session disconnected" : "Connecting to session…"}</h2></div>
           {:else if firstMessage}
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
@@ -684,7 +684,7 @@
             <span class="auto-handoff" title="Plan handoffs skip review. Use /auto-handoff off to disable.">Auto-handoff</span>
           {/if}
           {#if session?.notificationCount && !connectionLost}
-            <span title="Background notifications waiting for the agent, not requests for your input">
+            <span title="Background notifications queued for the agent">
               {session.notificationCount} {session.notificationCount === 1 ? "notification" : "notifications"}
             </span>
           {/if}
