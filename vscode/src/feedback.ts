@@ -32,15 +32,13 @@ export async function diagnosticSummary(session: Session, snapshot?: SessionSnap
 
 export async function shareReport(session: Session, action: ReportAction, text: string) {
   if (typeof text !== "string" || !text.trim()) return "Enter a report first.";
-  if (action === "copy" || action === "extension") {
+  if (action === "copy") {
     await vscode.env.clipboard.writeText(text);
-    if (action === "copy") return "Copied to clipboard.";
-    const opened = await vscode.env.openExternal(vscode.Uri.parse("https://github.com/orual/polytoken-integrations/issues/new"));
-    return opened ? "Copied. Paste into GitHub and review before posting." : "Copied, but GitHub could not be opened.";
+    return "Copied.";
   }
   if (action !== "upstream") return "Unknown feedback destination.";
   const send = "Send to Polytoken";
-  const choice = await vscode.window.showWarningMessage("Send this report to Polytoken’s external feedback service?", {
+  const choice = await vscode.window.showWarningMessage("Send this report to Polytoken?", {
     modal: true, detail: text,
   }, send);
   if (choice !== send) return "Cancelled. Nothing was sent.";

@@ -323,11 +323,13 @@ manage it, or type `/mcp SERVER enable`, `disable`, `disconnect`, or
 Run `/feedback` or choose **Feedback** in `/inspect`. `/feedback TEXT`
 prefills the form. Neither command sends a prompt to your agent.
 
-- **VS Code extension** copies the report and opens a blank issue in
-  `orual/polytoken-integrations`. Paste and review it before posting publicly.
+- **Extension** opens a GitHub issue draft with your report in the URL.
+  Review it before posting publicly. For long reports, use **Copy** and
+  paste the text into GitHub. You can also reach orual on
+  [Bluesky](https://bsky.app/profile/nonbinary.computer).
 - **Polytoken** sends the reviewed text through the daemon's external
   feedback service after confirmation. Use the TUI for logs or screenshots.
-- **Local diagnostics** shows the same summary as `/diagnostics`. You can
+- **Diagnostics** shows the same summary as `/diagnostics`. You can
   also click **Disconnected** to inspect it after losing the daemon.
 
 Diagnostic details are optional. Review the versions, host platform and

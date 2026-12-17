@@ -3,17 +3,15 @@ import Module, { createRequire } from 'node:module';
 import test from 'node:test';
 import { parseCommand } from '../dist/commands.js';
 
-const copied = [], opened = [], submitted = [], reviews = [];
+const copied = [], submitted = [], reviews = [];
 let confirm = false;
 const vscode = {
   version: '1.105.0',
   UIKind: { Web: 2 },
   extensions: { getExtension: () => ({ packageJSON: { version: '0.1.2' } }) },
-  Uri: { parse: url => new URL(url) },
   env: {
     remoteName: 'private-host', uiKind: 2,
     clipboard: { writeText: text => copied.push(text) },
-    openExternal: url => opened.push(url),
   },
   window: {
     showWarningMessage: (_title, options, action) => {
@@ -53,14 +51,12 @@ test('diagnostics allowlist environment details and counts, even with a disconne
   assert.doesNotMatch(offline, /private/);
 });
 
-test('extension reports never enter a URL; upstream receives only explicitly confirmed text', async () => {
+test('copy stays local and upstream receives only explicitly confirmed text', async () => {
   const { args } = parseCommand('/feedback private\nsecond line');
   const session = { reportFeedback: text => submitted.push(text) };
   await feedback.shareReport(session, 'copy', args);
-  assert.deepEqual(opened, []);
-  await feedback.shareReport(session, 'extension', args);
-  assert.deepEqual(copied, [args, args]);
-  assert.equal(opened[0].href, 'https://github.com/orual/polytoken-integrations/issues/new');
+  assert.deepEqual(copied, [args]);
+  assert.deepEqual(reviews, []);
   await feedback.shareReport(session, 'upstream', args);
   assert.deepEqual(reviews, [args]);
   assert.deepEqual(submitted, []);

@@ -103,7 +103,7 @@ export interface SessionSnapshot {
 
 export interface StreamPart { kind: "thought" | "text"; text: string }
 export type AutoHideThoughts = "always" | "whenDone" | "never";
-export type ReportAction = "copy" | "extension" | "upstream";
+export type ReportAction = "copy" | "upstream";
 
 export type HostMessage =
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
