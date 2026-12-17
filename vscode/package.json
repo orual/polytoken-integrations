@@ -3,7 +3,7 @@
   "displayName": "Polytoken",
   "description": "Work with Polytoken daemon sessions on the workspace host.",
   "publisher": "orual",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "Apache-2.0",
   "repository": "https://github.com/orual/polytoken-integrations",
   "bugs": { "url": "https://github.com/orual/polytoken-integrations/issues" },

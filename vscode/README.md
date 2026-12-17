@@ -524,6 +524,11 @@ and select a completed run. Download the artifact for the workspace host:
 `darwin-arm64` for Apple Silicon, `linux-x64` for Intel or AMD Linux, or
 `linux-arm64` for ARM Linux. The Linux packages target glibc.
 
+Before each new release, bump the extension version in `vscode/package.json`
+and `vscode/package-lock.json`. Update the `fetchNpmDeps` hash in
+`vscode/default.nix` with `prefetch-npm-deps vscode/package-lock.json`.
+Keep the same version when retrying an unpublished build.
+
 Maintainers can select **Run workflow** and choose a branch or tag. Builds
 run only on request. On `main`, check **Create a draft GitHub Release** to collect
 all three VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` in a draft. The tag
