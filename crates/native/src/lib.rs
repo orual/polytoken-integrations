@@ -9,7 +9,7 @@ use futures::StreamExt;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use polytoken_core::commands::RewindTarget;
-use polytoken_core::{Daemon, Launch};
+use polytoken_core::{Daemon, Launch, LiveSession};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, watch};
 
@@ -68,6 +68,47 @@ pub async fn list_sessions(project_path: Option<String>) -> Result<Vec<SessionIn
             })
         })
         .collect())
+}
+
+#[napi(object)]
+pub struct ActivitySummary {
+    pub busy: bool,
+    pub attention: bool,
+    pub epoch: String,
+    pub history_total: u32,
+}
+
+#[napi]
+pub async fn session_activity(
+    mut projects: HashMap<String, String>,
+) -> Result<HashMap<String, ActivitySummary>> {
+    let live = LiveSession::list().await.map_err(js_error)?;
+    let targets = live.into_iter().filter_map(move |row| {
+        let path = projects.remove(&row.session_id)?;
+        Some((row, path))
+    });
+    // One registry lookup per sidebar refresh. A slow or exiting daemon
+    // must not prevent the other rows from updating.
+    let summaries = futures::stream::iter(targets)
+        .map(|(row, path)| async move {
+            let read = async {
+                let daemon = row.connect(Path::new(&path)).await.ok()?;
+                let summary = daemon.get("/sync/summary").await.ok()?;
+                Some(ActivitySummary {
+                    busy: summary["busy"].as_bool()?,
+                    attention: summary["attention"].as_bool()?,
+                    epoch: summary["daemon_epoch"].as_str()?.to_owned(),
+                    history_total: summary["history_total_items"].as_u64()?.try_into().ok()?,
+                })
+            };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(2), read).await;
+            Some((row.session_id, result.ok()??))
+        })
+        .buffer_unordered(8)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    Ok(summaries)
 }
 
 #[napi]

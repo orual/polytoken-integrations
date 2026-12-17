@@ -176,8 +176,8 @@ fn started_id(stdout: &str) -> Result<&str> {
 }
 
 #[derive(Deserialize)]
-struct Session {
-    session_id: String,
+pub struct LiveSession {
+    pub session_id: String,
     project_path: PathBuf,
     credential_file_path: Option<PathBuf>,
     port: Option<u16>,
@@ -223,42 +223,56 @@ pub struct Daemon {
     health: Value,
 }
 
-impl Daemon {
-    pub async fn attach(id: &str, cwd: &Path) -> Result<Self> {
+impl LiveSession {
+    pub async fn list() -> Result<Vec<Self>> {
         let output = Command::new("polytoken")
             .args(["sessions", "--format", "json"])
             .output()
             .await
             .context("Cannot run polytoken")?;
         ensure!(output.status.success(), "Failed to list Polytoken sessions");
-        let sessions: Vec<Session> = serde_json::from_slice(&output.stdout)?;
-        let session = sessions
-            .into_iter()
-            .find(|s| s.session_id == id)
-            .context("Session not running")?;
+        Ok(serde_json::from_slice(&output.stdout)?)
+    }
+
+    pub async fn connect(&self, cwd: &Path) -> Result<Daemon> {
         ensure!(
-            cwd.is_absolute() && cwd.canonicalize()? == session.project_path.canonicalize()?,
+            cwd.is_absolute() && cwd.canonicalize()? == self.project_path.canonicalize()?,
             "Editor and Polytoken project roots must match"
         );
-        let mut daemon = Self {
+        let mut daemon = Daemon {
             root: cwd.canonicalize()?,
             client: Client::builder()
                 .no_proxy()
                 .redirect(Policy::none())
                 .connect_timeout(Duration::from_secs(5))
                 .build()?,
-            port: session.port.context("Missing daemon port")?,
+            port: self.port.context("Missing daemon port")?,
             token: credential(
-                &session
-                    .credential_file_path
+                self.credential_file_path
+                    .as_deref()
                     .context("No local daemon credential")?,
             )?,
             health: Value::Null,
         };
         let health = daemon.get("/health").await?;
-        ensure!(health["session_id"] == id, "Daemon session ID mismatch");
+        ensure!(
+            health["session_id"] == self.session_id,
+            "Daemon session ID mismatch"
+        );
         daemon.health = health;
         Ok(daemon)
+    }
+}
+
+impl Daemon {
+    pub async fn attach(id: &str, cwd: &Path) -> Result<Self> {
+        LiveSession::list()
+            .await?
+            .into_iter()
+            .find(|s| s.session_id == id)
+            .context("Session not running")?
+            .connect(cwd)
+            .await
     }
 
     pub fn health(&self) -> &Value {

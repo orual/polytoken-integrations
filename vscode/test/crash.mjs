@@ -76,6 +76,9 @@ if (process.argv[2] === '--host') {
       await once(process, 'message');
     } else if (process.argv[3] === 'parallel') {
       const other = await native.createSession(process.argv[4]);
+      const activity = async () => (await native.sessionActivity({ [other.id]: process.argv[4] }))[other.id];
+      assert.equal((await activity()).busy, false);
+      assert.deepEqual(await native.sessionActivity({ [other.id]: path.join(process.argv[4], 'nested') }), {});
       const diagnostics = async () => JSON.parse(await other.diagnostics());
       const catalogStatus = await diagnostics();
       assert.equal(catalogStatus.providers.mock, 2);
@@ -199,6 +202,7 @@ if (process.argv[2] === '--host') {
         return snapshot.sync.queue;
       };
       const initial = await queue();
+      assert.equal((await activity()).busy, true);
       assert.equal(initial.items.length, 1);
       const draft = 'Withdraw this message. '.repeat(40);
       assert.equal(await other.sendMessage(draft), true);
@@ -271,6 +275,7 @@ if (process.argv[2] === '--host') {
         const request = pending.decisions.find(item => item.interrogative_id === requestId);
         assert.ok(request, `Missing pending ${event.interrogative_type ?? event.type}`);
         if (request.type === 'ask_user_question') {
+          assert.equal((await activity()).attention, true);
           // A fresh client can see a drained item and a new, identical prompt in /sync.
           assert.equal(await other.sendMessage('Add an integration test.'), true);
           const peer = await native.reconnectSession(identity.projectPath, identity.id);
@@ -570,6 +575,7 @@ if (process.argv[2] === '--host') {
       await sessions.stop(ref, id => closed.push(id));
       assert.deepEqual(closed, [other.id]);
       await assert.rejects(native.reconnectSession(ref.projectPath, other.id), /not running/);
+      assert.equal(await activity(), undefined);
       await assert.rejects(native.stopSession(ref.projectPath, other.id), /not running/);
       await sessions.exportHtml(ref);
       const html = await readFile(outputPath, 'utf8');
