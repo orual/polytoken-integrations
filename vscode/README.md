@@ -39,7 +39,9 @@ Slash commands, models, facets, reasoning effort, permissions, goals, plans, tod
 A few controls and shortcuts are tailored to the editor:
 
 - Type `@` to reference files, directories, skills, models, model groups, or subagents (`@skill:`, `@model:`, `@modelgroup:`, `@subagent:`). With a model highlighted, press `[` or `]` to set its reasoning level for that reference only.
-- Press **Enter** to send or **Shift+Enter** for a newline. While a turn is running, **Queue** appends your next message to the daemon's queue, **Withdraw newest** pulls the last queued message back into the composer, and **Stop** interrupts the current turn.
+- Press **Enter** to send or **Shift+Enter** for a newline. While a turn is running, **Queue** places your next message below the agent's live output, above the composer. Queued messages appear in italics until processed. **Withdraw** returns the newest one to the composer.
+- Press **Escape** or click **Stop** to interrupt the current turn. A queued message can start immediately. Escape dismisses open menus, search, and dialogs first.
+- Press **Ctrl+Enter** to interrupt and process all queued messages together, in order. If you have a draft, Polytoken queues it last before interrupting. With no draft or queued messages, **Ctrl+Enter** just stops the turn.
 - Press **Ctrl+R** (or `/history`) to search earlier prompts in the session, or press **Up** in an empty composer to step through recent prompts.
 - Press **Ctrl+F** (**Cmd+F** on macOS) to search the open transcript, including collapsed thoughts and tool output. Press **Alt+Up/Down** or drag the position bar on the right to jump between prompts.
 - Click **Ready** or **Working** in the bottom bar (or run `/inspect`) to inspect providers, MCP servers, plugins, language servers, tools, and diagnostics without disturbing your draft. Run `/feedback` to file an extension issue or send feedback to Polytoken.

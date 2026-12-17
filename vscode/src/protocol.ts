@@ -180,7 +180,7 @@ export type WebviewMessage =
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
-  | { type: "send"; content: string; context: number[]; files: number[]; resized?: { id: number; bytes: ArrayBuffer }[] }
+  | { type: "send"; content: string; context: number[]; files: number[]; interruptPromptId?: string; resized?: { id: number; bytes: ArrayBuffer }[] }
   | { type: "withdraw"; revision: string; newest: string }
   | { type: "pickFiles" }
   | { type: "previewAttachment" | "openAttachment"; path: string }

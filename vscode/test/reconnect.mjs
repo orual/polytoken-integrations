@@ -185,6 +185,48 @@ function replay(packets) {
   return session;
 }
 
+test('interrupt sends first, targets only the old prompt and never retries a delivered draft', async t => {
+  const session = source('interrupt');
+  let current = 'first';
+  session.snapshot = async () => JSON.stringify({ sync: { turn: { prompt_id: current } },
+    state: { flags: [], todos: [] }, history: [], turnInFlight: true });
+  const { webview, messages } = panel(t, session);
+  const stops = [];
+  session.cancel = async id => { stops.push(id); throw Error('stop failed'); };
+  webview.receive({ type: 'ready' });
+  await tick();
+  const request = { type: 'send', content: 'change course', context: [], files: [], interruptPromptId: current };
+  session.sendMessage = async () => { throw Error('rejected'); };
+  webview.receive(request);
+  await tick();
+  assert.deepEqual(stops, []);
+  assert.ok(messages.some(m => m.type === 'error' && m.action === 'send'));
+  messages.length = 0;
+  const admission = Promise.withResolvers();
+  session.sendMessage = () => admission.promise;
+  webview.receive(request);
+  await tick();
+  assert.deepEqual(stops, []);
+  admission.resolve(true);
+  await tick();
+  assert.deepEqual(stops, ['first']);
+  assert.ok(messages.some(m => m.type === 'sent' && m.queued));
+  assert.deepEqual(messages.filter(m => m.type === 'error').map(m => m.action), ['cancel']);
+  session.sendMessage = async () => false;
+  webview.receive(request);
+  await tick();
+  current = 'second';
+  webview.receive({ type: 'cancel', promptId: 'stale' });
+  await tick();
+  session.sendMessage = async () => true;
+  webview.receive(request);
+  await tick();
+  assert.deepEqual(stops, ['first']);
+  webview.receive({ type: 'cancel', promptId: current });
+  await tick();
+  assert.deepEqual(stops, ['first', 'second']);
+});
+
 test('the footer follows the saved notification queue even when sync and history stay stale', async t => {
   const session = source('notifications');
   const { webview, messages, dir } = panel(t, session);

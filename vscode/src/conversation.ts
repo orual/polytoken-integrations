@@ -1065,6 +1065,12 @@ export class Conversation {
           const { images, content } = await this.attachments.prepare(message.files, this.sessionDirectory,
             [prompt, ...parts].filter(Boolean).join("\n\n"), message.resized);
           const queued = await source.sendMessage(content, JSON.stringify(images));
+          // Admission and cancellation are separate daemon operations. A
+          // failed stop must never put an already delivered draft back.
+          if (queued && message.interruptPromptId && message.interruptPromptId === this.promptId && source === this.session) {
+            void source.cancel(message.interruptPromptId).catch(error =>
+              this.failed(`Message queued, but could not stop the previous turn: ${error}`, "cancel"));
+          }
           this.refreshTotals();
           for (const id of ids) this.excerpts.delete(id);
           for (const id of message.files) this.attachments.remove(id);

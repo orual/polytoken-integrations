@@ -12,6 +12,7 @@
   import { onMount, tick } from "svelte";
   import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, transcriptDefaults, type AttachmentInfo, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
+  import UserAvatar from "./UserAvatar.svelte";
   import Navigation from "./Navigation.svelte";
   import { findRanges, revealMatch } from "./transcriptFind";
   import { clientFile, resizeHostImages } from "./imageFiles";
@@ -91,7 +92,7 @@
   });
   let sending = $state(false);
   let submittedDraft = "";
-  let cancelling = $state(false);
+  let stoppingPrompt = $state<string>();
   let streaming = $state<StreamPart[]>([]);
   let transcriptSettings = $state(transcriptDefaults);
   let firstMessage = $derived(session?.status === "idle" && !session.messages.length && !streaming.length && !sending && !compaction?.text);
@@ -164,7 +165,13 @@
     void tick().then(() => composer.focusEnd());
   }
 
-  async function send() {
+  async function send(interrupt = false) {
+    const interruptPromptId = interrupt && session?.status === "busy" && !shell && !slashCommand
+      ? session.promptId : undefined;
+    if (interruptPromptId && !sending && !uploading && !draft.trim() && !files.length && !excerpts.length) {
+      cancel();
+      return;
+    }
     if (!canSend) return;
     if (shell) {
       vscode.postMessage({ type: "shell", command: draft, shared: shell === "shared" });
@@ -186,7 +193,7 @@
       const resized = await resizeHostImages(files.filter(file => ids.includes(file.id)),
         name => preparing = `Resizing ${name}…`);
       if (ids.length && sending) preparing = "Sending attachments…";
-      if (sending) vscode.postMessage({ type: "send", content: submittedDraft, context, files: ids, resized });
+      if (sending) vscode.postMessage({ type: "send", content: submittedDraft, context, files: ids, resized, interruptPromptId });
     } catch (reason) {
       editDraft(submittedDraft);
       submittingDone();
@@ -201,9 +208,9 @@
   }
 
   function cancel() {
-    if (session?.status !== "busy" || !session.promptId || cancelling) return;
+    if (session?.status !== "busy" || !session.promptId || stoppingPrompt === session.promptId) return;
     vscode.postMessage({ type: "cancel", promptId: session.promptId });
-    cancelling = true;
+    stoppingPrompt = session.promptId;
   }
 
   onMount(() => {
@@ -231,9 +238,15 @@
       drawer = false;
     }
     function escape(event: KeyboardEvent) {
-      if (drawer && event.key === "Escape") {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat ||
+          event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+          document.querySelector("dialog[open], :popover-open")) return;
+      if (drawer) {
         event.preventDefault();
         void showSidebar(false);
+      } else if (session?.status === "busy" && session.promptId) {
+        event.preventDefault();
+        cancel();
       }
     }
     function receive(event: MessageEvent<unknown>) {
@@ -328,7 +341,7 @@
         error = result = "";
         streaming = [];
         childStream = [];
-        cancelling = false;
+        stoppingPrompt = undefined;
         submittingDone();
         if (message.text !== undefined) editDraft(message.text);
         return;
@@ -404,7 +417,8 @@
         provider = undefined;
         pending = { permissions: [], decisions: [], needsTui: false };
         activity = { jobs: [], selectedHandle: null, detail: null, focus: { kind: "parent" } };
-        cancelling = false;
+        stoppingPrompt = undefined;
+        withdrawing = false;
         answering = [];
         return;
       }
@@ -417,7 +431,7 @@
           editDraft(submittedDraft);
           submittingDone();
         }
-        cancelling = false;
+        if (message.action === "cancel") stoppingPrompt = undefined;
         answering = [];
         return;
       }
@@ -436,7 +450,8 @@
       if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
         compaction = undefined;
       }
-      if (session.status !== "busy") cancelling = false;
+      // A queued prompt can take over without an intervening idle snapshot.
+      if (session.status !== "busy" || session.promptId !== stoppingPrompt) stoppingPrompt = undefined;
       if (follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
     }
     window.addEventListener("message", receive);
@@ -551,6 +566,27 @@
               <button class="icon-button" aria-label="Dismiss provider notice" onclick={() => provider = undefined}>×</button>
             </div>
           {/if}
+          {#if session?.queue && !connectionLost}
+            {@const queue = session.queue}
+            <section class="queue" aria-label="Queued messages">
+              {#each queue.items as item, index (item.id)}
+                <article class="message user queued-item">
+                  <UserAvatar {githubId} />
+                  <div class="queued-text">{item.preview}{#if item.images}<span class="image-count">▧ {item.images}</span>{/if}</div>
+                  <div class="queue-actions">
+                    <span>Queued</span>
+                    {#if index === queue.items.length - 1}
+                      <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || !!uploading || withdrawing || !!files.length || !!excerpts.length}
+                        title="Return the newest queued message to the composer"
+                        onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision, newest: item.id }); }}>
+                        {withdrawing ? "Withdrawing…" : "Withdraw"}
+                      </button>
+                    {/if}
+                  </div>
+                </article>
+              {/each}
+            </section>
+          {/if}
           <Composer bind:this={composer} bind:draft bind:shell {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
             allowShell={!sending && !uploading && !files.length && !excerpts.length}
             messages={session?.messages ?? []} searchHistory={() => vscode.postMessage({ type: "promptHistory" })}
@@ -584,22 +620,6 @@
             <span>Couldn’t reconnect. Check that the session is running.</span>
             <button class="terminal-button" onclick={() => vscode.postMessage({ type: "reconnect" })}>Retry</button>
           </div>
-        {/if}
-        {#if session?.queue && !connectionLost}
-          {@const queue = session.queue}
-          <section class="queue" aria-label="Queued messages">
-            <div class="section-heading">
-              <h2>Queued · {queue.items.length}</h2>
-              <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || !!uploading || withdrawing || !!files.length || !!excerpts.length}
-                title="Return the newest queued message to the composer"
-                onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision, newest: queue.items.at(-1)!.id }); }}>
-                Withdraw newest
-              </button>
-            </div>
-            {#each queue.items as item (item.id)}
-              <div class="queued-item" title={item.preview}>{item.images ? `▧ ${item.images} · ` : ""}{item.preview}</div>
-            {/each}
-          </section>
         {/if}
         {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}
         {#if savedDrafts.length}
@@ -757,9 +777,13 @@
             }} />
           {/if}
           {#if session?.status === "busy"}
-            <button class="cancel" onclick={cancel} disabled={cancelling || !session.promptId}>{cancelling ? "Stopping…" : "■ Stop"}</button>
+            {@const cancelling = !!stoppingPrompt && stoppingPrompt === session.promptId}
+            <button class="cancel" onclick={cancel} title="Stop current turn (Escape)" aria-keyshortcuts="Escape"
+              disabled={cancelling || !session.promptId}>{cancelling ? "Stopping…" : "■ Stop"}</button>
           {/if}
-          <button class="send-prompt" onclick={send} disabled={!canSend}>{runningShell ? "Running…" : shell === "shared" ? "Run and share" : shell ? "Run privately" : session?.status === "busy" && !slashCommand ? "Queue" : "Send"} ↑</button>
+          <button class="send-prompt" onclick={() => send()} disabled={!canSend}
+            title={session?.status === "busy" && !slashCommand && !shell ? "Enter to queue · Ctrl+Enter to send and interrupt" : undefined}
+          >{runningShell ? "Running…" : shell === "shared" ? "Run and share" : shell ? "Run privately" : session?.status === "busy" && !slashCommand ? "Queue" : "Send"} ↑</button>
   </footer>
 </div>
 
@@ -821,8 +845,15 @@
 
 <style>
   .auto-handoff { color: var(--vscode-editorWarning-foreground, #cca700); }
-  .queue { margin-block: 4px; font-size: 11px; color: var(--vscode-descriptionForeground); }
-  .queued-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block: 2px; }
+  .queue { margin-top: 6px; color: var(--vscode-descriptionForeground); container-type: inline-size; }
+  .queued-item { grid-template-columns: 16px minmax(0, 1fr) auto; line-height: 1.55; padding-block: 7px; }
+  .queued-text { white-space: pre-wrap; font-style: italic; }
+  .image-count { margin-inline-start: 4px; font-style: normal; }
+  .queue-actions { display: flex; align-items: center; align-self: start; gap: 8px; font-size: 11px; min-height: 21px; }
+  @container (max-width: 410px) {
+    .queue-actions { grid-column: 2; }
+    .queued-item { grid-template-columns: 16px minmax(0, 1fr); row-gap: 2px; }
+  }
   .attach { background: currentColor; color: inherit; width: 18px; height: 20px; border: 0; mask: url("../media/codicons/attach.svg") center / 16px no-repeat; }
   .attach:hover { color: var(--vscode-foreground); }
   .transfer { font-size: 12px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; padding: 4px; }

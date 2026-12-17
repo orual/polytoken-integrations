@@ -29,7 +29,7 @@
     shell?: "private" | "shared";
     allowShell: boolean;
     disabled: boolean;
-    send: () => void;
+    send: (interrupt?: boolean) => void;
     commands: { name: string; description: string }[];
     settings: Settings;
   } = $props();
@@ -360,7 +360,11 @@
       }
       return;
     }
-    if ((open || reference) && event.key === "Escape") {
+    if (event.key === "Enter" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) send(true);
+    } else if ((open || reference) && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       dismissed = true;
