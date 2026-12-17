@@ -7,7 +7,8 @@
   import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
 
-  let { messages, streaming, openFile, githubId, model, models, rewind, autoHideThoughts, promptImages }: {
+  let { messages, streaming, openFile, githubId, model, models, rewind, copy, autoHideThoughts, promptImages }: {
+    copy?: (text: string) => void;
     promptImages?: Record<string, string[]>;
     autoHideThoughts: AutoHideThoughts;
     rewind?: (messageId: string) => void;
@@ -19,19 +20,22 @@
     openFile: (file: ToolLocation) => void;
   } = $props();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
-  const turnOpenings = $derived.by(() => {
-    const openings = new Set<number>();
-    let atStart = true;
-    for (const [index, message] of messages.entries()) {
-      if (message.kind === "user") atStart = true;
-      else if (atStart && (message.kind === "thought" || message.kind === "assistant" ||
+  const avatarRows = $derived.by(() => {
+    const rows = new Set<number>();
+    let previous: number | undefined;
+    for (const [index, message] of [...messages, ...streaming].entries()) {
+      if (message.kind === "user") {
+        previous = undefined;
+      } else if (message.kind === "assistant" || message.kind === "text") {
+        if (previous === undefined || index - previous > 2) rows.add(index);
+        previous = index;
+      } else if (previous === undefined && (message.kind === "thought" ||
           message.kind === "tool" || (message.kind === "shell" && message.source === "Agent"))) {
-        openings.add(index);
-        atStart = false;
+        rows.add(index);
+        previous = index;
       }
     }
-    if (atStart) openings.add(messages.length);
-    return openings;
+    return rows;
   });
   const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 </script>
@@ -92,16 +96,16 @@
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
       ? clock.format(Date.parse(message.timestamp)) : undefined}
     {#if message.kind === "thought"}
-      {@render thought(message.text, false, turnOpenings.has(index), message.durationMs, message.model)}
+      {@render thought(message.text, false, avatarRows.has(index), message.durationMs, message.model)}
     {:else if message.kind === "shell"}
-      <div class="shell-row" class:opening={turnOpenings.has(index)}>
-        {#if turnOpenings.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
+      <div class="shell-row" class:opening={avatarRows.has(index)}>
+        {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
         <Terminal run={message} />
       </div>
     {:else if message.kind === "tool"}
       <details class="tool" open={!!message.diff} class:failed={message.status === "Failed"}>
-        <summary title={timestamp} class:opening={turnOpenings.has(index)}>
-          {#if turnOpenings.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
+        <summary title={timestamp} class:opening={avatarRows.has(index)}>
+          {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
           <span class="tool-title">{message.title}</span>
           {#if !message.diff}<span class="brief" title={message.brief}>{message.brief ?? ""}</span>{/if}
           {#if message.spawnModel}
@@ -172,8 +176,15 @@
             {#if image}<img class="prompt-image" src={image} loading="lazy" alt={`Attachment ${index + 1}`} />{:else}[Image unavailable]{/if}
           {/each}</div>
         {:else}
-          {@render agentAvatar(message.model ?? model)}
+          {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{:else}<span></span>{/if}
           <Markdown text={message.text} />
+        {/if}
+        {#if copy && message.text}
+          <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(message.text)}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+              <rect x="5.5" y="5.5" width="9" height="9" rx="1" /><path d="M10.5 4V2.5q0-1-1-1h-7q-1 0-1 1v7q0 1 1 1H4" />
+            </svg>
+          </button>
         {/if}
         {@render rewindButton(message)}
       </article>
@@ -181,10 +192,10 @@
   {/each}
   {#each streaming as part, index}
     {#if part.kind === "thought"}
-      {@render thought(part.text, index === streaming.length - 1, turnOpenings.has(messages.length + index))}
+      {@render thought(part.text, index === streaming.length - 1, avatarRows.has(messages.length + index))}
     {:else}
       <article class="message" aria-label="Agent response">
-        {@render agentAvatar(model)}
+        {#if avatarRows.has(messages.length + index)}{@render agentAvatar(model)}{:else}<span></span>{/if}
         <Markdown text={part.text} />
       </article>
     {/if}
@@ -200,7 +211,6 @@
   .opening { position: relative; }
   .opening > .avatar { position: absolute; left: -24px; top: 2px; margin: 0; }
   .shell-row.opening > .avatar { left: 0; top: 10px; }
-  .thought.opening + .message:not(.user) > .avatar { visibility: hidden; }
   .inline-thought { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; }
   .inline-thought > span { flex: none; }
   .inline-thought :global(strong) { font-weight: inherit; }
@@ -235,9 +245,11 @@
   .provider[data-provider="fireworks"] { mask-image: url("../media/fireworks.svg"); }
   .provider[data-provider="together"] { mask-image: url("../media/together.svg"); }
   .prompt-text { white-space: pre-wrap; }
-  :is(.message, .notice, summary):has(> .rewind) { position: relative; padding-right: 26px; }
+  :is(.message, .notice, summary):has(> :is(.copy, .rewind)) { position: relative; padding-right: 26px; }
+  .message:has(> .copy + .rewind) { padding-right: 48px; }
+  .message:has(> .rewind) > .copy { right: 22px; }
   :is(.notice, summary) > .rewind { top: calc(50% - 11px); }
-  .rewind { display: grid; place-items: center; position: absolute; top: 7px; right: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground, #aaa); opacity: 0; }
-  :is(.message, .notice, summary):hover > .rewind, .rewind:focus-visible { opacity: 1; }
-  .rewind:hover { background: var(--vscode-toolbar-hoverBackground, #5555); color: var(--vscode-foreground); }
+  .rewind, .copy { display: grid; place-items: center; position: absolute; top: 7px; right: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground, #aaa); opacity: 0; }
+  :is(.message, .notice, summary):hover > :is(.copy, .rewind), :is(.copy, .rewind):focus-visible { opacity: 1; }
+  :is(.copy, .rewind):hover { background: var(--vscode-toolbar-hoverBackground, #5555); color: var(--vscode-foreground); }
 </style>

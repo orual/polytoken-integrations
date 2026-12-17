@@ -11,6 +11,7 @@ import { inputDiff, patchDiff, previewDiff, type DiffView } from "./diff";
 export type SessionStatus = "connecting" | "idle" | "busy" | "disconnected";
 
 export const maxAttachmentBytes = 20 * 1024 * 1024;
+export const maxFileImageBytes = 5_000_000;
 export const maxAttachments = 16;
 export interface AttachmentInfo { id: number; name: string; size: number; preview?: string }
 export interface FileMatches { query: string; files: string[]; building: boolean; truncated: boolean; failed?: boolean }
@@ -133,6 +134,7 @@ export type WebviewMessage =
   | { type: "deleteTodo"; id: number }
   | { type: "cancelCompaction"; id: string }
   | { type: "promptHistory" }
+  | { type: "copyMessage"; text: string }
   | { type: "inspectSession" }
   | { type: "searchFiles"; query: string }
   | { type: "rewind"; messageId: string; revision: string }
@@ -140,7 +142,7 @@ export type WebviewMessage =
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
-  | { type: "send"; content: string; context: number[]; files: number[] }
+  | { type: "send"; content: string; context: number[]; files: number[]; resized?: { id: number; bytes: ArrayBuffer }[] }
   | { type: "withdraw"; revision: string }
   | { type: "pickFiles" }
   | { type: "attachFiles"; files: { name: string; bytes: ArrayBuffer }[] }

@@ -710,6 +710,9 @@ export class Conversation {
         return;
       case "promptHistory":
         return this.searchPrompts();
+      case "copyMessage":
+        if (typeof message.text === "string") await vscode.env.clipboard.writeText(message.text);
+        return;
       case "inspectSession":
         return this.inspectSession();
       case "searchFiles": {
@@ -833,9 +836,8 @@ export class Conversation {
             return formatExcerpt(part);
           });
           const prompt = message.content.replace(/^(\s*)\/\//, "$1/");
-          const { images, paths } = await this.attachments.prepare(message.files, this.sessionDirectory);
-          const references = paths.map(path => `Attached file on the session host: ${JSON.stringify(path)}`);
-          const content = [prompt, ...parts, ...references].filter(Boolean).join("\n\n");
+          const { images, content } = await this.attachments.prepare(message.files, this.sessionDirectory,
+            [prompt, ...parts].filter(Boolean).join("\n\n"), message.resized);
           const queued = await this.session.sendMessage(content, JSON.stringify(images));
           this.refreshTotals();
           for (const id of ids) this.excerpts.delete(id);

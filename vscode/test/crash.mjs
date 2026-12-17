@@ -219,13 +219,19 @@ if (process.argv[2] === '--host') {
       }
       const { Attachments } = createRequire(import.meta.url)('../dist/attachments.js');
       const attachments = new Attachments();
+      const large = new Uint8Array(1536 * 1024);
+      large.set(Buffer.from(images[0].data, 'base64'));
       attachments.add([
         { name: 'read me.txt', bytes: new TextEncoder().encode('staged for the agent').buffer },
         { name: 'clipboard.png', bytes: Uint8Array.from(Buffer.from(images[0].data, 'base64')).buffer },
+        { name: 'clipboard', bytes: large.buffer },
       ]);
-      const prepared = await attachments.prepare(attachments.list().map(part => part.id), before.state.session_dir);
+      const prepared = await attachments.prepare(attachments.list().map(part => part.id), before.state.session_dir, 'Inspect this image.');
       assert.equal(await readFile(prepared.paths[0], 'utf8'), 'staged for the agent');
-      const caption = `Inspect this image.\n\nAttached file on the session host: ${JSON.stringify(prepared.paths[0])}`;
+      assert.equal(path.extname(prepared.paths[1]), '.png');
+      assert.deepEqual(await readFile(prepared.paths[1]), Buffer.from(large));
+      const caption = prepared.content;
+      for (const file of prepared.paths) assert.ok(caption.includes(JSON.stringify(file)));
       assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), false);
       while (JSON.parse(await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
       const imageSnapshot = JSON.parse(await other.snapshot());

@@ -1,6 +1,7 @@
 import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { maxAttachmentBytes, maxAttachments, type AttachmentInfo } from "./protocol";
+import { maxAttachmentBytes, maxAttachments, maxFileImageBytes, type AttachmentInfo } from "./protocol";
+import { imageType } from "./imageType";
 
 interface FilePart {
   name: string;
@@ -9,11 +10,11 @@ interface FilePart {
   staged?: string;
 }
 
-function imageType(bytes: Buffer) {
-  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
-  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
-  if (/^GIF8[79]a$/.test(bytes.toString("latin1", 0, 6))) return "image/gif";
-  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+function stagedName(name: string, mediaType?: string) {
+  const safe = name.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "") || "file";
+  // file_read recognises images by extension, even for nameless clipboard data.
+  const extension = mediaType ? `.${mediaType.slice(6)}` : safe.match(/\.[a-zA-Z0-9]{1,16}$/)?.[0] ?? "";
+  return safe.replace(/\.[a-zA-Z0-9]{1,16}$/, "").slice(0, 200 - extension.length) + extension;
 }
 
 export class Attachments {
@@ -60,27 +61,43 @@ export class Attachments {
     this.parts.delete(id);
   }
 
-  async prepare(ids: number[], directory?: string) {
+  async prepare(ids: number[], directory?: string, prompt = "", resized: { id: number; bytes: ArrayBuffer }[] = []) {
     const images = [];
-    const paths = [];
+    const paths: string[] = [];
+    // /prompt has a 2 MiB JSON body limit. Reserve space for staged paths and framing.
+    let remaining = 2 * 1024 * 1024 - 64 * 1024 - Buffer.byteLength(JSON.stringify(prompt));
     for (const id of new Set(ids)) {
       const part = this.parts.get(id);
       if (!part) throw new Error("Attachments changed. Check the files before sending.");
-      if (part.mediaType) {
+      const encodedSize = 4 * Math.ceil(part.bytes.length / 3);
+      if (part.mediaType && encodedSize <= remaining) {
+        remaining -= encodedSize;
         images.push({ media_type: part.mediaType, data: part.bytes.toString("base64") });
         continue;
       }
       if (!directory || !isAbsolute(directory)) throw new Error("No session directory is available for file attachments.");
       if (!part.staged) {
         // The extension host runs beside the daemon, even when the source file is local to the UI.
+        let { bytes, mediaType } = part;
+        if (mediaType && bytes.length > maxFileImageBytes) {
+          const replacement = resized.find(image => image.id === id);
+          if (!(replacement?.bytes instanceof ArrayBuffer) || replacement.bytes.byteLength > maxFileImageBytes) {
+            throw new Error(`Could not resize ${part.name}.`);
+          }
+          bytes = Buffer.from(replacement.bytes);
+          mediaType = imageType(bytes);
+          if (!mediaType) throw new Error(`Invalid resized image: ${part.name}.`);
+        }
         const folder = await mkdtemp(join(await realpath(directory), "attachment-"));
-        const name = part.name.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "").slice(0, 200) || "file";
-        const path = join(folder, name);
-        await writeFile(path, part.bytes, { flag: "wx", mode: 0o600 });
+        const path = join(folder, stagedName(part.name, mediaType));
+        await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
         part.staged = path;
       }
       paths.push(part.staged);
     }
-    return { images, paths };
+    const references = paths.map(path => JSON.stringify(path)).join("\n");
+    const content = [prompt, references && `Read the attached files on the session host:\n${references}`]
+      .filter(Boolean).join("\n\n");
+    return { images, paths, content };
   }
 }

@@ -11,6 +11,8 @@
   import { onMount, tick } from "svelte";
   import { maxAttachmentBytes, maxAttachments, parseHostMessage, type AttachmentInfo, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
+  import Navigation from "./Navigation.svelte";
+  import { clientFile, resizeHostImages } from "./imageFiles";
   import Composer from "./Composer.svelte";
   import { commands, settingNames, type Settings } from "../src/commands";
   import Monitor from "./Monitor.svelte";
@@ -75,8 +77,8 @@
   let childStream = $state<StreamPart[]>([]);
   let answering = $state<string[]>([]);
   let pending = $state<Pending>({ permissions: [], decisions: [], needsTui: false });
-  let transcript: HTMLElement;
-  let follow = true;
+  let transcript: HTMLElement = $state()!;
+  let follow = $state(true);
   let viewportHeight = $state(0);
   let contentHeight = $state(0);
   let scrollTop = $state(0);
@@ -116,7 +118,8 @@
           [...incoming, ...files].reduce((sum, file) => sum + file.size, 0) > maxAttachmentBytes) {
         throw new Error(`Attach up to ${maxAttachments} files totalling at most 20 MiB.`);
       }
-      const parts = await Promise.all(incoming.map(async file => ({ name: file.name, bytes: await file.arrayBuffer() })));
+      const parts = [];
+      for (const file of incoming) parts.push(await clientFile(file));
       vscode.postMessage({ type: "attachFiles", files: parts });
     } catch (reason) {
       uploading = false;
@@ -135,7 +138,7 @@
     void tick().then(() => composer.focusEnd());
   }
 
-  function send() {
+  async function send() {
     if (!canSend) return;
     if (shell) {
       vscode.postMessage({ type: "shell", command: draft, shared: shell === "shared" });
@@ -144,7 +147,8 @@
       follow = true;
       return;
     }
-    vscode.postMessage({ type: "send", content: draft, context: excerpts.map(part => part.id), files: composer.fileIds() });
+    const ids = composer.fileIds();
+    const context = excerpts.map(part => part.id);
     submittedDraft = draft;
     if (!compaction?.active) compaction = undefined;
     draft = "";
@@ -152,6 +156,14 @@
     error = "";
     follow = true;
     result = "";
+    try {
+      const resized = await resizeHostImages(files.filter(file => ids.includes(file.id)));
+      if (sending) vscode.postMessage({ type: "send", content: submittedDraft, context, files: ids, resized });
+    } catch (reason) {
+      editDraft(submittedDraft);
+      submittingDone();
+      error = `Could not prepare attached image: ${reason}`;
+    }
   }
 
   function submittingDone() {
@@ -422,6 +434,7 @@
           {:else}
             {@const revision = session.historyRevision}
             <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages}
+              copy={text => vscode.postMessage({ type: "copyMessage", text })}
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
@@ -450,6 +463,10 @@
             disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
           </div>
         </div>
+        {#if session && !firstMessage && transcript}
+          <Navigation viewport={transcript} away={!follow && overflow > 0} pause={() => follow = false}
+            bottom={() => { follow = true; transcript.scrollTop = transcript.scrollHeight; }} />
+        {/if}
         {#if session && session.messages.length && overflow > 0 && ticks >= 2}
           <div class="position">
             {#each Array(ticks) as _, index}

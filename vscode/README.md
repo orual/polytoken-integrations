@@ -47,7 +47,13 @@ Todo status icons come from [VS Code Codicons](https://github.com/microsoft/vsco
 by Microsoft and contributors ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 
 Click or drag the position indicator at the right of the conversation to
-jump through the thread. The bottom tick resumes following new messages.
+jump through the thread. **Alt+Up/Down** jumps between prompts. Click the
+floating down arrow or the bottom tick to resume following new messages.
+
+Press **Ctrl+F** (**Cmd+F** on macOS) to search the conversation, including
+collapsed thoughts and tool output. **Enter** and **Shift+Enter** step through
+matches. **Escape** closes search. Hover over a prompt or response and click
+**Copy message** to copy the original text, including Markdown.
 
 Provider retries and cooldowns appear in the thread. Failed turns stay in
 the transcript. After reopening a session, older turns may show only that
@@ -139,13 +145,17 @@ into the composer. Backspace immediately
 after a thumbnail removes it. You can also right-click **Remove Attachment**.
 Attach up to 16 files totalling 20 MiB per message.
 
-PNG, JPEG, GIF, and WebP images go directly to Polytoken. Use a model
-that supports images. For other files the extension writes a private copy
-inside the session directory on the workspace host when you send, and
-includes its path in the prompt. This works across SSH, tunnels, and WSL
-without adding files to the project. Staged copies remain with the session,
-including after withdrawal. Unsent attachments are held in memory until
-you close the tab.
+PNG, JPEG, GIF, and WebP images travel inline when they fit the daemon's
+2 MiB prompt limit after base64 encoding. Images over 5 MB are resized
+to a still image. For files from this device, resizing happens before upload.
+
+For images that don't fit inline, PDFs, and other files, the extension
+writes private copies inside the session directory on the workspace host
+when you send. The prompt asks the agent to read those paths. You may need
+to approve access. The model must support image tool results to see staged
+images, and reading PDFs may require a PDF reader such as `pdftotext` on
+the host. Staged copies remain with the session, including after withdrawal.
+Unsent attachments stay in memory until you close the tab.
 
 ## Send a selection or review several files
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Attachments } from '../dist/attachments.js';
-import { maxAttachments } from '../dist/protocol.js';
+import { maxAttachments, maxFileImageBytes } from '../dist/protocol.js';
 
 test('private file copies stay inside the session and cancelled attachments never reach disk', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'polytoken-attachments-'));
@@ -45,4 +45,44 @@ test('image bytes survive preview, send and withdrawal without depending on a lo
   await assert.rejects(files.prepare([image.id]), /changed/);
   files.restoreImages(images);
   assert.equal(files.list()[0].preview, image.preview);
+});
+
+test('inline images share the JSON limit with the escaped prompt; PDFs and overflow images retain their bytes', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'polytoken-attachments-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = new Attachments();
+  const jpeg = new Uint8Array(730 * 1024);
+  jpeg.set([255, 216, 255]);
+  const pdf = new TextEncoder().encode('%PDF-1.7\n');
+  files.add([
+    { name: 'cat.jpg', bytes: jpeg.buffer },
+    { name: 'cat.png', bytes: jpeg.buffer },
+    { name: 'a'.repeat(230) + '.pdf', bytes: pdf.buffer },
+  ]);
+  const prompt = '"'.repeat(96 * 1024);
+  const { images, paths, content } = await files.prepare(files.list().map(file => file.id), dir, prompt);
+  assert.equal(images.length, 1);
+  assert.ok(Buffer.byteLength(JSON.stringify({ content, images })) < 2 * 1024 * 1024);
+  assert.ok(content.startsWith(prompt));
+  assert.equal(path.extname(paths[0]), '.jpeg');
+  assert.deepEqual(await readFile(paths[0]), Buffer.from(jpeg));
+  assert.equal(path.extname(paths[1]), '.pdf');
+  assert.deepEqual(await readFile(paths[1]), Buffer.from(pdf));
+});
+
+test('oversized host images require a matching resized copy before staging', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'polytoken-attachments-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = new Attachments();
+  const original = new Uint8Array(maxFileImageBytes + 1);
+  original.set([255, 216, 255]);
+  files.add([{ name: 'photo.jpg', bytes: original.buffer }]);
+  const [{ id }] = files.list();
+  await assert.rejects(files.prepare([id], dir), /resize/);
+  assert.deepEqual(await readdir(dir), []);
+  const bytes = new TextEncoder().encode('RIFF1234WEBP').buffer;
+  const { paths, content } = await files.prepare([id], dir, '', [{ id, bytes }]);
+  assert.equal(path.extname(paths[0]), '.webp');
+  assert.deepEqual(await readFile(paths[0]), Buffer.from(bytes));
+  assert.ok(content.includes(JSON.stringify(paths[0])));
 });
