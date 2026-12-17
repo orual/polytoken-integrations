@@ -79,6 +79,7 @@ export interface SessionSnapshot {
   referenceModels: ReferenceModel[];
   modelGroups: string[];
   queue?: InputQueue;
+  interruptedQueue?: { id: string; preview: string }[];
   notificationCount?: number;
   autoHandoffActive: boolean;
   canQueue: boolean;
@@ -183,6 +184,7 @@ export type WebviewMessage =
   | { type: "ready" }
   | { type: "send"; content: string; context: number[]; files: number[]; interruptPromptId?: string; resized?: { id: number; bytes: ArrayBuffer }[] }
   | { type: "withdraw"; revision: string; newest: string }
+  | { type: "restoreQueued" | "dismissQueued"; id: string }
   | { type: "pickFiles" }
   | { type: "previewAttachment" | "openAttachment"; path: string }
   | { type: "attachFiles"; files: { name: string; bytes: ArrayBuffer }[] }
@@ -312,6 +314,8 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
     (s.plan !== undefined && (!record(s.plan) || typeof s.plan.text !== "string" || !optionalString(s.plan.path))) ||
     !["connecting", "idle", "busy", "disconnected"].includes(String(s.status)) ||
     !optionalString(s.projectPath) || !optionalString(s.cwd) || !optionalString(s.model) || !optionalString(s.facet) ||
+    (s.interruptedQueue !== undefined && (!Array.isArray(s.interruptedQueue) ||
+      !s.interruptedQueue.every(item => record(item) && typeof item.id === "string" && typeof item.preview === "string"))) ||
     !Array.isArray(s.updates) || !s.updates.every(update =>
       record(update) && typeof update.text === "string" && optionalString(update.timestamp)) || !optionalString(s.promptId) ||
     !Array.isArray(s.messages) || !s.messages.every(entry) ||

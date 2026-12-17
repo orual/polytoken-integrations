@@ -120,6 +120,11 @@ impl Launch {
             .output()
             .await?;
         check_scratch_startup(&output)?;
+        if !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("(retry_hint=recent_daemon_exit)")
+        {
+            bail!("Daemon exited recently. Retry in five seconds. (retry_hint=recent_daemon_exit)");
+        }
         ensure!(
             output.status.success(),
             "Could not resume {id}; check `polytoken sessions`"

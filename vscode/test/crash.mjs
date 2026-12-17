@@ -205,17 +205,19 @@ if (process.argv[2] === '--host') {
       assert.equal((await activity()).busy, true);
       assert.equal(initial.items.length, 1);
       const draft = 'Withdraw this message. '.repeat(40);
-      assert.equal(await other.sendMessage(draft), true);
+      const draftId = await other.sendMessage(draft);
       const pendingQueue = await queue();
       assert.equal(pendingQueue.items.length, 2);
+      assert.equal(draftId, pendingQueue.items[1].queue_item_id);
       await assert.rejects(other.withdrawNewest(initial.revision), /409/);
       const restored = JSON.parse(await other.withdrawNewest(pendingQueue.revision));
       assert.equal(restored.id, pendingQueue.items[1].queue_item_id);
       assert.equal(restored.content, draft);
       assert.deepEqual((await queue()).items, initial.items);
       const images = [{ media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }];
-      assert.equal(await other.sendMessage('', JSON.stringify(images)), true);
+      const imageId = await other.sendMessage('', JSON.stringify(images));
       const withImage = await queue();
+      assert.equal(imageId, withImage.items.at(-1).queue_item_id);
       assert.equal(withImage.items.at(-1).image_count, 1);
       const withdrawn = JSON.parse(await other.withdrawNewest(withImage.revision));
       assert.deepEqual(withdrawn.images, images);
@@ -241,7 +243,7 @@ if (process.argv[2] === '--host') {
       assert.deepEqual(await readFile(prepared.paths[1]), Buffer.from(large));
       const caption = prepared.content;
       for (const file of prepared.paths) assert.ok(caption.includes(JSON.stringify(file)));
-      assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), false);
+      assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), null);
       while (JSON.parse(await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
       const imageSnapshot = JSON.parse(await other.snapshot());
       const completed = await activity();
@@ -281,7 +283,7 @@ if (process.argv[2] === '--host') {
         if (request.type === 'ask_user_question') {
           assert.equal((await activity()).attention, true);
           // A fresh client can see a drained item and a new, identical prompt in /sync.
-          assert.equal(await other.sendMessage('Add an integration test.'), true);
+          assert.ok(await other.sendMessage('Add an integration test.'));
           const peer = await native.reconnectSession(identity.projectPath, identity.id);
           try {
             const view = sessionFromNative(JSON.parse(await peer.snapshot()), identity);

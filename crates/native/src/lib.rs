@@ -799,11 +799,15 @@ impl Session {
 
     #[napi]
     pub async fn send_feedback(&self, content: String) -> Result<bool> {
-        self.send_message(content, None).await
+        Ok(self.send_message(content, None).await?.is_some())
     }
 
     #[napi]
-    pub async fn send_message(&self, content: String, images: Option<String>) -> Result<bool> {
+    pub async fn send_message(
+        &self,
+        content: String,
+        images: Option<String>,
+    ) -> Result<Option<String>> {
         self.ensure_attached()?;
         let images: Vec<Value> =
             serde_json::from_str(images.as_deref().unwrap_or("[]")).map_err(js_error)?;
@@ -820,7 +824,16 @@ impl Session {
                 "Could not confirm delivery; check the session before retrying",
             ));
         }
-        Ok(!reply["queued_item"].is_null())
+        if reply["queued_item"].is_null() {
+            return Ok(None);
+        }
+        let id = reply["queued_item"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                Error::from_reason("Delivery unknown. Check the queue before resending.")
+            })?;
+        Ok(Some(id.to_owned()))
     }
 
     #[napi]

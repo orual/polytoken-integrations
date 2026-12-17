@@ -53,6 +53,8 @@ Open tabs keep draft text, attachments, and selected code across window reloads.
 
 If the connection drops while sending a message, the conversation editor can retry once with the same operation ID. This lets the daemon return its original receipt without adding a duplicate message. The editor never retries with a new ID or on a daemon that lacks this protection. If you see **Delivery unknown**, check the transcript and queue before sending the recovered draft again.
 
+Polytoken can lose messages still in its queue when the daemon exits. The tab keeps an encrypted copy of messages you queue from its composer, including attachments and selected code. If the daemon restarts before the tab sees the queue drain, **Restore draft** brings the message back for review. Check the transcript first: the daemon may have processed the message while the tab was disconnected. Closing the tab clears its recovery copies.
+
 ## Reviewing code and plans
 
 Select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+K Ctrl+Alt+P` / `Cmd+K Cmd+Option+P`) to send it with instructions to a session. Under **More Polytoken Actions**, you can also:

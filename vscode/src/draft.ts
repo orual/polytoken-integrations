@@ -5,11 +5,22 @@ import { deserialize, serialize } from "node:v8";
 import { Attachments } from "./attachments";
 import type { Excerpt } from "./selection";
 
+interface DraftParts {
+  files: { name: string; bytes: Buffer }[];
+  excerpts: Excerpt[];
+}
+
+interface QueuedDraft extends DraftParts {
+  epoch: string;
+  text: string;
+}
+
 // The key travels with the serialized VS Code tab, not the daemon session.
 // A second client opening the same conversation gets a separate draft.
 export class Draft {
   readonly attachments = new Attachments();
   readonly excerpts = new Map<number, Excerpt>();
+  readonly queued = new Map<string, QueuedDraft>();
   private readonly key: Buffer;
   private readonly file: string;
   private readonly owner: Buffer;
@@ -38,22 +49,28 @@ export class Draft {
     decipher.setAAD(this.owner);
     decipher.setAuthTag(data.subarray(12, 28));
     const plain = Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]);
-    const draft: { files: { name: string; bytes: Buffer }[]; excerpts: Excerpt[] } = deserialize(plain);
+    const draft: DraftParts & { queued?: Map<string, QueuedDraft> } = deserialize(plain);
+    for (const [id, item] of draft.queued ?? []) this.queued.set(id, item);
+    this.restoreParts(draft);
+    this.saved = true;
+  }
+
+  restoreParts(draft: DraftParts) {
     this.attachments.add(draft.files.map(({ name, bytes }) => ({ name, bytes: Uint8Array.from(bytes).buffer })));
     for (const part of draft.excerpts) this.attach(part);
-    this.saved = true;
   }
 
   save() {
     const files = this.attachments.draftFiles();
     const excerpts = [...this.excerpts.values()];
-    if (!files.length && !excerpts.length) return this.clear();
+    const queued = new Map(this.queued);
+    if (!files.length && !excerpts.length && !queued.size) return this.clear();
     // Serialize mutations so a slow upload cannot resurrect a removed attachment.
     return this.enqueue(async () => {
       const nonce = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
       cipher.setAAD(this.owner);
-      const encrypted = cipher.update(serialize({ files, excerpts }));
+      const encrypted = cipher.update(serialize({ files, excerpts, queued }));
       const final = cipher.final();
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       const temp = `${this.file}.${nonce.toString("hex")}`;

@@ -22,7 +22,7 @@ const vscode = {
 };
 const native = {};
 const load = Module._load;
-let Conversation, SidebarActivity;
+let Conversation, SidebarActivity, resumeSession;
 try {
   Module._load = function (id, ...args) {
     if (id === 'vscode') return vscode;
@@ -30,6 +30,7 @@ try {
     return load.call(this, id, ...args);
   };
   ({ Conversation } = createRequire(import.meta.url)('../dist/conversation.js'));
+  ({ resumeSession } = createRequire(import.meta.url)('../dist/sessions.js'));
   ({ SidebarActivity } = createRequire(import.meta.url)('../dist/sidebarActivity.js'));
 } finally {
   Module._load = load;
@@ -165,7 +166,7 @@ test('selection recovery survives a rejected prompt and clears after delivery', 
     if (message.type === 'sent') sent.resolve();
     if (message.type === 'error') sent.reject(Error(message.message));
   };
-  session.sendMessage = async () => false;
+  session.sendMessage = async () => null;
   webview.receive(request);
   await sent.promise;
   assert.equal(draft.recoveryKey, undefined);
@@ -207,18 +208,18 @@ test('interrupt sends first, targets only the old prompt and never retries a del
   webview.receive(request);
   await tick();
   assert.deepEqual(stops, []);
-  admission.resolve(true);
+  admission.resolve('queued');
   await tick();
   assert.deepEqual(stops, ['first']);
   assert.ok(messages.some(m => m.type === 'sent' && m.queued));
   assert.deepEqual(messages.filter(m => m.type === 'error').map(m => m.action), ['cancel']);
-  session.sendMessage = async () => false;
+  session.sendMessage = async () => null;
   webview.receive(request);
   await tick();
   current = 'second';
   webview.receive({ type: 'cancel', promptId: 'stale' });
   await tick();
-  session.sendMessage = async () => true;
+  session.sendMessage = async () => 'next';
   webview.receive(request);
   await tick();
   assert.deepEqual(stops, ['first']);
@@ -379,6 +380,68 @@ test('a stream gap replaces stale history, refreshes approvals and keeps draft f
   assert.ok(current.detached);
 });
 
+test('a daemon restart offers only undrained drafts from this tab, including attachments', async t => {
+  const old = source('old');
+  const current = source('new');
+  for (const [session, epoch] of [[old, 'before'], [current, 'after']]) {
+    session.snapshot = async () => JSON.stringify({
+      sync: { daemon_epoch: epoch }, state: { flags: [], todos: [] }, history: [], turnInFlight: true,
+    });
+  }
+  const end = Promise.withResolvers();
+  let first = true;
+  old.nextEvent = () => {
+    if (!first) return end.promise;
+    first = false;
+    return old.stream.promise;
+  };
+  native.reconnectSession = async () => current;
+  const { webview, messages, draft, dir } = panel(t, old);
+  webview.receive({ type: 'ready' });
+  await tick();
+  const sends = [];
+  old.sendMessage = async content => {
+    sends.push(content);
+    return `item-${sends.length}`;
+  };
+  const post = webview.postMessage;
+  async function submit(content, files, context) {
+    const sent = Promise.withResolvers();
+    webview.postMessage = message => {
+      post(message);
+      if (message.type === 'sent') sent.resolve();
+      if (message.type === 'error') sent.reject(Error(message.message));
+    };
+    webview.receive({ type: 'send', content, files, context });
+    await sent.promise;
+  }
+  await submit('already drained', [], []);
+  const image = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  draft.attachments.add([{ name: 'photo.png', bytes: image.buffer }]);
+  draft.attach({ path: '/project/file', text: 'unsaved selection', dirty: true,
+    startLine: 1, startColumn: 1, endLine: 1, endColumn: 12, language: 'text' });
+  await submit('//literal', [1], [1]);
+  const persisted = new Draft(dir, '/project', old.id, draft.recoveryKey);
+  await persisted.restore();
+  assert.equal(persisted.queued.get('item-2').text, '//literal');
+  assert.equal(persisted.attachments.size, 0);
+  assert.equal(persisted.excerpts.size, 0);
+  old.stream.resolve(JSON.stringify({ session_id: old.id,
+    event: { type: 'pending_turn_input_drained', item_ids: ['item-1'] } }));
+  await tick();
+  const view = () => replay(messages.filter(m => m.type === 'snapshot'));
+  assert.deepEqual(view().interruptedQueue, []);
+  end.resolve(null);
+  await tick();
+  assert.deepEqual(view().interruptedQueue, [{ id: 'item-2', preview: '//literal' }]);
+  webview.receive({ type: 'restoreQueued', id: 'item-2' });
+  assert.equal(messages.find(m => m.type === 'recalled').text, '//literal');
+  assert.equal([...draft.excerpts.values()][0].text, 'unsaved selection');
+  assert.deepEqual(draft.attachments.draftFiles()[0].bytes, Buffer.from(image));
+  assert.deepEqual(view().interruptedQueue, []);
+  assert.equal(sends.length, 2);
+});
+
 test('a failed initial snapshot recovers even if the event stream stays open', async t => {
   const old = source('stale');
   old.snapshot = async () => { throw Error('lost response'); };
@@ -388,6 +451,27 @@ test('a failed initial snapshot recovers even if the event stream stays open', a
   await tick();
   assert.ok(old.detached);
   assert.equal(replay(messages.filter(m => m.type === 'snapshot')).messages[0].text, 'recovered');
+});
+
+test('explicit resume honours the daemon shutdown guard once and closing cancels the wait', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const attempts = [];
+  native.attachSession = async (project, id) => {
+    attempts.push([project, id]);
+    throw Error('daemon shutting down (retry_hint=recent_daemon_exit)');
+  };
+  const closed = assert.rejects(resumeSession('/project', 'closed', controller.signal), { name: 'AbortError' });
+  const open = assert.rejects(resumeSession('/project', 'open'), /recent_daemon_exit/);
+  await tick();
+  controller.abort();
+  await closed;
+  t.mock.timers.tick(4999);
+  await tick();
+  assert.equal(attempts.length, 2);
+  t.mock.timers.tick(1);
+  await open;
+  assert.deepEqual(attempts, [['/project', 'closed'], ['/project', 'open'], ['/project', 'open']]);
 });
 
 test('restoring a stopped session keeps the draft and only resumes on explicit request', async t => {

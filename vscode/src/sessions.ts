@@ -9,6 +9,17 @@ import { searchSessions } from "./sessionSearch";
 
 export const native: typeof import("../native") = require("../native/polytoken.node");
 
+export async function resumeSession(projectPath: string, sessionId: string, signal?: AbortSignal) {
+  try {
+    return await native.attachSession(projectPath, sessionId);
+  } catch (error) {
+    // The CLI refuses to launch during its five-second shutdown guard.
+    if (!(error instanceof Error && error.message.endsWith("(retry_hint=recent_daemon_exit)"))) throw error;
+    await wait(5000, undefined, { signal });
+    return native.attachSession(projectPath, sessionId);
+  }
+}
+
 export interface SessionRef {
   projectPath: string;
   sessionId: string;

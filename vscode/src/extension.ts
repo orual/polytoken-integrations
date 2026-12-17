@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Draft } from "./draft";
 import { Attribution } from "./attribution";
 import { CommentAnchors } from "./commentAnchors";
-import { chooseProject, native, openTui, Sessions, type SessionRef } from "./sessions";
+import { chooseProject, native, openTui, resumeSession, Sessions, type SessionRef } from "./sessions";
 import { participant } from "./chat";
 import { Conversation } from "./conversation";
 import type { Session } from "../native";
@@ -87,7 +87,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
     }
     // Restoration must neither depend on a live daemon nor run project startup hooks.
-    const session = restored ? ref.sessionId : await native.attachSession(ref.projectPath, ref.sessionId);
+    const session = restored ? ref.sessionId : await resumeSession(ref.projectPath, ref.sessionId);
     return display(ref.projectPath, session, restored, draft);
   }
 

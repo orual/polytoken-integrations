@@ -8,7 +8,7 @@ import type { Attribution } from "./attribution";
 import { attachmentPreview, checkedAttachment, presentAttachments } from "./stagedFiles";
 import { realpath } from "node:fs/promises";
 import type { Session } from "../native";
-import { events, native, openTui } from "./sessions";
+import { events, native, openTui, resumeSession } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
@@ -60,6 +60,7 @@ export class Conversation {
   private diagnosticRevision = 0;
   private readonly failures = new Map<string, string>();
   private queueEvents = new QueueEvents();
+  private daemonEpoch?: string;
   private compaction?: Extract<HostMessage, { type: "compaction" }>;
   private totalsTimer?: NodeJS.Timeout;
   private totalsRevision = 0;
@@ -226,13 +227,14 @@ export class Conversation {
       let state;
       try {
         candidate = resume
-          ? await native.attachSession(this.projectPath, this.sessionId)
+          ? await resumeSession(this.projectPath, this.sessionId, this.lifetime.signal)
           : await native.reconnectSession(this.projectPath, this.sessionId);
         if (this.closed) return candidate.detach();
         // Subscribe before reading history, so events during recovery are buffered.
         state = await this.readSnapshot(candidate);
       } catch (error) {
         candidate?.detach();
+        if (this.closed) return;
         if (resume) this.failed(error);
         if (attempts === delays.length) console.warn("Polytoken reconnect failed", error);
         continue;
@@ -341,7 +343,7 @@ export class Conversation {
       this.send({ type: "draftRecovery", key: this.draft.recoveryKey });
     } catch {
       this.send({ type: "draftRecovery" });
-      this.failed("Could not save draft attachments. They may be lost on reload.");
+      this.failed("Could not save draft attachments or queued messages. They may be lost on reload.");
     }
   }
 
@@ -563,8 +565,14 @@ export class Conversation {
     }
     // A result can update an earlier tool row; IDs alone don't imply equal content.
     this.published = messages;
+    const interruptedQueue = [];
+    for (const [id, item] of this.draft.queued) {
+      if (this.daemonEpoch && item.epoch !== this.daemonEpoch) {
+        interruptedQueue.push({ id, preview: item.text.slice(0, 80) || item.files[0]?.name || "Selection" });
+      }
+    }
     this.send({ type: "snapshot", sequence: ++this.sequence, keep: keep || undefined,
-      session: { ...this.snapshot, messages: keep ? messages.slice(keep) : messages } });
+      session: { ...this.snapshot, interruptedQueue, messages: keep ? messages.slice(keep) : messages } });
     this.revealTarget();
   }
 
@@ -1049,6 +1057,22 @@ export class Conversation {
         return this.sendFiles();
       case "removeFile":
         return this.removeFile(message.id);
+      case "restoreQueued":
+      case "dismissQueued": {
+        const item = this.draft.queued.get(message.id);
+        if (!item || !this.daemonEpoch || item.epoch === this.daemonEpoch) return;
+        if (message.type === "restoreQueued") {
+          if (this.attachments.size || this.excerpts.size) throw new Error("Remove your current attachments before restoring.");
+          this.draft.restoreParts(item);
+          this.sendFiles();
+          this.sendContext();
+          this.send({ type: "recalled", text: item.text });
+        }
+        this.draft.queued.delete(message.id);
+        this.publishSnapshot();
+        await this.saveDraft();
+        return;
+      }
       case "withdraw": {
         const queue = this.snapshot?.queue;
         if (this.disconnected || !queue?.canWithdraw || queue.revision !== message.revision ||
@@ -1059,7 +1083,7 @@ export class Conversation {
         try {
           const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
           this.attachments.restoreImages(item.images ?? []);
-          if (this.attachments.size) await this.saveDraft();
+          if (this.draft.queued.delete(item.id) || this.attachments.size) await this.saveDraft();
           this.sendFiles();
           this.send({ type: "withdrawn", content: promptDraft(item.content) });
         } finally {
@@ -1080,18 +1104,25 @@ export class Conversation {
           this.send({ type: "commandResult", message: result });
         } else {
           const ids = new Set(message.context);
-          const parts = Array.from(ids, id => {
+          const excerpts = Array.from(ids, id => {
             const part = this.excerpts.get(id);
             if (!part) throw new Error("Selection context changed. Check the attachments before sending.");
-            return formatExcerpt(part);
+            return part;
           });
           const prompt = message.content.replace(/^(\s*)\/\//, "$1/");
-          const { images, content } = await this.attachments.prepare(message.files, this.sessionDirectory,
-            [prompt, ...parts].filter(Boolean).join("\n\n"), message.resized);
+          const { images, content, files } = await this.attachments.prepare(message.files, this.sessionDirectory,
+            [prompt, ...excerpts.map(part => formatExcerpt(part))].filter(Boolean).join("\n\n"), message.resized);
           if (this.closed || source !== this.live?.session) {
             throw new Error("Connection changed while preparing your message. Nothing was sent.");
           }
-          const queued = await source.sendMessage(content, JSON.stringify(images));
+          const epoch = this.daemonEpoch;
+          const events = this.queueEvents;
+          const queueId = await source.sendMessage(content, JSON.stringify(images));
+          const queued = !!queueId;
+          // Drain can race the HTTP receipt. Only retain this tab's own inputs.
+          if (queueId && epoch && events.pending(queueId) !== false) {
+            this.draft.queued.set(queueId, { epoch, text: message.content, files, excerpts });
+          }
           // Admission and cancellation are separate daemon operations. A
           // failed stop must never put an already delivered draft back.
           if (queued && message.interruptPromptId && message.interruptPromptId === this.promptId && source === this.live?.session) {
@@ -1101,7 +1132,7 @@ export class Conversation {
           this.refreshTotals();
           for (const id of ids) this.excerpts.delete(id);
           for (const id of message.files) this.attachments.remove(id);
-          if (ids.size || message.files.length) await this.saveDraft();
+          if (ids.size || message.files.length || (queueId && epoch)) await this.saveDraft();
           if (ids.size) this.sendContext();
           if (message.files.length) this.sendFiles();
           this.send({ type: "sent", queued });
@@ -1175,6 +1206,13 @@ export class Conversation {
     for await (const event of events(this.session)) {
       if (this.closed) return;
       this.queueEvents.observe(event);
+      if (event.type.startsWith("pending_turn_input_") && this.draft.queued.size) {
+        const before = this.draft.queued.size;
+        for (const id of this.draft.queued.keys()) {
+          if (this.queueEvents.pending(id) === false) this.draft.queued.delete(id);
+        }
+        if (before !== this.draft.queued.size) void this.saveDraft();
+      }
       if (event.type === "turn_outcome_v1" && !event.subagent_handle && !event.superseded_by) {
         this.lastOutcome = turnIndicator(event.outcome);
         this.tree.activity.update(this.session.id, this.lastOutcome, this.lastOutcome !== "idle");
@@ -1283,10 +1321,12 @@ export class Conversation {
     const root = directory && directory !== this.sessionDirectory
       ? await realpath(directory).catch(() => directory) : directory;
     session.notificationCount = await notificationCount(root, source.id);
-    return { session, root, history: raw.history };
+    const epoch = typeof raw.sync.daemon_epoch === "string" ? raw.sync.daemon_epoch : undefined;
+    return { session, root, history: raw.history, epoch };
   }
 
-  private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
+  private applySnapshot({ session, root, history, epoch }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
+    this.daemonEpoch = epoch;
     if (history !== null) {
       void this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages)
         .catch(error => console.warn("Polytoken: could not restore comments", error));

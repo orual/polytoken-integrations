@@ -636,6 +636,17 @@
           </div>
         {/if}
         {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}
+        {#if session?.interruptedQueue?.length && !connectionLost}
+          <div role="status">Daemon restarted. Check the transcript before resending these queued messages.</div>
+          <div class="saved-drafts">
+            {#each session.interruptedQueue as item (item.id)}
+              <button class="terminal-button" disabled={!!shell || sending || withdrawing || !!uploading || !!files.length || !!excerpts.length}
+                onclick={() => vscode.postMessage({ type: "restoreQueued", id: item.id })}>Restore draft · {item.preview}</button>
+              <button class="icon-button" aria-label="Dismiss queued draft"
+                onclick={() => vscode.postMessage({ type: "dismissQueued", id: item.id })}>×</button>
+            {/each}
+          </div>
+        {/if}
         {#if savedDrafts.length}
           <div class="saved-drafts">
             {#each savedDrafts as text, index}

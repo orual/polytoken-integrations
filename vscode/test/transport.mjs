@@ -79,7 +79,7 @@ test('lost prompt receipts, operation replay and detaching a blocked shell', { t
     for (const text of ['queued', 'truncated', 'expired', 'mismatch', 'lost twice']) {
       const before = prompts.length;
       const sending = session.sendMessage(text, '[{"media_type":"image/png","data":"fixture"}]');
-      if (text === 'queued' || text === 'truncated') assert.equal(await sending, text === 'queued');
+      if (text === 'queued' || text === 'truncated') assert.equal(await sending, text === 'queued' ? 'item' : null);
       else await assert.rejects(sending, /Delivery unknown/);
       assert.equal(prompts.length, before + 2);
       assert.equal(prompts[before], prompts[before + 1]);

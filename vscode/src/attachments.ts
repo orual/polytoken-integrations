@@ -70,11 +70,13 @@ export class Attachments {
   async prepare(ids: number[], directory?: string, prompt = "", resized: { id: number; bytes: ArrayBuffer }[] = []) {
     const images = [];
     const paths: string[] = [];
+    const files = [];
     // /prompt has a 2 MiB JSON body limit. Reserve space for staged paths and framing.
     let remaining = 2 * 1024 * 1024 - 64 * 1024 - Buffer.byteLength(JSON.stringify(prompt));
     for (const id of new Set(ids)) {
       const part = this.parts.get(id);
       if (!part) throw new Error("Attachments changed. Check the files before sending.");
+      files.push({ name: part.name, bytes: part.bytes });
       const encodedSize = 4 * Math.ceil(part.bytes.length / 3);
       if (part.mediaType && encodedSize <= remaining) {
         remaining -= encodedSize;
@@ -104,6 +106,6 @@ export class Attachments {
     const references = paths.map(path => JSON.stringify(path)).join("\n");
     const content = [prompt, references && attachmentHeading + references]
       .filter(Boolean).join("\n\n");
-    return { images, paths, content };
+    return { images, paths, content, files };
   }
 }
