@@ -96,6 +96,7 @@ in {
         }
       ];
       programs.vscode.profiles.default.extensions = [extension];
+      programs.vscode.profiles.default.mutableUserSettings = lib.mkDefault true;
     })
     (lib.mkIf cfg.vscode.server.enable {
       home.packages = [serverInstaller];

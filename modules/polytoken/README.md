@@ -69,6 +69,8 @@ programs.polytoken = {
 
 Desktop and server installation are independent. On a headless host, enable only `programs.polytoken.enable` and `programs.polytoken.vscode.server.enable`.
 
+By default, the desktop integration keeps `settings.json` writable. Home Manager merges declared settings into the file and preserves undeclared values, but removes comments and reformats the file. Set `programs.vscode.profiles.default.mutableUserSettings = false;` if you prefer a Nix store symlink.
+
 For Remote SSH, Tunnels, and WSL, enable `server.enable` on the machine or distribution hosting the workspace. If VS Code Server is not installed yet, connect once and run `polytoken-install-vscode-server` or reactivate Home Manager. The installer uses `VSCODE_AGENT_FOLDER` when set and defaults to `~/.vscode-server`. Disabling the option stops updates without removing the installed copy.
 
 ### Comment plugin

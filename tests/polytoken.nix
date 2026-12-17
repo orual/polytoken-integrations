@@ -97,6 +97,7 @@
             programs.vscode = pkgs.lib.mkIf (options.vscode.enable or false) {
               enable = true;
               package = null;
+              profiles.default.userSettings."editor.fontSize" = 14;
             };
             programs.polytoken = removeAttrs options ["mcp"];
           }
@@ -244,6 +245,8 @@ in
   assert rejected "broken" {headers.Authorization = "{env:bad-ref}";};
   assert !(homes.direct.config.home.activation ? polytokenPetal);
   assert map (extension: extension.vscodeExtUniqueId) homes.desktop.config.programs.vscode.profiles.default.extensions == ["orual.polytoken"];
+  assert homes.desktop.config.home.activation ? vscodeMutableUserSettings;
+  assert !(homes.desktop.config.home.activation ? vscodeImmutableUserSettings);
   assert !(homes.desktop.config.home.activation ? polytokenVSCodeServer);
   assert !homes.server.config.programs.vscode.enable;
   assert !(homes.server.config.home.activation ? polytokenSettings);
