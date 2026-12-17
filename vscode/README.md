@@ -256,6 +256,13 @@ discards its unsent attachments.
 
 ## Agent attribution
 
+Click the colour icon in the editor toolbar or run **Polytoken: Toggle
+File Attribution** to mark matching lines in the active file's gutter.
+The newest matching edit determines each line's colour. A conversation
+and its subagents share a hue, even across files. The hue rotates with
+the timestamp in the session ID, so sessions started in the same second
+share a colour. Switching themes adjusts the brightness.
+
 Place the cursor on a line or select a range to see matching Polytoken
 edits. The annotation shows the parent conversation, the subagent (if
 any), and the edit date when available. For several matches it shows

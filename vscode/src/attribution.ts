@@ -44,12 +44,44 @@ function parents(hits: Edit[]) {
   return Array.from(sessions.values());
 }
 
+// Polytoken's first six Crockford digits count seconds. A golden-angle turn
+// separates consecutive seconds without a short repeating colour cycle.
+const alphabet = "0123456789abcdefghjkmnpqrstvwxyz";
+const goldenAngle = 180 * (3 - Math.sqrt(5));
+
+export function sessionHue(id: string) {
+  let seconds = 0;
+  for (const char of id.slice(0, 6)) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return 0;
+    seconds = seconds * 32 + digit;
+  }
+  // Bound the number of decoration types a window can create.
+  return Math.round((seconds * goldenAngle % 360) / 15) * 15 % 360;
+}
+
+function sessionColour(id: string, theme: vscode.ColorThemeKind) {
+  const hue = sessionHue(id);
+  const light = theme === vscode.ColorThemeKind.Light || theme === vscode.ColorThemeKind.HighContrastLight;
+  const highContrast = theme === vscode.ColorThemeKind.HighContrast || theme === vscode.ColorThemeKind.HighContrastLight;
+  const brightness = highContrast ? (light ? 24 : 80) : (light ? 36 : 68);
+  return `hsl(${hue}, ${highContrast ? 95 : 68}%, ${brightness}%)`;
+}
+
+function gutterIcon(colour: string) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x="11" width="3" height="16" fill="${colour}"/></svg>`;
+  return vscode.Uri.parse(`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
+}
+
 export class Attribution implements vscode.Disposable {
   private readonly db: string;
   private readonly decoration = vscode.window.createTextEditorDecorationType({
     after: { color: new vscode.ThemeColor("editorCodeLens.foreground"), margin: "0 0 0 2em" },
   });
   private readonly subscriptions: vscode.Disposable[];
+  private readonly marked = new WeakSet<vscode.TextDocument>();
+  private readonly gutters = new Map<string, vscode.TextEditorDecorationType>();
+  private gutterVisible = false;
   private editor?: vscode.TextEditor;
   private matches: Edit[] = [];
   private generation = 0;
@@ -62,6 +94,18 @@ export class Attribution implements vscode.Disposable {
     private readonly open: (target: SessionRef) => Promise<Pick<Conversation, "attach" | "revealEdit"> | undefined>) {
     this.db = join(storage, "attribution.sqlite");
     this.subscriptions = [
+      vscode.commands.registerCommand("polytoken.toggleAttribution", () => {
+        const doc = this.editor?.document;
+        if (!doc || !enabled()) return;
+        if (!this.marked.delete(doc)) this.marked.add(doc);
+        this.updateGutterVisibility();
+        this.renderGutter();
+      }),
+      vscode.window.onDidChangeActiveColorTheme(() => {
+        for (const type of this.gutters.values()) type.dispose();
+        this.gutters.clear();
+        this.renderGutter();
+      }),
       vscode.window.onDidChangeActiveTextEditor(() => this.refresh()),
       vscode.window.onDidChangeWindowState(state => { if (state.focused) this.refresh(); }),
       vscode.window.onDidChangeTextEditorSelection(event => {
@@ -124,13 +168,24 @@ export class Attribution implements vscode.Disposable {
     });
   }
 
+  private updateGutterVisibility() {
+    const visible = !!this.editor && this.marked.has(this.editor.document) && enabled();
+    if (visible === this.gutterVisible) return;
+    this.gutterVisible = visible;
+    void vscode.commands.executeCommand("setContext", "polytoken.fileAttributionVisible", visible);
+  }
+
   private refresh() {
     if (this.disposed) return;
     clearTimeout(this.timer);
     const generation = ++this.generation;
     this.editor?.setDecorations(this.decoration, []);
+    if (this.editor && this.gutterVisible) {
+      for (const type of this.gutters.values()) this.editor.setDecorations(type, []);
+    }
     this.matches = [];
     const editor = this.editor = vscode.window.activeTextEditor;
+    this.updateGutterVisibility();
     if (!editor || !enabled()) return;
     const doc = editor.document;
     if (!["file", "vscode-remote"].includes(doc.uri.scheme)) return;
@@ -146,11 +201,42 @@ export class Attribution implements vscode.Disposable {
           hits.filter(hit => vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === hit.projectPath));
         // ISO strings with different offsets don't sort chronologically in SQLite.
         this.matches.sort((a, b) => (editTime(b) ?? -Infinity) - (editTime(a) ?? -Infinity));
+        if (this.gutterVisible) this.renderGutter();
         this.render();
       } catch (error) {
         console.warn("Polytoken: could not match edits", error);
       }
     }, 150);
+  }
+
+  private renderGutter() {
+    const editor = this.editor;
+    if (!editor) return;
+    const groups = new Map<string, vscode.DecorationOptions[]>();
+    if (this.gutterVisible) {
+      // Matches are newest first. Keep older calls in the picker without
+      // stacking multiple icons on one line.
+      const seen = new Set<number>();
+      const colours = new Map<string, string>();
+      for (const edit of this.matches) {
+        const colour = colours.get(edit.sessionId) ?? sessionColour(edit.sessionId, vscode.window.activeColorTheme.kind);
+        colours.set(edit.sessionId, colour);
+        const group = groups.get(colour) ?? [];
+        groups.set(colour, group);
+        const hover = new vscode.MarkdownString().appendText([label(edit), timestamp(edit)].filter(Boolean).join(" · "));
+        for (const line of edit.lines) {
+          if (seen.has(line)) continue;
+          seen.add(line);
+          group.push({ range: editor.document.lineAt(line).range, hoverMessage: hover });
+        }
+      }
+    }
+    for (const colour of groups.keys()) {
+      if (!this.gutters.has(colour)) this.gutters.set(colour, vscode.window.createTextEditorDecorationType({
+        gutterIconPath: gutterIcon(colour), gutterIconSize: "contain",
+      }));
+    }
+    for (const [colour, type] of this.gutters) editor.setDecorations(type, groups.get(colour) ?? []);
   }
 
   private selection() {
@@ -213,6 +299,7 @@ export class Attribution implements vscode.Disposable {
     this.generation++;
     clearTimeout(this.timer);
     this.decoration.dispose();
+    for (const type of this.gutters.values()) type.dispose();
     this.subscriptions.forEach(subscription => subscription.dispose());
   }
 }

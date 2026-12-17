@@ -98,6 +98,7 @@
       }
     },
     "commands": [
+      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(symbol-color)", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
       { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Originating Session", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
@@ -149,6 +150,7 @@
         { "command": "polytoken.commentSelection", "group": "selection@3", "when": "!polytoken.reviewingPlan" }
       ],
       "editor/title": [
+        { "command": "polytoken.toggleAttribution", "when": "config.polytoken.agentAttribution && (resourceScheme == file || resourceScheme == vscode-remote) && !polytoken.reviewingPlan", "group": "navigation@3" },
         { "command": "polytoken.sendSelection", "when": "editorHasSelection", "group": "navigation@2" },
         { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan", "group": "navigation@0" },
         { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan", "group": "navigation@1" }
