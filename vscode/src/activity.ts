@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { Session } from "../native";
 import { running, type Activity, type MonitorJob, type MonitorFocus, type MonitorDetail } from "./monitor";
-import { isCompletion, isSpawn, spawnSelection, transcript } from "./protocol";
+import { isCompletion, isSpawn, spawnSelection, transcript, type ToolEntry } from "./protocol";
 import { ToolChanges, workspaceChanges } from "./changes";
 
 type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory" | "cancelJob">;
@@ -67,6 +67,7 @@ export class ChildHistory {
   get cwd() { return this.stack.at(-1); }
   get totals() { return this.edits.totals(); }
   get changes() { return { tool: this.edits.snapshot() }; }
+  get editCalls() { return this.edits.calls; }
 
   async read(source: Source, handle: string, launch?: string) {
     await this.update(source, handle, launch);
@@ -114,6 +115,11 @@ export class ActivityMonitor {
   private reading = false;
   private dirty = false;
   private children = new Map<string, ChildHistory>();
+  private readonly indexed = new Set<string>();
+  private retained = new Set<string>();
+  private reveal?: { worker: string; callId: string };
+  private jumpPending = false;
+  private disposed = false;
   private visibleHandles = new Set<string>();
   private workspaces = new Map<string, ReturnType<typeof workspaceChanges>>();
   private trunk = "auto";
@@ -127,13 +133,33 @@ export class ActivityMonitor {
   constructor(private readonly source: Source,
     private readonly publish: (activity: Activity) => void,
     private readonly failed: (error: unknown) => void,
-    private readonly projectPath?: string) {}
+    private readonly projectPath?: string,
+    private indexWorker?: (job: MonitorJob, calls: ToolEntry[]) => void) {}
+
+  setIndexer(indexWorker?: (job: MonitorJob, calls: ToolEntry[]) => void) {
+    this.indexWorker = indexWorker;
+    this.indexed.clear();
+    this.refresh();
+  }
+
+  get workerHandles() { return [...this.retained]; }
+
+  dispose() {
+    this.disposed = true;
+    this.show(false);
+  }
+
+  revealEdit(worker: string, callId: string) {
+    this.reveal = { worker, callId };
+    this.jumpPending = true;
+    this.refresh();
+  }
 
   show(visible: boolean) {
     this.visible = visible;
     if (!visible) this.visibleHandles.clear();
     clearTimeout(this.timer);
-    if (visible) this.refresh();
+    if (visible || this.dirty) this.refresh();
   }
 
   visibleJobs(handles: string[]) {
@@ -164,6 +190,9 @@ export class ActivityMonitor {
 
   reset() {
     this.children.clear();
+    this.indexed.clear();
+    this.retained.clear();
+    this.history = [];
     this.workspaces.clear();
     this.select(null);
     this.setFocus({ kind: "parent" });
@@ -171,6 +200,8 @@ export class ActivityMonitor {
 
   select(handle: string | null) {
     if (handle !== null && !this.jobs.some(job => job.handle === handle)) return;
+    this.reveal = undefined;
+    this.jumpPending = false;
     this.selected = handle;
     this.detail = handle ? { state: "loading", handle } : null;
     this.emit();
@@ -199,14 +230,19 @@ export class ActivityMonitor {
     this.refresh();
   }
 
-  private emit() {
-    if (this.visible) this.publish({ jobs: this.jobs, selectedHandle: this.selected, detail: this.detail,
+  private emit(revealEdit?: string) {
+    if (this.visible) this.publish({ jobs: this.jobs, selectedHandle: this.selected, detail: this.detail, revealEdit,
       stopping: this.selected !== null && this.stopping.has(this.selected), focus: this.focus });
   }
 
   refresh(history?: any[]) {
-    if (history) this.history = history.filter(item => string(item?.type)?.startsWith("subagent_"));
-    if (!this.visible) return;
+    if (history) {
+      this.history = history.filter(item => string(item?.type)?.startsWith("subagent_"));
+      this.retained = new Set(this.history.filter(item => isSpawn(item.type) && string(item.handle)).map(item => item.handle));
+      for (const key of this.indexed) if (!this.retained.has(key)) this.indexed.delete(key);
+      for (const key of this.children.keys()) if (!this.retained.has(key)) this.children.delete(key);
+    }
+    if (this.disposed || (!this.visible && (!this.indexWorker || this.retained.size <= this.indexed.size))) return;
     clearTimeout(this.timer);
     if (this.reading) {
       this.dirty = true;
@@ -217,8 +253,8 @@ export class ActivityMonitor {
       if (this.visible) this.failed(error);
     }).finally(() => {
       this.reading = false;
-      if (!this.visible) return;
-      if (this.dirty || this.jobs.some(running)) {
+      if (this.disposed) return;
+      if (this.dirty || (this.visible && this.jobs.some(running))) {
         this.timer = setTimeout(() => this.refresh(), this.dirty ? 100 : 1200);
       }
     });
@@ -227,6 +263,15 @@ export class ActivityMonitor {
   private async read() {
     this.dirty = false;
     const jobs = projectJobs(JSON.parse(await this.source.jobs()), this.history);
+    if (this.disposed) return;
+    const reveal = this.reveal;
+    if (reveal && this.visible) {
+      const job = jobs.find(job => job.subagentHandle === reveal.worker);
+      if (!job) {
+        this.reveal = undefined;
+        this.failed("The subagent is no longer in this conversation.");
+      } else this.selected = job.handle;
+    }
     const previous = new Map(this.jobs.map(job => [job.handle, job]));
     for (const job of jobs) {
       const prior = previous.get(job.handle);
@@ -243,37 +288,67 @@ export class ActivityMonitor {
     const selected = this.selected;
     const focus = this.focus;
     const worker = focus.kind === "child" ? focus.handle : null;
-    const watched = jobs.filter(job => job.subagentHandle && (job.handle === selected || job.subagentHandle === worker ||
+    const watched = jobs.filter(job => this.visible && job.subagentHandle && (job.handle === selected || job.subagentHandle === worker ||
       (this.visibleHandles.has(job.handle) && (running(job) || !job.edits || !!job.diffBase))));
-    for (const key of this.children.keys()) {
-      if (!watched.some(job => job.subagentHandle === key)) this.children.delete(key);
-    }
+    // Catch up collapsed and archived workers without blocking the inspector
+    // on every history page or running git/jj for offscreen worktrees.
+    const background = jobs.filter(job => this.indexWorker && job.subagentHandle && this.retained.has(job.subagentHandle)
+      && !this.indexed.has(job.subagentHandle) && !watched.includes(job));
+    const completed = background.filter(job => !running(job));
+    const batch = [...background.filter(running), ...completed.slice(0, 4)];
+    if (completed.length > 4) this.dirty = true;
+    const reading = [...watched, ...batch];
+    const handles = new Set(reading.map(job => job.subagentHandle));
+    for (const key of this.children.keys()) if (!handles.has(key)) this.children.delete(key);
     let detail: MonitorDetail | null = null;
-    for (const job of watched) {
+    for (const job of reading) {
+      if (this.disposed) return;
       const handle = job.subagentHandle!;
       const existing = this.children.get(handle);
       const child = existing ?? new ChildHistory();
       this.children.set(handle, child);
       try {
         const launch = job.location;
-        const inspecting = job.handle === selected;
+        const offscreen = batch.includes(job);
+        const inspecting = !offscreen && job.handle === selected;
         const messages = inspecting ? await child.read(this.source, handle, launch) : undefined;
-        if (!inspecting && (running(job) || !job.edits || handle === worker || !existing) &&
+        if (!inspecting && (offscreen || running(job) || !job.edits || handle === worker || !existing) &&
             !await child.update(this.source, handle, launch, handle === worker ? Infinity : 1)) {
           job.edits = undefined;
           this.dirty = true;
           continue;
         }
+        if (this.disposed || this.children.get(handle) !== child) return;
+        if (this.indexWorker && this.retained.has(handle)) {
+          this.indexWorker(job, child.editCalls);
+          if (!running(job)) this.indexed.add(handle);
+        }
+        if (offscreen) {
+          if (!running(job)) this.children.delete(handle);
+          continue;
+        }
         const workspace = await this.readWorkspace(child.cwd ?? launch, inspecting);
-        if (messages) detail = { handle: job.handle, state: "transcript", messages, changes: { ...child.changes, workspace } };
+        if (messages) {
+          const earlierEdit = reveal?.worker === handle &&
+            !messages.some(row => row.kind === "tool" && row.editCallId === reveal.callId)
+            ? child.editCalls.find(row => row.editCallId === reveal.callId) : undefined;
+          detail = { handle: job.handle, state: "transcript", messages, earlierEdit, changes: { ...child.changes, workspace } };
+        }
         job.edits = workspace?.totals ?? child.totals;
         job.diffBase = workspace?.base;
         if (job.handle === selected || handle === worker) job.location = child.cwd ?? job.location;
       } catch (error) {
+        if (batch.includes(job)) {
+          if (!running(job) && this.retained.has(handle)) this.indexed.add(handle);
+          this.children.delete(handle);
+          console.warn("Polytoken: could not read worker edits", handle, error);
+          continue;
+        }
         if (job.handle === selected || handle === worker) job.location = undefined;
         if (job.handle === selected) detail = { handle: selected, state: "error", message: String(error) };
       }
     }
+    if (!this.visible) return;
     if (selected && jobs.some(job => job.handle === selected && !job.subagentHandle)) {
       const [out, err] = await Promise.allSettled([
         output(this.source, selected, "stdout"), output(this.source, selected, "stderr"),
@@ -283,7 +358,7 @@ export class ActivityMonitor {
         : { handle: selected, state: "output", stdout: out.status === "fulfilled" ? out.value : undefined,
           stderr: err.status === "fulfilled" ? err.value : undefined };
     }
-    if (this.selected !== selected || this.focus !== focus || !this.visible) return;
+    if (this.selected !== selected || this.focus !== focus || !this.visible || reveal !== this.reveal) return;
     this.jobs = jobs;
     for (const handle of this.stopping) {
       if (!jobs.some(job => job.handle === handle && running(job))) this.stopping.delete(handle);
@@ -291,6 +366,14 @@ export class ActivityMonitor {
     this.detail = detail;
     if (!detail) this.selected = null;
     if (worker && !jobs.some(job => job.subagentHandle === worker)) this.focus = { kind: "parent" };
+    if (reveal && this.jumpPending) {
+      this.jumpPending = false;
+      if (detail?.state === "transcript" && (detail.earlierEdit ||
+          detail.messages.some(row => row.kind === "tool" && row.editCallId === reveal.callId))) {
+        return this.emit(reveal.callId);
+      }
+      this.failed("The matching edit is no longer available in this subagent’s history.");
+    }
     this.emit();
   }
 }

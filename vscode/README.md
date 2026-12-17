@@ -248,11 +248,22 @@ discards its unsent attachments.
 ## Agent attribution
 
 Place the cursor on a line or select a range to see matching Polytoken
-edits. Hover over the line or run **Polytoken: Show Agent Attribution**
-to open the original tool call. When several edits match, choose one.
+edits. The annotation shows the parent conversation first, followed by
+the subagent that made the edit. Hover over the line to choose an action:
 
-The extension indexes sessions you open on this host. It matches added
-lines from successful main-agent diff previews against the current file,
+- **Discuss in parent** attaches the selection (or the current line) to the
+  parent conversation's draft. You can add a question before sending.
+  If several conversations match, **Choose conversation** lists each once.
+- **View subagent edit** opens the parent conversation and highlights the
+  tool call in **Activity**. If the edit predates the last 256 records,
+  it appears above the recent transcript under **Earlier edit**.
+
+The Command Palette offers **Polytoken: Discuss Selection in Originating
+Session** and **Polytoken: Show Agent Attribution**.
+
+The extension indexes sessions you open on this host, including collapsed
+subagents with retained history. It matches added lines from successful
+file tool previews against the current file at its exact path,
 including unsaved changes. A line can move, but its text must still match
 exactly and occur only once in that file. A match indicates a past edit,
 not proof of current authorship. Shell commands, punctuation-only lines,
@@ -261,7 +272,7 @@ and files over two million UTF-16 code units are excluded.
 Turn off `polytoken.agentAttribution` to stop indexing and hide annotations.
 The existing index remains in `attribution.sqlite` in the extension's
 global storage on the workspace host. It contains line fingerprints, paths,
-session IDs and titles, tool call IDs, model names, and timestamps.
+session IDs and titles, subagent handles, tool call IDs, model names, and timestamps.
 
 ## Monitor commands and agents
 

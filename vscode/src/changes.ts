@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { transcript } from "./protocol";
+import { transcript, type ToolEntry } from "./protocol";
 import type { DiffFile, DiffLine } from "./diff";
 import type { ChangedFile, ChangesOverview } from "./monitor";
 
@@ -28,15 +28,16 @@ function add(files: Map<string, ChangedFile>, path: string, preview: DiffFile) {
 
 /** Summarises successful edit tools as their results arrive, across page boundaries. */
 export class ToolChanges {
-  private readonly pending = new Map<string, { block: any; cwd?: string }>();
+  private readonly pending = new Map<string, { block: any; cwd?: string; timestamp?: string }>();
   private readonly files = new Map<string, ChangedFile>();
+  readonly calls: ToolEntry[] = [];
 
   accept(item: any, cwd?: string) {
     if (item?.type === "assistant" && Array.isArray(item.blocks)) {
       for (const block of item.blocks) {
         if (block?.type === "tool_use" && typeof block.id === "string" &&
             editTools.has(block.name)) {
-          this.pending.set(block.id, { block, cwd });
+          this.pending.set(block.id, { block, cwd, timestamp: item.emitted_at });
         }
       }
     }
@@ -48,8 +49,10 @@ export class ToolChanges {
       if (!pending) continue;
       this.pending.delete(id);
       if (result.is_error === true) continue;
-      const tool = transcript([{ type: "assistant", blocks: [pending.block] }, { type: "tool_result", ...result }])[0];
+      const tool = transcript([{ type: "assistant", blocks: [pending.block], emitted_at: pending.timestamp },
+        { type: "tool_result", ...result }])[0];
       if (tool?.kind !== "tool") continue;
+      if (tool.editCallId && tool.diff) this.calls.push(tool);
       const previews = tool.diff?.files ?? tool.locations.map(location => ({ path: location.path, lines: [] }));
       for (const preview of previews) {
         if (!isAbsolute(preview.path) && !pending.cwd) continue;

@@ -18,6 +18,7 @@ pub struct Edit {
 #[serde(rename_all = "camelCase")]
 pub struct Match {
     pub project_path: String,
+    pub worker: Option<String>,
     pub session_id: String,
     pub title: String,
     pub call_id: String,
@@ -30,9 +31,24 @@ fn fingerprint(line: &str) -> [u8; 32] {
     Sha256::digest(line.as_bytes()).into()
 }
 
-/// Replace one session's projection atomically, including after a rewind.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Author {
+    Parent(Vec<String>),
+    Worker(String),
+}
+
+/// Replace one author's projection atomically. The parent lists retained
+/// workers so a rewind can remove their rows without waiting for a rescan.
 /// Daemon revision numbers start over on restart, so they aren't durable keys.
-pub fn replace(db: &Path, project: &str, session: &str, title: &str, edits: &[Edit]) -> Result<()> {
+pub fn replace(
+    db: &Path,
+    project: &str,
+    session: &str,
+    title: &str,
+    author: &Author,
+    edits: &[Edit],
+) -> Result<()> {
     let mut conn = Connection::open(db)?;
     // Reserve the writer before inspecting the schema. Two deferred transactions
     // upgrading read locks to writes can fail immediately instead of waiting.
@@ -46,12 +62,35 @@ pub fn replace(db: &Path, project: &str, session: &str, title: &str, edits: &[Ed
          CREATE INDEX IF NOT EXISTS by_session ON edits(project, session);
          CREATE INDEX IF NOT EXISTS by_file ON edits(path);",
     )?;
-    tx.execute(
-        "DELETE FROM edits WHERE project=? AND session=?",
-        (project, session),
-    )?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
+        tx.execute_batch("ALTER TABLE edits ADD COLUMN worker TEXT; PRAGMA user_version=1;")?;
+    }
+    let worker = match author {
+        Author::Parent(handles) => {
+            tx.execute(
+                "DELETE FROM edits WHERE project=? AND session=? AND
+                 (worker IS NULL OR worker NOT IN (SELECT value FROM json_each(?)))",
+                params![project, session, serde_json::to_string(handles)?],
+            )?;
+            tx.execute(
+                "UPDATE edits SET title=? WHERE project=? AND session=? AND title<>?",
+                (title, project, session, title),
+            )?;
+            None
+        }
+        Author::Worker(handle) => {
+            tx.execute(
+                "DELETE FROM edits WHERE project=? AND session=? AND worker=?",
+                (project, session, handle),
+            )?;
+            Some(handle)
+        }
+    };
     {
-        let mut insert = tx.prepare("INSERT INTO edits VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?;
+        let mut insert = tx.prepare(
+            "INSERT INTO edits (project, session, title, path, call_id, model, timestamp, fingerprints, worker)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )?;
         for edit in edits {
             let hashes: Vec<_> = edit
                 .additions
@@ -68,7 +107,8 @@ pub fn replace(db: &Path, project: &str, session: &str, title: &str, edits: &[Ed
                     edit.call_id,
                     edit.model,
                     edit.timestamp,
-                    hashes.as_flattened()
+                    hashes.as_flattened(),
+                    worker
                 ])?;
             }
         }
@@ -92,10 +132,14 @@ pub fn lookup(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
     )? {
         return Ok(Vec::new());
     }
-    let mut query = conn.prepare(
-        "SELECT project, session, title, call_id, model, timestamp, fingerprints
-         FROM edits WHERE path=? ORDER BY timestamp DESC, rowid DESC",
-    )?;
+    let worker = match conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+        0 => "NULL",
+        _ => "worker",
+    };
+    let mut query = conn.prepare(&format!(
+        "SELECT project, session, title, call_id, model, timestamp, fingerprints, {worker}
+         FROM edits WHERE path=? ORDER BY timestamp DESC, rowid DESC"
+    ))?;
     let mut rows = query.query([path])?;
     let mut matches = Vec::new();
     let mut positions = HashMap::new();
@@ -127,6 +171,7 @@ pub fn lookup(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
                 call_id: row.get(3)?,
                 model: row.get(4)?,
                 timestamp: row.get(5)?,
+                worker: row.get(7)?,
                 lines,
             });
         }
@@ -156,7 +201,8 @@ mod tests {
                         timestamp: None,
                         additions: vec!["shared line".into()],
                     };
-                    replace(db, "/work", session, "", &[edit]).expect("independent session write");
+                    replace(db, "/work", session, "", &Author::Parent(vec![]), &[edit])
+                        .expect("independent session write");
                 });
             }
         });
@@ -179,17 +225,39 @@ mod tests {
             additions: vec!["first".into(), "same".into(), "}".into(), "changed".into()],
         }];
         for session in ["a", "b", "b"] {
-            replace(&db, "/work", session, "", &edits)?;
+            replace(&db, "/work", session, "", &Author::Parent(vec![]), &edits)?;
         }
         let text = "inserted\r\nfirst\r\nsame\r\nsame\r\n}\r\nchanged!";
         assert!(lookup(&db, "/other/file", text)?.is_empty());
         let hits = lookup(&db, path, text)?;
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|hit| hit.lines == [1]));
-        replace(&db, "/work", "b", "", &[])?;
+        replace(&db, "/work", "b", "", &Author::Parent(vec![]), &[])?;
         let remaining = lookup(&db, path, text)?;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].session_id, "a");
+        let worker = Author::Worker("critic:one".into());
+        replace(&db, "/work", "a", "", &worker, &edits)?;
+        replace(
+            &db,
+            "/work",
+            "a",
+            "renamed",
+            &Author::Parent(vec!["critic:one".into()]),
+            &edits,
+        )?;
+        let both = lookup(&db, path, text)?;
+        assert_eq!(both.len(), 2);
+        assert!(
+            both.iter()
+                .any(|hit| hit.worker.as_deref() == Some("critic:one") && hit.title == "renamed")
+        );
+        replace(&db, "/work", "a", "", &Author::Parent(vec![]), &edits)?;
+        assert!(
+            lookup(&db, path, text)?
+                .iter()
+                .all(|hit| hit.worker.is_none())
+        );
         Ok(())
     }
 }

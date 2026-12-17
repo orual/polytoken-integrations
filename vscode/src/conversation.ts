@@ -12,13 +12,13 @@ import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot, type ToolEntry } from "./protocol";
 import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
 import { diffTotals, editTools } from "./changes";
 import { Approvals, type Pending } from "./permissions";
-import type { Activity } from "./monitor";
+import type { Activity, MonitorJob } from "./monitor";
 import type { WorkspaceFocus } from "./focus";
 import type { SessionTree } from "./sessionTree";
 import { turnIndicator } from "./sidebarActivity";
@@ -41,7 +41,7 @@ export class Conversation {
   private snapshot?: SessionSnapshot;
   private published?: SessionSnapshot["messages"];
   private panelReady = false;
-  private searchTarget?: { hit: SearchHit; query: string } | { callId: string };
+  private searchTarget?: { hit: SearchHit; query: string } | { callId: string; worker?: string };
   private sequence = 0;
   private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
@@ -98,6 +98,10 @@ export class Conversation {
       }),
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("polytoken.githubAvatar")) void this.sendAvatar();
+        if (event.affectsConfiguration("polytoken.agentAttribution")) {
+          this.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
+          if (this.snapshot) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
+        }
         if (event.affectsConfiguration("polytoken.autoHideThoughts")) this.sendThoughtSettings();
         if (event.affectsConfiguration("polytoken.diffBase") || event.affectsConfiguration("polytoken.diffTrunk")) {
           this.refreshTotals();
@@ -150,12 +154,16 @@ export class Conversation {
     this.tree.activity.update(this.session.id, state);
   }
 
+  private readonly indexWorker = (job: MonitorJob, calls: ToolEntry[]) => {
+    if (this.snapshot && !this.closed) this.attribution?.indexWorker(this.projectPath, this.snapshot, job, calls);
+  };
+
   private createMonitor(session: Session) {
     return new ActivityMonitor(session, activity => {
       this.activity = activity;
       this.send({ type: "activity", activity });
       this.focusDirectory();
-    }, error => this.failed(error), this.projectPath);
+    }, error => this.failed(error), this.projectPath, this.attribution?.enabled ? this.indexWorker : undefined);
   }
 
   private startWatching(attempts = 0) {
@@ -164,7 +172,7 @@ export class Conversation {
       if (this.closed) return;
       console.warn("Polytoken event stream interrupted", error);
       this.session.detach();
-      this.monitor.show(false);
+      this.monitor.dispose();
       if (this.panel.active) this.workspaceFocus.clear();
       this.compaction = undefined;
       this.queueEvents = new QueueEvents();
@@ -241,7 +249,7 @@ export class Conversation {
     this.lifetime.abort();
     clearTimeout(this.totalsTimer);
     this.reviewListener.dispose();
-    this.monitor.show(false);
+    this.monitor.dispose();
     void this.session.detach();
   }
 
@@ -503,8 +511,8 @@ export class Conversation {
     if (this.published) this.revealTarget();
   }
 
-  revealEdit(callId: string) {
-    this.searchTarget = { callId };
+  revealEdit(callId: string, worker?: string) {
+    this.searchTarget = { callId, worker };
     if (this.published) this.revealTarget();
   }
 
@@ -512,6 +520,10 @@ export class Conversation {
     if (!this.searchTarget || !this.snapshot) return;
     const target = this.searchTarget;
     this.searchTarget = undefined;
+    if ("worker" in target && target.worker) {
+      this.monitor.revealEdit(target.worker, target.callId);
+      return;
+    }
     const query = "query" in target ? target.query : "";
     const row = "hit" in target ? matchingRow(this.snapshot.messages, target.hit, query) :
       this.snapshot.messages.find(message => message.kind === "tool" && message.editCallId === target.callId);
@@ -1232,7 +1244,6 @@ export class Conversation {
 
   private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
     if (history !== null) {
-      this.attribution?.index(this.projectPath, session);
       this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages);
       this.historyTotal = history.length;
       const last = history.findLast((row: { type: string }) => row.type === "turn_outcome_v1" || row.type === "user");
@@ -1247,6 +1258,7 @@ export class Conversation {
     this.cwd = session.cwd;
     this.focusDirectory();
     this.monitor.refresh(history ?? undefined);
+    if (history !== null) this.attribution?.index(this.projectPath, session, this.monitor.workerHandles);
     this.promptId = session.promptId;
     this.panel.title = session.title || this.session.id;
     this.files.clear();

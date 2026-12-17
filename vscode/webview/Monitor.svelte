@@ -134,6 +134,10 @@
             <Terminal stdout={activeDetail.stdout} stderr={activeDetail.stderr} follow={followTail} />
           {/if}
         {:else}
+          {#if activeDetail.earlierEdit}
+            <div class="section-heading">Earlier edit</div>
+            <Transcript messages={[activeDetail.earlierEdit]} streaming={[]} {openFile} model={selected.model} {models} {autoHideThoughts} />
+          {/if}
           <Changes changes={activeDetail.changes} {openFile}
             expanded={changeVisibility.get(selected.handle)}
             onexpand={open => changeVisibility.set(selected.handle, open)} />

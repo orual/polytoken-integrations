@@ -375,10 +375,11 @@ if (process.argv[2] === '--host') {
       assert.deepEqual(tool('glob').locations, [{ path: 'monitor.txt' }]);
       assert.equal(tool('file_write').diff.files[0].lines.find(line => line.kind === 'added').text, 'approved');
       assert.equal(tool('file_write').editCallId, 'call_file_write');
+      const indexed = Promise.withResolvers();
       let update;
       const monitor = new ActivityMonitor(other, activity => {
         if (activity.detail?.state !== 'loading') update.resolve(activity);
-      }, error => update.reject(error));
+      }, error => update.reject(error), undefined, (job, calls) => indexed.resolve({ job, calls }));
       async function inspect(action) {
         update = Promise.withResolvers();
         action();
@@ -386,6 +387,11 @@ if (process.argv[2] === '--host') {
       }
       try {
         monitor.refresh(snapshot.history);
+        const { job, calls: workerCalls } = await deadline(indexed.promise, 'background worker edits');
+        assert.equal(job.subagentHandle, 'critic:review');
+        assert.equal(workerCalls[0].editCallId, 'worker_edit');
+        assert.equal(workerCalls[0].diff.files[0].path, path.join(process.argv[4], 'nested', 'worker.txt'));
+        assert.equal(workerCalls[0].diff.files[0].lines[0].text, 'worker line');
         const { jobs } = await inspect(() => monitor.show(true));
         const shell = jobs.find(job => job.kind === 'shell' && job.status === 'completed');
         const background = jobs.find(job => job.kind === 'shell' && job.status === 'running');
@@ -407,7 +413,9 @@ if (process.argv[2] === '--host') {
         assert.equal(shell.exitCode, 0);
         const output = await inspect(() => monitor.select(shell.handle));
         assert.equal(output.detail.stdout, 'monitor-ok');
-        const worker = await inspect(() => monitor.select(child.handle));
+        const worker = await inspect(() => monitor.revealEdit(child.subagentHandle, 'worker_edit'));
+        assert.equal(worker.revealEdit, 'worker_edit');
+        assert.equal(worker.selectedHandle, child.handle);
         assert.ok(worker.detail.messages.some(message => message.kind === 'assistant' && message.text === answer));
       } finally {
         monitor.show(false);
@@ -693,6 +701,7 @@ if (process.argv[2] === '--host') {
       { name: 'shell_exec', id: 'cancellable_shell', input: { command: 'sleep 60', background: true, name: 'cancellable' } },
       { name: 'subagent', input: { subagent_type: 'critic', name: 'review', prompt: 'Review the fixture' } },
     ];
+    let childWrite = false;
     let providerReady;
     let receivedFeedback = false;
     const providerRequest = new Promise((resolve) => { providerReady = resolve; });
@@ -702,6 +711,12 @@ if (process.argv[2] === '--host') {
       const payload = JSON.parse(body);
       if (body.includes('hold-for-cancellation')) return;
       const tools = payload.tools ?? [];
+      if (!childWrite && tools.some(tool => tool.name === 'file_write') &&
+          !tools.some(tool => tool.name === 'shell_exec') && body.includes('Review the fixture')) {
+        childWrite = true;
+        response(res, { name: 'file_write', id: 'worker_edit', input: { path: 'worker.txt', content: 'worker line\n' } });
+        return;
+      }
       const directive = payload.messages.at(-1)?.content?.[0]?.text;
       if (directive?.includes('Re-ask that exact question') && tools.some(tool => tool.name === 'ask_user_question')) {
         const input = JSON.parse(directive.split('\n\n')[1]);
@@ -774,7 +789,7 @@ if (process.argv[2] === '--host') {
         console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
       });
     `);
-    await writeFile(path.join(agents, 'critic.md'), '---\nname: critic\npolytoken:\n  tools: []\n---\nReview the fixture.\n');
+    await writeFile(path.join(agents, 'critic.md'), '---\nname: critic\npolytoken:\n  tools: [file_write]\n---\nReview the fixture.\n');
     await writeFile(path.join(home, '.config', 'polytoken', 'config.yaml'), `
 defaults: {full: mocktest}
 modelgroups: {reviewers: [mocktest, second]}

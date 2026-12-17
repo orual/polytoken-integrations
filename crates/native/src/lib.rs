@@ -23,12 +23,14 @@ pub async fn index_edits(
     project: String,
     session: String,
     title: String,
+    author: String,
     edits: String,
 ) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let edits: Vec<polytoken_core::attribution::Edit> =
             serde_json::from_str(&edits).map_err(js_error)?;
-        polytoken_core::attribution::replace(Path::new(&db), &project, &session, &title, &edits)
+        let author = serde_json::from_str(&author).map_err(js_error)?;
+        polytoken_core::attribution::replace(Path::new(&db), &project, &session, &title, &author, &edits)
             .map_err(js_error)
     })
     .await

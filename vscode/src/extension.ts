@@ -21,10 +21,7 @@ export function activate(context: vscode.ExtensionContext) {
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
   const plans = new Plans(review);
-  const attribution = new Attribution(context.globalStorageUri.fsPath, async (target, callId) => {
-    const conversation = await open(target);
-    conversation?.revealEdit(callId);
-  });
+  const attribution = new Attribution(context.globalStorageUri.fsPath, open);
   const viewType = "polytoken.session";
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
   let shuttingDown = false;
@@ -64,7 +61,7 @@ export function activate(context: vscode.ExtensionContext) {
     return conversation;
   }
 
-  async function open(arg?: SessionRef, restored?: vscode.WebviewPanel, recoveryKey?: string) {
+  async function open(arg?: SessionRef, restored?: vscode.WebviewPanel, recoveryKey?: string): Promise<Conversation | undefined> {
     const ref = await sessions.pick(arg);
     if (!ref) {
       restored?.dispose();

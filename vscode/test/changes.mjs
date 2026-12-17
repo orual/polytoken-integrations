@@ -85,6 +85,35 @@ test('edit summaries retain successful tools across history pages and bounded tr
   }
 });
 
+test('attribution reaches an archived worker edit outside the transcript tail', { timeout: 5000 }, async () => {
+  const handle = 'worker:older';
+  const items = [
+    { type: 'assistant', emitted_at: '2026-12-01T10:00:00Z', blocks: [
+      { type: 'tool_use', id: 'edit', name: 'file_write', input: { path: 'file' } },
+    ] },
+    { type: 'tool_result', results: [{ tool_use_id: 'edit', write_target: '/linked/file',
+      live_display: { diff_preview: { new_path: 'file', omitted_line_count: 0, lines: [{ added: 'worker edit' }] } } }] },
+    ...Array.from({ length: 300 }, () => ({ type: 'user', content: 'later' })),
+  ];
+  const jump = Promise.withResolvers();
+  const monitor = new ActivityMonitor({
+    jobs: async () => '[]',
+    subagentHistory: async (_, offset, limit) => JSON.stringify(items.slice(offset, offset + limit)),
+  }, activity => { if (activity.revealEdit) jump.resolve(activity); }, jump.reject);
+  try {
+    monitor.refresh([{ type: 'subagent_spawn_v2', handle, launch: { cwd: '/linked' } }]);
+    monitor.revealEdit(handle, 'edit');
+    monitor.show(true);
+    const { detail } = await jump.promise;
+    assert.equal(detail.handle, handle);
+    assert.equal(detail.earlierEdit.timestamp, items[0].emitted_at);
+    assert.equal(detail.earlierEdit.diff.files[0].path, '/linked/file');
+    assert.equal(detail.messages.length, 256);
+  } finally {
+    monitor.dispose();
+  }
+});
+
 test('colocated jj workspace is discovered as a linked git worktree', async t => {
   try { execFileSync('jj', ['--version'], { stdio: 'ignore' }); } catch { return t.skip('jj is unavailable'); }
   const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-jj-'));

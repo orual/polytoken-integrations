@@ -99,6 +99,7 @@
     },
     "commands": [
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
+      { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Originating Session", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
       { "command": "polytoken.removeAttachment", "title": "Remove Attachment", "category": "Polytoken" },
       { "command": "polytoken.sendSelection", "title": "Send to Polytoken", "category": "Polytoken", "icon": "$(send)" },

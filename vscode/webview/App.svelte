@@ -380,6 +380,18 @@
           childStream = [];
         }
         activity = message.activity;
+        const call = activity.revealEdit;
+        if (call) {
+          if (narrowWindow.matches) void showSidebar(true);
+          void tick().then(() => requestAnimationFrame(() => {
+            const edit = document.querySelector<HTMLDetailsElement>(`.monitor [data-edit-call="${CSS.escape(call)}"]`);
+            if (!edit) return;
+            edit.open = true;
+            edit.scrollIntoView({ block: "center" });
+            edit.animate([{ backgroundColor: "var(--vscode-editor-findMatchHighlightBackground, #eaad3055)" },
+              { backgroundColor: "transparent" }], 2200);
+          }));
+        }
         return;
       }
       if (message.type === "disconnected") {
