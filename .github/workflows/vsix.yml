@@ -89,6 +89,7 @@ jobs:
           unzip -q "$vsix" -d "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"
           grep -F "TargetPlatform=\"$TARGET\"" extension.vsixmanifest
+          test -s extension/changelog.md
           test -s extension/dist/extension.js
           test -s extension/dist/install.cjs
           jq -e --arg sha "$COMMENT_PLUGIN_SHA256" '.unsignedSha256 == $sha and ($sha | test("^[a-f0-9]{64}$"))' extension/dist/publisher.json
@@ -112,6 +113,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate release notes
+        working-directory: vscode
+        run: npm run --silent release-notes > "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: comment.pt-plugin
@@ -128,6 +136,7 @@ jobs:
         shell: bash
         run: |
           version=$(unzip -p polytoken-linux-x64-*.vsix extension/package.json | jq -er .version)
+          test "$version" = "$(jq -er .version vscode/package.json)"
           files=(polytoken-{darwin-arm64,linux-x64,linux-arm64,alpine-x64,alpine-arm64}-"$version".vsix)
           echo "$COMMENT_PLUGIN_SHA256  comment.pt-plugin" | sha256sum -c
           for file in "${files[@]}"; do
@@ -138,8 +147,4 @@ jobs:
           gh release create "vscode-v$version" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "Polytoken for VS Code $version" \
-            --notes 'Choose the VSIX for the machine hosting your workspace. Use linux for glibc 2.28+ or alpine for musl. Install Polytoken separately on that machine.
-
-          **Optional inline replies:** comment.pt-plugin is **unsigned**. The extension works without it. Enabling plugin_trust.allow_unsigned_local permits unsigned local plugins in **all projects** for that user on the workspace host. Approval is still required. Only approve the expected comment package with zero host capabilities. Checksums do not authenticate the publisher. [Setup and rollback](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment).
-
-          Maintained by orual. [Report extension bugs](https://github.com/orual/polytoken-integrations/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).'
+            --notes-file "$RUNNER_TEMP/notes.md"

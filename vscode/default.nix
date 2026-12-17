@@ -32,6 +32,7 @@ in
         ./webview
         ./media
         ./README.md
+        ./CHANGELOG.md
       ];
     };
     cargoLock.lockFile = ../Cargo.lock;
@@ -60,7 +61,7 @@ in
       runHook preInstall
       dest=$out/share/vscode/extensions/${id}
       mkdir -p "$dest/native"
-      cp -r LICENSE vscode/{package.json,README.md,media,dist} "$dest/"
+      cp -r LICENSE vscode/{package.json,README.md,CHANGELOG.md,media,dist} "$dest/"
       cp vscode/native/polytoken.node "$dest/native/"
       runHook postInstall
     '';

@@ -217,11 +217,12 @@
   },
   "napi": { "binaryName": "polytoken" },
   "scripts": {
+    "release-notes": "node release-notes.mjs",
     "native": "napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
     "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",
     "build": "npm run native && npm run check && tsc && vite build && cp ../plugins/comment/install.cjs ../plugins/comment/publisher.json dist/",
     "test": "node --experimental-strip-types --test test/*.mjs webview/*.test.mjs",
-    "test:ci": "node --experimental-strip-types --test test/attachments.mjs test/attribution.mjs test/diff.mjs test/feedback.mjs test/focus.mjs test/plugin.mjs test/protocol.mjs test/reconnect.mjs test/review.mjs test/transport.mjs webview/*.test.mjs",
+    "test:ci": "node --experimental-strip-types --test test/attachments.mjs test/attribution.mjs test/diff.mjs test/feedback.mjs test/focus.mjs test/plugin.mjs test/protocol.mjs test/reconnect.mjs test/release-notes.mjs test/review.mjs test/transport.mjs webview/*.test.mjs",
     "package": "npm run build && node package.mjs"
   },
   "devDependencies": {
