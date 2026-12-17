@@ -6,6 +6,7 @@
   "version": "0.1.2",
   "license": "Apache-2.0",
   "repository": "https://github.com/orual/polytoken-integrations",
+  "bugs": { "url": "https://github.com/orual/polytoken-integrations/issues" },
   "engines": { "vscode": "^1.105.0" },
   "extensionKind": ["workspace"],
   "capabilities": {

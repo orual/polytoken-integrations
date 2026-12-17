@@ -84,5 +84,7 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "vscode-v$version" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Polytoken for VS Code $version (unofficial)" \
-            --notes 'Community-maintained by orual. Report extension issues in this repository. Choose the VSIX for the machine hosting your workspace. Install Polytoken separately on that machine.'
+            --title "Polytoken for VS Code $version" \
+            --notes 'Choose the VSIX for the machine hosting your workspace. Install Polytoken separately on that machine.
+
+          Maintained by orual. [Report extension bugs](https://github.com/orual/polytoken-integrations/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).'

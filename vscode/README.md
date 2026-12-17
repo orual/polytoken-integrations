@@ -1,5 +1,9 @@
 # Polytoken for VS Code
 
+Maintained by [orual](https://bsky.app/profile/nonbinary.computer).
+[Report extension bugs on GitHub](https://github.com/orual/polytoken-integrations/issues)
+or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ) for discussion.
+
 Open a trusted project and select the Polytoken icon in the Activity Bar.
 Use **+** to start a conversation, or select a live or historical session.
 The active session expands in the Polytoken sidebar. Use a session’s
@@ -351,7 +355,8 @@ prefills the form. Neither command sends a prompt to your agent.
 - **Extension** opens a GitHub issue draft with your report in the URL.
   Review it before posting publicly. For long reports, use **Copy** and
   paste the text into GitHub. You can also reach orual on
-  [Bluesky](https://bsky.app/profile/nonbinary.computer).
+  [Bluesky](https://bsky.app/profile/nonbinary.computer) or discuss the
+  extension on the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).
 - **Polytoken** sends the reviewed text through the daemon's external
   feedback service after confirmation. Use the TUI for logs or screenshots.
 - **Diagnostics** shows the same summary as `/diagnostics`. You can

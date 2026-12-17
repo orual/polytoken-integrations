@@ -59,7 +59,8 @@
   </div>
   {#if mode !== "diagnostics"}
     {#if mode === "extension"}
-      <p>Extension by orual · <a href="https://bsky.app/profile/nonbinary.computer">Bluesky @nonbinary.computer ↗</a></p>
+      <p>Maintainer: orual · <a href="https://bsky.app/profile/nonbinary.computer" title="@nonbinary.computer">Bluesky ↗</a>
+        · <a href="https://discord.gg/5fhv7mxEUZ">Polytoken Discord ↗</a></p>
     {:else}
       <p>Daemon, CLI or model feedback for the Polytoken team.</p>
     {/if}
