@@ -248,8 +248,9 @@ discards its unsent attachments.
 ## Agent attribution
 
 Place the cursor on a line or select a range to see matching Polytoken
-edits. The annotation shows the parent conversation first, followed by
-the subagent that made the edit. Hover over the line to choose an action:
+edits. The annotation shows the parent conversation, the subagent (if
+any), and the edit date when available. For several matches it shows
+the latest known date. Hover for individual dates, times, and actions:
 
 - **Discuss in parent** attaches the selection (or the current line) to the
   parent conversation's draft. You can add a question before sending.

@@ -18,7 +18,8 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       getText: () => lines.join('\n'), lineAt: () => ({ range: {} }), offsetAt: () => 34 },
     selection: { isEmpty: false, start: { line: 0, character: 0 }, end: { line: 1, character: 17 } },
     setDecorations(_, items) {
-      if (items[0]?.renderOptions.after.contentText.includes('2 edits')) ready.resolve();
+      const text = items[0]?.renderOptions.after.contentText;
+      if (text?.includes('2 edits')) ready.resolve(text);
     },
   };
   const vscode = {
@@ -49,14 +50,18 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   t.after(() => attribution.dispose());
   const session = { id: 'parent', title: 'Refactor', messages: [] };
   const workers = ['worker:a', 'worker:b'];
+  const latest = '2025-04-16T12:30:00Z';
   attribution.index(root, session, workers);
   workers.forEach((subagentHandle, i) => {
     attribution.indexWorker(root, session, { subagentHandle }, [{
       kind: 'tool', editCallId: 'same-call-id', status: 'Completed',
+      timestamp: i ? latest : 'invalid',
       diff: { files: [{ path, lines: [{ kind: 'added', text: lines[i] }] }] },
     }]);
   });
-  await ready.promise;
+  const annotation = await ready.promise;
+  assert.ok(annotation.includes(new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(latest))));
+  assert.doesNotMatch(annotation, /Invalid Date/);
   await commands.get('polytoken.discussAttribution')();
   assert.equal(attached.length, 1);
   assert.equal(attached[0].text, lines.join('\n'));

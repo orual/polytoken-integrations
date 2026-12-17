@@ -22,6 +22,18 @@ const discuss = "polytoken.discussAttribution";
 const enabled = () => vscode.workspace.getConfiguration("polytoken").get<boolean>("agentAttribution", true);
 const title = (edit: Edit) => (edit.title || edit.sessionId).replace(/\s+/g, " ");
 const label = (edit: Edit) => [title(edit).slice(0, 48), edit.worker].filter(Boolean).join(" · ");
+const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function editTime(edit: Edit) {
+  const time = edit.timestamp ? Date.parse(edit.timestamp) : NaN;
+  return Number.isFinite(time) ? time : undefined;
+}
+
+function timestamp(edit: Edit) {
+  const time = editTime(edit);
+  return time === undefined ? undefined : dateTime.format(time);
+}
 
 function parents(hits: Edit[]) {
   const sessions = new Map<string, Edit>();
@@ -132,6 +144,8 @@ export class Attribution implements vscode.Disposable {
         // actual paths, never the same relative filename in the main checkout.
         this.matches = vscode.workspace.getWorkspaceFolder(doc.uri) ? hits :
           hits.filter(hit => vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === hit.projectPath));
+        // ISO strings with different offsets don't sort chronologically in SQLite.
+        this.matches.sort((a, b) => (editTime(b) ?? -Infinity) - (editTime(a) ?? -Infinity));
         this.render();
       } catch (error) {
         console.warn("Polytoken: could not match edits", error);
@@ -158,21 +172,23 @@ export class Attribution implements vscode.Disposable {
     const view = hits.length > 1 ? `Browse ${hits.length} edits` : hits[0].worker ? "View subagent edit" : "View edit";
     hover.appendMarkdown(`[${action}](command:${discuss})  ·  [${view}](command:${command})\n\n`);
     for (const edit of hits.slice(0, 5)) {
-      hover.appendText([title(edit), edit.worker, edit.model, edit.timestamp && new Date(edit.timestamp).toLocaleString()]
+      hover.appendText([title(edit), edit.worker, edit.model, timestamp(edit)]
         .filter(Boolean).join(" · ")).appendMarkdown("\n\n");
     }
     const line = editor.document.lineAt(editor.selection.start.line);
     const summary = sessions.length > 1 ? `${sessions.length} sessions · ${hits.length} edits` :
       hits.length === 1 ? label(hits[0]) : `${title(hits[0]).slice(0, 48)} · ${hits.length} edits`;
+    const latest = editTime(hits[0]);
+    const when = latest === undefined ? "" : ` · ${hits.length > 1 ? "latest " : ""}${date.format(latest)}`;
     editor.setDecorations(this.decoration, [{ range: line.range, hoverMessage: hover,
-      renderOptions: { after: { contentText: `Polytoken · ${summary}` } } }]);
+      renderOptions: { after: { contentText: `Polytoken · ${summary}${when}` } } }]);
   }
 
   private async show() {
     const hits = this.selection();
     if (!hits.length) return vscode.window.showInformationMessage("No matching Polytoken edits for this selection.");
     const edit = hits.length === 1 ? hits[0] : (await vscode.window.showQuickPick(hits.map(edit => ({
-      label: label(edit), description: edit.model, detail: `${edit.sessionId} · ${edit.timestamp ?? ""}`, edit,
+      label: label(edit), description: edit.model, detail: [edit.sessionId, timestamp(edit)].filter(Boolean).join(" · "), edit,
     })), { title: "Matching Polytoken edits" }))?.edit;
     if (!edit) return;
     const conversation = await this.open({ projectPath: edit.projectPath, sessionId: edit.sessionId });
