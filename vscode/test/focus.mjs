@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import Module, { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-focus-'));
+const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'polytoken-focus-'));
 const project = path.join(root, 'project');
 const linked = path.join(root, 'linked');
 const outside = path.join(root, 'outside');

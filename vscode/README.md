@@ -378,6 +378,19 @@ the remote window. WSL needs a Linux build inside the distribution.
 The native module connects to the daemon over that host's loopback interface.
 No port forwarding is required. A browser alone cannot run the native module.
 
+## Download or build a VSIX on GitHub
+
+Open [Build VS Code extension](https://github.com/orual/polytoken-integrations/actions/workflows/vsix.yml)
+and select a completed run. Download the artifact for the workspace host:
+`darwin-arm64` for Apple Silicon, `linux-x64` for Intel or AMD Linux, or
+`linux-arm64` for ARM Linux. The Linux packages target glibc.
+
+Maintainers can select **Run workflow** and choose a branch or tag. Builds
+run only on request. Check **Create a draft GitHub Release** to collect all
+three packages and `SHA256SUMS` in a draft after the builds pass. The tag
+is `vscode-v<version>` from `vscode/package.json`. Review the draft and
+publish it separately. This workflow never publishes to the Marketplace.
+
 ## Build from source
 
 From `vscode/`, with Rust, Node.js 22.12+ or 24, and npm installed:

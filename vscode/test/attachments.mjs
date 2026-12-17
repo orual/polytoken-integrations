@@ -8,7 +8,7 @@ import { attachmentPreview, checkedAttachment, presentAttachments } from '../dis
 import { maxAttachments, maxFileImageBytes } from '../dist/protocol.js';
 
 test('private file copies stay inside the session and cancelled attachments never reach disk', async t => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'polytoken-attachments-'));
+  const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'polytoken-attachments-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const attachments = new Attachments();
   const file = { name: '../../same name.bin', bytes: new Uint8Array([10, 0, 255]).buffer };
