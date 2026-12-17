@@ -33,3 +33,11 @@ Before enabling virtual workspaces, establish how a virtual URI maps to a
 trusted checkout and revision. Decide how to handle unsaved buffers, branch
 divergence, permissions, and attribution when the editor and agent see
 different contents. A matching relative filename alone isn't sufficient.
+
+## Native Chat handoff (deferred)
+
+Revisit adding Polytoken to VS Code Chat's **Continue In** picker when
+Marketplace extensions can register a session provider on the stable API.
+VS Code 1.150 requires the proposed `chatSessionsProvider` API and
+`canDelegate: true` for handoff. Until then, use `@polytoken` in Chat
+and **Open in Polytoken** to continue in the conversation editor.
