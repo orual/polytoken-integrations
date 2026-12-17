@@ -546,7 +546,7 @@
               <h2>Queued · {queue.items.length}</h2>
               <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || !!uploading || withdrawing || !!files.length || !!excerpts.length}
                 title="Return the newest queued message to the composer"
-                onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision }); }}>
+                onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision, newest: queue.items.at(-1)!.id }); }}>
                 Withdraw newest
               </button>
             </div>

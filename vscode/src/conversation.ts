@@ -10,7 +10,7 @@ import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { compactionEvent, maxAttachmentBytes, maxAttachments, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
 import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
@@ -38,6 +38,7 @@ export class Conversation {
   private readonly diagnostics = new ThreadDiagnostics();
   private diagnosticRevision = 0;
   private readonly failures = new Map<string, string>();
+  private queueEvents = new QueueEvents();
   private compaction?: Extract<HostMessage, { type: "compaction" }>;
   private totalsTimer?: NodeJS.Timeout;
   private totalsRevision = 0;
@@ -143,6 +144,7 @@ export class Conversation {
       this.monitor.show(false);
       if (this.panel.active) this.workspaceFocus.clear();
       this.compaction = undefined;
+      this.queueEvents = new QueueEvents();
       this.pending = undefined;
       this.activity = undefined;
       this.settingsRevision++;
@@ -918,7 +920,10 @@ export class Conversation {
         return this.removeFile(message.id);
       case "withdraw": {
         const queue = this.snapshot?.queue;
-        if (!queue?.canWithdraw || queue.revision !== message.revision) throw new Error("The queue changed. Check the latest message.");
+        if (this.disconnected || !queue?.canWithdraw || queue.revision !== message.revision ||
+            queue.items.at(-1)?.id !== message.newest || this.queueEvents.pending(message.newest) === false) {
+          throw new Error("The queue changed. Check the latest message.");
+        }
         if (this.attachments.size || this.excerpts.size) throw new Error("Send or remove your draft attachments before withdrawing.");
         try {
           const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
@@ -1027,6 +1032,7 @@ export class Conversation {
     const edits = new Set<string>();
     for await (const event of events(this.session)) {
       if (this.closed) return;
+      this.queueEvents.observe(event);
       if (event.type === "turn_outcome_v1" && event.outcome === "completed" &&
           !event.subagent_handle && !event.superseded_by) {
         void this.notifyCompletion().catch(error => vscode.window.showErrorMessage(String(error)));
@@ -1118,7 +1124,7 @@ export class Conversation {
 
   private async readSnapshot(source: Session) {
     const raw = JSON.parse(await source.snapshot());
-    const session = sessionFromNative(raw, { id: source.id, projectPath: this.projectPath }, this.failures);
+    const session = sessionFromNative(raw, { id: source.id, projectPath: this.projectPath }, this.failures, this.queueEvents);
     const directory: string | undefined = typeof raw.state.session_dir === "string" ? raw.state.session_dir : undefined;
     const root = directory && directory !== this.sessionDirectory
       ? await realpath(directory).catch(() => directory) : directory;

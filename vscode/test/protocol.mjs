@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compactionEvent, queuedNotice, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
+import { compactionEvent, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
 import { ChildHistory, projectJobs } from '../dist/activity.js';
 import { parseCommand } from '../dist/commands.js';
 import { promptHistory } from '../dist/promptHistory.js';
@@ -258,6 +258,30 @@ test('history keeps compactions and facet switches in order without exposing pri
     ['first', 'Summary', 'Facet: plan → execute', 'compaction:second', 'compaction:child', 'next']);
   assert.deepEqual(entries.flatMap(entry => entry.rewind ? [entry.rewind.itemId] : []), ['raw:2', 'raw:3', 'raw:6']);
   assert.ok(!JSON.stringify(entries).includes('private'));
+});
+
+test('a stale sync cannot resurrect consumed input or make an unseen newest item withdrawable', () => {
+  const events = new QueueEvents();
+  const current = '01a28231-7cd1-7912-b568-fd8931a59588';
+  const older = '01a28231-7cd0-7912-b568-fd8931a59588';
+  const newer = '01a28231-7ce6-7823-bd30-3522517f916e';
+  const tied = '01a28231-7cd1-7fff-b568-fd8931a59588';
+  const queue = (...ids) => sessionFromNative({
+    state: { flags: [], todos: [] }, turnInFlight: true, history: [],
+    sync: { turn: { prompt_id: current }, actions: { can_dequeue_newest: true },
+      queue: { revision: '5', items: ids.map(queue_item_id => ({ queue_item_id, content_preview: 'same', image_count: 0 })) } },
+  }, { id: 'session', projectPath: '/work' }, undefined, events).queue;
+  assert.equal(queue(older, tied, 'opaque'), undefined);
+  assert.deepEqual(queue(older, newer).items.map(item => item.id), [newer]);
+  assert.equal(queue(newer, 'opaque').canWithdraw, false);
+  events.observe({ type: 'pending_turn_input_queued', item_id: tied });
+  events.observe({ type: 'pending_turn_input_queued', item_id: 'opaque' });
+  events.observe({ type: 'pending_turn_input_drained', item_ids: [newer], subagent_handle: 'child' });
+  assert.equal(queue(tied, newer, 'opaque').items.length, 3);
+  events.observe({ type: 'pending_turn_input_drained', item_ids: [newer] });
+  events.observe({ type: 'pending_turn_input_dequeued', item_id: tied });
+  events.observe({ type: 'pending_turn_input_discarded', item_ids: ['opaque'] });
+  assert.equal(queue(tied, newer, 'opaque'), undefined);
 });
 
 test('queued notifications appear once, without private payloads or a second subagent completion', () => {

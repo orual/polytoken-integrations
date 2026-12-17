@@ -151,7 +151,7 @@ export type WebviewMessage =
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
   | { type: "send"; content: string; context: number[]; files: number[]; resized?: { id: number; bytes: ArrayBuffer }[] }
-  | { type: "withdraw"; revision: string }
+  | { type: "withdraw"; revision: string; newest: string }
   | { type: "pickFiles" }
   | { type: "previewAttachment" | "openAttachment"; path: string }
   | { type: "attachFiles"; files: { name: string; bytes: ArrayBuffer }[] }
@@ -590,16 +590,57 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   return messages.map(message => message.kind === "tool" && message.title === "shell_exec" ? agentShellEntry(message) : message);
 }
 
-function inputQueue(sync: Record<string, unknown>): InputQueue | undefined {
+// Polytoken 0.10.3 can retain drained IDs in /sync across later turns. Live
+// events take precedence. On attach only infer ordering from UUIDv7 timestamps,
+// never from prompt text or the random bits within the same millisecond.
+function uuidTime(id: unknown) {
+  if (typeof id !== "string" || !/^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)) return;
+  return parseInt(id.slice(0, 13).replace("-", ""), 16);
+}
+
+export class QueueEvents {
+  private readonly items = new Map<string, boolean>();
+
+  observe(event: Record<string, unknown>) {
+    if (event.subagent_handle) return;
+    switch (event.type) {
+      case "pending_turn_input_queued":
+      case "pending_turn_input_dequeued":
+        if (typeof event.item_id === "string") this.items.set(event.item_id, event.type === "pending_turn_input_queued");
+        break;
+      case "pending_turn_input_drained":
+      case "pending_turn_input_discarded":
+        if (Array.isArray(event.item_ids)) {
+          for (const id of event.item_ids) if (typeof id === "string") this.items.set(id, false);
+        }
+        break;
+      case "session_idle":
+        this.items.clear();
+        break;
+    }
+  }
+
+  pending(id: string) { return this.items.get(id); }
+}
+
+function inputQueue(sync: Record<string, unknown>, events?: QueueEvents): InputQueue | undefined {
   const queue = sync.queue;
   if (!record(queue) || typeof queue.revision !== "string" || !Array.isArray(queue.items) || !queue.items.length) return;
+  if (!record(sync.turn) || sync.turn.phase === "idle") return;
+  const started = uuidTime(sync.turn.prompt_id);
   const items = [];
   for (const item of queue.items) {
     if (!record(item) || typeof item.queue_item_id !== "string" || typeof item.content_preview !== "string" ||
         typeof item.image_count !== "number") return;
+    const queued = uuidTime(item.queue_item_id);
+    const admittedThisTurn = started !== undefined && queued !== undefined && queued > started;
+    if (!(events?.pending(item.queue_item_id) ?? admittedThisTurn)) continue;
     items.push({ id: item.queue_item_id, preview: item.content_preview, images: item.image_count });
   }
-  return { revision: queue.revision, items, canWithdraw: record(sync.actions) && sync.actions.can_dequeue_newest === true };
+  if (!items.length) return;
+  const canWithdraw = items.at(-1)?.id === queue.items.at(-1).queue_item_id &&
+    record(sync.actions) && sync.actions.can_dequeue_newest === true;
+  return { revision: queue.revision, items, canWithdraw };
 }
 
 function names(value: unknown): string[] {
@@ -622,7 +663,8 @@ function referenceModels(value: unknown): ReferenceModel[] {
   return models;
 }
 
-export function sessionFromNative(value: unknown, identity: { id: string; projectPath: string }, failures?: ReadonlyMap<string, string>): SessionSnapshot {
+export function sessionFromNative(value: unknown, identity: { id: string; projectPath: string },
+  failures?: ReadonlyMap<string, string>, queueEvents?: QueueEvents): SessionSnapshot {
   if (!record(value) || !record(value.state) || !record(value.sync) || !Array.isArray(value.history) ||
       typeof value.turnInFlight !== "boolean") throw new Error("Invalid native session snapshot");
   const state = value.state;
@@ -642,7 +684,7 @@ export function sessionFromNative(value: unknown, identity: { id: string; projec
     subagents: names(state.available_subagents),
     referenceModels: referenceModels(state.available_models),
     modelGroups: names(state.model_groups),
-    queue: inputQueue(value.sync),
+    queue: inputQueue(value.sync, queueEvents),
     notificationCount: typeof value.sync.notification_count === "number" ? value.sync.notification_count : 0,
     autoHandoffActive: state.adventurous_handoff_active === true,
     canQueue: record(value.sync.actions) && value.sync.actions.can_queue_input === true,

@@ -237,6 +237,8 @@ if (process.argv[2] === '--host') {
       assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), false);
       while (JSON.parse(await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
       const imageSnapshot = JSON.parse(await other.snapshot());
+      const identity = { id: other.id, projectPath: process.argv[4] };
+      assert.equal(sessionFromNative(imageSnapshot, identity).queue, undefined);
       const imagePrompt = imageSnapshot.history.find(item => item.type === 'user' && item.content === caption);
       assert.ok(imagePrompt);
       const { presentAttachments, attachmentPreview } = createRequire(import.meta.url)('../dist/stagedFiles.js');
@@ -266,6 +268,19 @@ if (process.argv[2] === '--host') {
         const request = pending.decisions.find(item => item.interrogative_id === requestId);
         assert.ok(request, `Missing pending ${event.interrogative_type ?? event.type}`);
         if (request.type === 'ask_user_question') {
+          // A fresh client can see a drained item and a new, identical prompt in /sync.
+          assert.equal(await other.sendMessage('Add an integration test.'), true);
+          const peer = await native.reconnectSession(identity.projectPath, identity.id);
+          try {
+            const view = sessionFromNative(JSON.parse(await peer.snapshot()), identity);
+            assert.equal(view.queue.items.length, 1);
+            assert.notEqual(view.queue.items[0].id, initial.items[0].queue_item_id);
+            const item = JSON.parse(await peer.withdrawNewest(view.queue.revision));
+            assert.equal(item.id, view.queue.items[0].id);
+            assert.equal(sessionFromNative(JSON.parse(await peer.snapshot()), identity).queue, undefined);
+          } finally {
+            peer.detach();
+          }
           const questions = request.payload.questions;
           assert.equal(questions.length, 2);
           await assert.rejects(other.answerRequest(requestId, JSON.stringify({ kind: 'permission_answer', granted: true })));
