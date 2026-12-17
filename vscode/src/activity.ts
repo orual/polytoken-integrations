@@ -281,9 +281,8 @@ export class ActivityMonitor {
         job.diffBase = prior.diffBase;
       }
       if (job.status === "history") job.endedAt = 0;
-      if (["completed", "cancelled"].includes(job.status) && !Number.isFinite(job.endedAt)) {
-        job.endedAt = prior?.endedAt ?? Date.now();
-      }
+      else if (!["completed", "cancelled", "failed"].includes(job.status)) job.endedAt = undefined;
+      else if (!Number.isFinite(job.endedAt)) job.endedAt = prior?.endedAt ?? Date.now();
     }
     const selected = this.selected;
     const focus = this.focus;

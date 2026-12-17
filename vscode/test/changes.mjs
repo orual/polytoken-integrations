@@ -8,6 +8,28 @@ import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
 import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots } from '../dist/changes.js';
 import { changeSummary, groupChanges } from '../dist/monitor.js';
 
+test('failed jobs keep a stable finish time across refreshes even without a daemon timestamp', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
+  const rows = [
+    { kind: 'shell', handle: 'missing', status: { status: 'failed' } },
+    { kind: 'shell', handle: 'dated', status: { status: 'failed' }, ended_at: new Date(5000).toISOString() },
+    { kind: 'shell', handle: 'active', status: { status: 'running' }, ended_at: new Date(5000).toISOString() },
+  ];
+  let update = Promise.withResolvers();
+  const monitor = new ActivityMonitor({ jobs: async () => JSON.stringify(rows) },
+    activity => update.resolve(activity.jobs), error => update.reject(error));
+  t.after(() => monitor.dispose());
+  monitor.show(true);
+  const first = await update.promise;
+  assert.equal(first.find(job => job.handle === 'missing').endedAt, 100_000);
+  assert.equal(first.find(job => job.handle === 'dated').endedAt, 5000);
+  assert.equal(first.find(job => job.handle === 'active').endedAt, undefined);
+  t.mock.timers.tick(60_000);
+  update = Promise.withResolvers();
+  monitor.refresh();
+  assert.equal((await update.promise).find(job => job.handle === 'missing').endedAt, 100_000);
+});
+
 test('the subagent summary counts shared paths once and folds large or truncated change lists', () => {
   const files = Array.from({ length: 6 }, (_, i) => ({ path: `/job/${i}`, added: 2, removed: 1, previews: [] }));
   const tool = { files };

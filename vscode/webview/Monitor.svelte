@@ -92,7 +92,6 @@
   let ordered = $derived(orderedJobs(jobs));
   let now = $state(Date.now());
   let archived = $derived(new Set(jobs.filter(job => job.endedAt !== undefined &&
-    ["completed", "cancelled", "history"].includes(job.status) &&
     job.endedAt + retention <= now).map(job => job.handle)));
   let recent = $derived(ordered.filter(({ job }) => !archived.has(job.handle)));
   let finished = $derived(ordered.filter(({ job }) => archived.has(job.handle)));
