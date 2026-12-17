@@ -69,6 +69,15 @@ pub async fn attach_session(project_path: String, session_id: String) -> Result<
     open_session(project_path, Some(session_id)).await
 }
 
+#[napi]
+pub async fn stop_session(project_path: String, session_id: String) -> Result<()> {
+    // Launch::connect would restart a session that stopped after the picker opened.
+    let daemon = Daemon::attach(&session_id, Path::new(&project_path))
+        .await
+        .map_err(js_error)?;
+    daemon.terminate_if_unattached().await.map_err(js_error)
+}
+
 async fn open_session(project_path: String, requested: Option<String>) -> Result<Session> {
     let (id, daemon) = Launch::default()
         .connect(Path::new(&project_path), requested.as_deref())
@@ -293,6 +302,12 @@ impl Session {
         self.ensure_attached()?;
         let jobs = self.daemon.jobs().await.map_err(js_error)?;
         serde_json::to_string(&jobs).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn cancel_job(&self, handle: String) -> Result<()> {
+        self.ensure_attached()?;
+        self.daemon.cancel_job(&handle).await.map_err(js_error)
     }
 
     #[napi]

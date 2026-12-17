@@ -65,14 +65,16 @@ h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsi
 .sidebar .compaction summary::after { display: none; }
 details[open] > summary > .chevron, [aria-expanded="true"] > .chevron, .job[aria-expanded="true"] .job-top > .chevron { transform: rotate(90deg); }
 .tool-title { flex: none; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--vscode-foreground, #ddd) 40%, var(--vscode-descriptionForeground, #999)); }
-.brief { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font: 11px var(--vscode-editor-font-family, monospace); }
+.brief, .tool-detail { font: 400 12px/1.45 var(--vscode-font-family, system-ui, sans-serif); }
+.brief { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); }
 .brief:empty { display: none; }
+.spawn-model { flex: 0 1 auto; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vscode-descriptionForeground, #999); opacity: .8; }
 .tool-status { flex: none; white-space: nowrap; color: var(--vscode-descriptionForeground, #999); font-size: 11px; }
-.tool-detail { margin-bottom: 4px; padding: 5px 6px; background: var(--vscode-textCodeBlock-background); }
+.tool-detail { margin-bottom: 5px; padding-left: 8px; }
 .field { display: grid; grid-template-columns: minmax(68px, 17%) 1fr; gap: 8px; padding-block: 2px; }
-.field b { font-size: 11px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
-.tool pre { margin: 0; min-width: 0; max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--vscode-editor-font-size, 12px) var(--vscode-editor-font-family, monospace); }
-.result { padding-top: 6px; margin-top: 5px; border-top: 1px solid var(--vscode-panel-border); }
+.field > span { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.tool-detail pre { font: inherit; margin: 0; min-width: 0; max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.result { margin-top: 5px; }
 .location { display: block; border: 0; padding: 2px 0; background: none; text-align: left; color: var(--vscode-textLink-foreground); overflow-wrap: anywhere; }
 .location:hover { text-decoration: underline; }
 .notice { display: flex; align-items: center; gap: 8px; padding-block: 7px; color: var(--vscode-descriptionForeground, #999); font-size: 11px; text-align: left; overflow-wrap: anywhere; }

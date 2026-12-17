@@ -1,11 +1,12 @@
 <script lang="ts">
-  import type { Activity, MonitorJob } from "../src/monitor";
+  import { running, type Activity, type MonitorJob } from "../src/monitor";
   import type { AutoHideThoughts, StreamPart, ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import Changes from "./Changes.svelte";
   import { tick } from "svelte";
 
-  let { jobs, selectedHandle, detail, oninspect, childStream, openFile, revealAgent, onvisible, models, autoHideThoughts }: Activity & {
+  let { jobs, selectedHandle, detail, stopping, onstop, oninspect, childStream, openFile, revealAgent, onvisible, models, autoHideThoughts }: Activity & {
+    onstop: (handle: string) => void;
     autoHideThoughts: AutoHideThoughts;
     models?: { value: string; label: string }[];
     onvisible: (handles: string[]) => void;
@@ -107,6 +108,7 @@
     return () => clearTimeout(timer);
   });
   let activeDetail = $derived(detail?.handle === selectedHandle ? detail : null);
+  const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
 </script>
 
 <section class="monitor" aria-label="Job monitor">
@@ -123,9 +125,9 @@
         {:else if activeDetail.state === "error"}
           <div class="error" role="alert">{activeDetail.message}</div>
         {:else if activeDetail.state === "output"}
-          {#if activeDetail.stdout !== undefined}<div class="channel"><div>STDOUT</div><pre use:followTail>{activeDetail.stdout || "(empty)"}</pre></div>{/if}
-          {#if activeDetail.stderr !== undefined}<div class="channel"><div>STDERR</div><pre use:followTail>{activeDetail.stderr || "(empty)"}</pre></div>{/if}
-          {#if activeDetail.stdout === undefined && activeDetail.stderr === undefined}<div class="empty">No output available.</div>{/if}
+          {#if activeDetail.stdout}<div class="channel"><span>stdout</span><pre use:followTail>{activeDetail.stdout}</pre></div>{/if}
+          {#if activeDetail.stderr}<div class="channel"><span>stderr</span><pre use:followTail>{activeDetail.stderr}</pre></div>{/if}
+          {#if !activeDetail.stdout && !activeDetail.stderr}<div class="job-meta">{running(selected) ? "Waiting for output…" : "No output"}</div>{/if}
         {:else}
           <Changes changes={activeDetail.changes} {openFile} />
           <div class="child-log" use:followTail>
@@ -136,9 +138,17 @@
     </div>
   {/snippet}
 
+  {#snippet currentTool(job: MonitorJob)}
+    {#if job.currentTool}
+      <span class="job-meta">Now: {job.currentTool.name}{#if job.currentTool.brief} · {job.currentTool.brief}{/if}</span>
+    {/if}
+  {/snippet}
+
   {#snippet rows(items: { job: MonitorJob; depth: number }[])}
       {#each items as { job, depth } (job.handle)}
         {@const expanded = selectedHandle === job.handle}
+        {@const model = job.subagentHandle && (job.spawnModel ?? job.model)}
+        {@const modelInfo = model && [labels.get(model) ?? model, job.reasoningEffort].filter(Boolean).join(" · ")}
         {@const canReveal = expanded && job.subagentHandle && job.location && activeDetail?.state === "transcript"}
         <div class="job-header" class:expanded style:--depth={Math.min(depth, 4)}
           data-handle={job.subagentHandle ? job.handle : undefined} use:observeJob>
@@ -146,7 +156,10 @@
           onclick={() => oninspect(expanded ? null : job.handle)}>
           <span class="job-body">
             <span class="job-top">
-              <span class="job-title" title={job.title}>{job.title}</span>
+              <span class="job-heading">
+                <span class="job-title" title={job.title}>{job.title}</span>
+                {#if modelInfo}<span class="spawn-model" title={modelInfo}>{modelInfo}</span>{/if}
+              </span>
               <span class:running={statusClass(job) === "running"} class:failed={statusClass(job) === "failed"} class:completed={statusClass(job) === "completed"} class="badge">{statusText(job)}</span>
               <span class="chevron" aria-hidden="true">›</span>
             </span>
@@ -155,20 +168,35 @@
                 <span class="job-meta" title={job.location}>{job.location ?? ""}</span>
                 <span class="totals" title={job.diffBase ? `Workspace since fork from ${job.diffBase}` : "Recorded agent edits"}><span>+{job.edits.added}</span> <span>−{job.edits.removed}</span></span>
               </span>
-            {:else if job.location && !canReveal}
+            {:else if job.location && !expanded}
               <span class="job-meta" title={job.location}>{job.location}</span>
             {/if}
-            {#if job.currentTool}<span class="job-meta"><span class="now">NOW</span> {job.currentTool.name}{#if job.currentTool.brief} · {job.currentTool.brief}{/if}</span>{/if}
+            {#if !expanded && job.currentTool}{@render currentTool(job)}{/if}
             {#if job.progress && !expanded}<span class="job-meta" title={job.progress}>{job.progress}</span>{/if}
           </span>
         </button>
-        {#if canReveal}
-          <button class="reveal" title={`Show in Explorer: ${job.location}`} aria-label={`Show in Explorer: ${job.location}`} onclick={() => revealAgent(job.handle)}>
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round">
-              <path d="M1.5 13.5v-11h5l2 2h6v2M1.5 13.5l2-7h12l-2 7z" />
-            </svg>
-            <span><bdi>{job.location}</bdi></span>
-          </button>
+        {#if expanded && (job.location || job.currentTool || running(job))}
+          <div class="job-actions">
+            {#if canReveal}
+              <button class="reveal" title={`Show in Explorer: ${job.location}`} aria-label={`Show in Explorer: ${job.location}`} onclick={() => revealAgent(job.handle)}>
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round">
+                  <path d="M1.5 13.5v-11h5l2 2h6v2M1.5 13.5l2-7h12l-2 7z" />
+                </svg>
+                <span><bdi>{job.location}</bdi></span>
+              </button>
+            {:else if job.location}
+              <span class="job-meta" title={job.location}>{job.location}</span>
+            {:else}
+              {@render currentTool(job)}
+            {/if}
+            {#if running(job)}
+              <button class="stop-job" disabled={stopping} onclick={() => onstop(job.handle)}
+                title={`Stop ${job.title}`}>{stopping ? "Stopping…" : job.subagentHandle ? "Stop subagent" : "Stop job"}</button>
+            {/if}
+          </div>
+          {#if job.location && job.currentTool}
+            <div class="job-actions">{@render currentTool(job)}</div>
+          {/if}
         {/if}
         </div>
         {#if expanded}{@render inspector(job)}{/if}
@@ -190,7 +218,8 @@
 
 <style>
   .monitor { color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: 12px; min-width: 0; }
-  .reveal { display: flex; align-items: center; gap: 5px; max-width: 100%; background: none; border: 0; color: var(--vscode-textLink-foreground); padding: 0 var(--inset) 6px var(--indent); font-size: 11px; }
+  .job-actions { display: flex; align-items: center; gap: 6px; padding: 0 var(--inset) 6px var(--indent); }
+  .reveal { display: flex; align-items: center; gap: 5px; min-width: 0; background: none; border: 0; color: var(--vscode-textLink-foreground); padding: 0; font-size: 11px; }
   .reveal svg { flex: none; }
   .reveal span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
   .reveal:hover bdi { text-decoration: underline; }
@@ -201,13 +230,14 @@
   .child-log :global(.tool pre) { max-height: none; overflow: visible; }
   .finished { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: transparent; border: 0; padding: 7px var(--inset); font-size: 11px; color: var(--vscode-descriptionForeground); }
   .finished:hover { background: var(--vscode-list-hoverBackground); }
-  .job-header { --indent: calc(var(--inset) + var(--depth) * 12px); border-bottom: 1px solid var(--vscode-panel-border); }
+  .job-header { --indent: calc(var(--inset) + var(--depth) * 12px); }
   .job { width: 100%; display: flex; align-items: flex-start; text-align: left; gap: 6px; padding: 6px var(--inset) 6px var(--indent); border: 0; background: transparent; }
   .job:hover { background: var(--vscode-list-hoverBackground); }
   .job-body { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .job-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 6px; }
   .job-top .badge { overflow: hidden; text-overflow: ellipsis; }
-  .job-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .job-heading { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .job-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge { flex: none; text-transform: capitalize; color: var(--vscode-descriptionForeground); font-size: 10px; white-space: nowrap; }
   .badge.running { color: var(--vscode-charts-blue); }
   .badge.failed { color: var(--vscode-errorForeground); }
@@ -215,14 +245,15 @@
   .job-meta { color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
   .job-location { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; }
   .totals { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .now { color: var(--vscode-textLink-foreground); font-size: 9px; font-weight: 700; }
   .empty { color: var(--vscode-descriptionForeground); padding: 8px var(--inset); line-height: 1.5; min-height: 0; height: auto; display: block; }
-  .job-header.expanded { background: var(--vscode-list-inactiveSelectionBackground); }
   .job[aria-expanded="true"] .job-title { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .detail { padding: 3px var(--inset) 6px; background: color-mix(in srgb, var(--vscode-list-inactiveSelectionBackground, #8882) 40%, transparent); }
+  .detail { padding: 0 var(--inset) 8px; }
+  .stop-job { flex: none; margin-left: auto; padding: 1px 4px; font-size: 11px; color: var(--vscode-descriptionForeground); background: transparent; border: 0; border-radius: 3px; }
+  .stop-job:hover:not(:disabled) { color: var(--vscode-errorForeground); background: var(--vscode-toolbar-hoverBackground); }
+  .stop-job:disabled { cursor: default; }
   .channel + .channel { margin-top: 6px; }
-  .channel pre { max-height: 16vh; }
-  .channel > div { color: var(--vscode-descriptionForeground); font-size: 10px; font-weight: 700; }
-  pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; padding: 6px; background: var(--vscode-textCodeBlock-background); font: var(--vscode-editor-font-size) var(--vscode-editor-font-family); overflow: auto; }
+  .channel { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 6px; line-height: 1.45; }
+  .channel > span { color: var(--vscode-descriptionForeground); }
+  .channel pre { font: inherit; max-height: 16vh; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; overflow: auto; }
   .error { color: var(--vscode-errorForeground); margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AutoHideThoughts, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
   import { modelIcons } from "./modelIcons";
+  import { toolText } from "./toolText";
   import Markdown from "./Markdown.svelte";
   import Diff from "./Diff.svelte";
   import UserAvatar from "./UserAvatar.svelte";
@@ -60,6 +61,10 @@
         <summary title={timestamp}>
           <span class="tool-title">{message.title}</span>
           {#if !message.diff}<span class="brief" title={message.brief}>{message.brief ?? ""}</span>{/if}
+          {#if message.spawnModel}
+            {@const modelInfo = [labels.get(message.spawnModel) ?? message.spawnModel, message.reasoningEffort].filter(Boolean).join(" · ")}
+            <span class="spawn-model" title={modelInfo}>{modelInfo}</span>
+          {/if}
           {#if message.summary}<span class="tool-status">{message.summary}</span>{/if}
           {#if message.status !== "Completed"}<span class="tool-status">{message.status}</span>{/if}
           <span class="chevron" aria-hidden="true">›</span>
@@ -69,14 +74,16 @@
         {:else}
         <div class="tool-detail">
           {#each message.input as field}
-            <div class="field"><b>{field.label}</b><pre>{field.value}</pre></div>
+            <div class="field"><span>{field.label}</span><pre>{field.value}</pre></div>
           {/each}
           {#each message.locations as file}
             <button class="location" onclick={() => openFile(file)}>
               {file.path}{file.line ? `:${file.line}` : ""}
             </button>
           {/each}
-          {#if message.text}<div class="result"><pre>{message.text}</pre></div>{/if}
+          {#if message.text}
+            <div class="result"><pre>{toolText(message.title, message.text)}</pre></div>
+          {/if}
         </div>
         {/if}
       </details>

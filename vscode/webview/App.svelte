@@ -609,6 +609,7 @@
         {/if}
       </section>
       <Monitor {...activity} {childStream} {openFile} {autoHideThoughts} models={settings.model?.options}
+        onstop={handle => vscode.postMessage({ type: "stopJob", handle })}
         onvisible={handles => vscode.postMessage({ type: "visibleJobs", handles })}
         revealAgent={handle => vscode.postMessage({ type: "revealAgent", handle })}
         oninspect={handle => vscode.postMessage({ type: "inspect", handle })} />

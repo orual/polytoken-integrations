@@ -346,6 +346,17 @@ impl Daemon {
         Ok((status, body))
     }
 
+    pub async fn terminate_if_unattached(&self) -> Result<()> {
+        let (_, reply) = self
+            .control(Method::POST, "/terminate?only_if_unattached=true", None)
+            .await?;
+        ensure!(
+            reply["status"] == "terminating",
+            "Unexpected shutdown response"
+        );
+        Ok(())
+    }
+
     pub async fn cancel(&self, prompt: Option<&str>) -> Result<Option<String>> {
         // Attached sessions and notification-driven follow-ups can be active
         // without an outstanding ACP request. Never send an untargeted stop.
@@ -396,6 +407,13 @@ impl Daemon {
 
     pub async fn jobs(&self) -> Result<Value> {
         self.get("/jobs").await
+    }
+
+    pub async fn cancel_job(&self, handle: &str) -> Result<()> {
+        validate_handle(handle)?;
+        self.control(Method::POST, &format!("/job/{handle}/cancel"), None)
+            .await?;
+        Ok(())
     }
 
     pub async fn job_output(

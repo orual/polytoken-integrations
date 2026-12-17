@@ -1,11 +1,10 @@
 import { isAbsolute } from "node:path";
 import type { Session } from "../native";
-import type { Activity, MonitorJob, MonitorFocus, MonitorDetail } from "./monitor";
-import { transcript } from "./protocol";
+import { running, type Activity, type MonitorJob, type MonitorFocus, type MonitorDetail } from "./monitor";
+import { spawnSelection, transcript } from "./protocol";
 import { ToolChanges, workspaceChanges } from "./changes";
 
-type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory">;
-const running = (job: MonitorJob) => ["running", "queued", "reserved"].includes(job.status);
+type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory" | "cancelJob">;
 const pageSize = 128;
 const tailBytes = 32 * 1024;
 const string = (value: unknown) => typeof value === "string" && value ? value : undefined;
@@ -21,6 +20,7 @@ export function projectJobs(rows: unknown, history: any[]): MonitorJob[] {
       handle: row.handle,
       kind: row.kind,
       model: string(row.model),
+      reasoningEffort: string(row.reasoning_effort),
       status: row.status.status,
       endedAt: row.ended_at ? Date.parse(row.ended_at) : undefined,
       title: child ? string(row.subagent_handle) ?? row.handle : string(row.command_line) ?? string(row.tool_name) ?? row.handle,
@@ -45,6 +45,11 @@ export function projectJobs(rows: unknown, history: any[]): MonitorJob[] {
         jobs.set(item.handle, job);
       }
       job.location = string(item.launch?.cwd);
+      const spawn = spawnSelection(item);
+      job.spawnModel = spawn?.model;
+      job.model ??= job.spawnModel;
+      if (job.spawnModel) job.reasoningEffort = spawn?.effort
+        ?? (job.spawnModel === job.model ? job.reasoningEffort : undefined);
     } else if (item.type === "subagent_complete") {
       const job = children.get(item.handle);
       if (job && job.status === "history") job.progress = string(item.result_summary);
@@ -115,6 +120,7 @@ export class ActivityMonitor {
   private jobs: MonitorJob[] = [];
   private history: any[] = [];
   private selected: string | null = null;
+  private readonly stopping = new Set<string>();
   private focus: MonitorFocus = { kind: "parent" };
   private detail: MonitorDetail | null = null;
 
@@ -171,6 +177,22 @@ export class ActivityMonitor {
     this.refresh();
   }
 
+  async stop(handle: string) {
+    if (!this.visible || handle !== this.selected || this.stopping.has(handle) ||
+        !this.jobs.some(job => job.handle === handle && running(job))) return;
+    this.stopping.add(handle);
+    this.emit();
+    try {
+      await this.source.cancelJob(handle);
+    } catch (error) {
+      this.stopping.delete(handle);
+      this.emit();
+      throw error;
+    } finally {
+      this.refresh();
+    }
+  }
+
   setFocus(focus: MonitorFocus) {
     this.focus = focus;
     this.emit();
@@ -178,7 +200,8 @@ export class ActivityMonitor {
   }
 
   private emit() {
-    if (this.visible) this.publish({ jobs: this.jobs, selectedHandle: this.selected, detail: this.detail, focus: this.focus });
+    if (this.visible) this.publish({ jobs: this.jobs, selectedHandle: this.selected, detail: this.detail,
+      stopping: this.selected !== null && this.stopping.has(this.selected), focus: this.focus });
   }
 
   refresh(history?: any[]) {
@@ -262,6 +285,9 @@ export class ActivityMonitor {
     }
     if (this.selected !== selected || this.focus !== focus || !this.visible) return;
     this.jobs = jobs;
+    for (const handle of this.stopping) {
+      if (!jobs.some(job => job.handle === handle && running(job))) this.stopping.delete(handle);
+    }
     this.detail = detail;
     if (!detail) this.selected = null;
     if (worker && !jobs.some(job => job.subagentHandle === worker)) this.focus = { kind: "parent" };

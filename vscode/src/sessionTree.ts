@@ -212,12 +212,12 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       return item;
     }
     if (node.kind === "session") {
-      const active = node.sessionId === this.active;
+      const active = node.live && node.sessionId === this.active;
       const item = new vscode.TreeItem(node.label, !this.sessions.canBrowse(node) ? None : active ? Expanded : Collapsed);
       // Give automatic expansion a separate identity so it doesn't leave every
       // previously visited session expanded when the active tab changes.
       item.id = `${active ? "active" : "session"}:${node.sessionId}`;
-      item.contextValue = "polytoken.session";
+      item.contextValue = node.live ? "polytoken.liveSession" : "polytoken.session";
       const project = !this.grouped && (this.sessions.showAll || (vscode.workspace.workspaceFolders?.length ?? 0) > 1)
         ? basename(node.projectPath) : undefined;
       item.description = [project, age(node.updatedAt)].filter(Boolean).join(" · ");

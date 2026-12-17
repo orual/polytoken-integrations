@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -261,8 +261,23 @@ if (process.argv[2] === '--host') {
       try {
         monitor.refresh(snapshot.history);
         const { jobs } = await inspect(() => monitor.show(true));
-        const shell = jobs.find(job => job.kind === 'shell');
+        const shell = jobs.find(job => job.kind === 'shell' && job.status === 'completed');
+        const background = jobs.find(job => job.kind === 'shell' && job.status === 'running');
         const child = jobs.find(job => job.kind === 'subagent');
+        assert.ok(child.spawnModel?.includes('mocktest'), `Unexpected launch model: ${child.spawnModel}`);
+        assert.equal(tool('subagent').spawnModel, child.spawnModel);
+        assert.ok(background, 'expected the cancellable shell job');
+        await inspect(() => monitor.select(background.handle));
+        await monitor.stop(background.handle);
+        await deadline((async () => {
+          for (;;) {
+            const job = JSON.parse(await other.jobs()).find(row => row.handle === background.handle);
+            if (job.status.status === 'cancelled') break;
+            assert.equal(job.status.status, 'running');
+            await wait(100);
+          }
+        })(), 'job cancellation');
+        await assert.rejects(other.cancelJob('../turn'), /Invalid job handle/);
         assert.equal(shell.exitCode, 0);
         const output = await inspect(() => monitor.select(shell.handle));
         assert.equal(output.detail.stdout, 'monitor-ok');
@@ -326,6 +341,44 @@ if (process.argv[2] === '--host') {
       await detached;
       assert.equal(await other.nextEvent(), null);
       await assert.rejects(other.prompt('must never be delivered'));
+      const ref = { projectPath: process.argv[4], sessionId: other.id };
+      const outputPath = path.join(ref.projectPath, 'saved conversation.html');
+      let confirm = false;
+      const dialogs = {
+        EventEmitter: class { dispose() {} },
+        Uri: { file: p => ({ fsPath: p }), joinPath: (base, file) => ({ fsPath: path.join(base.fsPath, file) }) },
+        window: {
+          showWarningMessage: (_message, _options, action) => confirm ? action : undefined,
+          showSaveDialog: () => ({ scheme: 'file', fsPath: outputPath }),
+          showInformationMessage() {},
+        },
+      };
+      const load = Module._load;
+      Module._load = function (request, ...args) {
+        return request === 'vscode' ? dialogs : load.call(this, request, ...args);
+      };
+      let sessions;
+      try {
+        const { Sessions } = createRequire(import.meta.url)('../dist/sessions.js');
+        sessions = new Sessions();
+      } finally {
+        Module._load = load;
+      }
+      const listed = async () => (await native.listSessions(ref.projectPath)).find(row => row.id === other.id);
+      await sessions.stop(ref, () => assert.fail('dismissed stop closed a tab'));
+      assert.equal((await listed()).isLive, true);
+      await assert.rejects(native.stopSession(path.join(ref.projectPath, 'nested'), other.id), /roots must match/);
+      confirm = true;
+      const closed = [];
+      await sessions.stop(ref, id => closed.push(id));
+      assert.deepEqual(closed, [other.id]);
+      await assert.rejects(native.stopSession(ref.projectPath, other.id), /not running/);
+      await sessions.exportHtml(ref);
+      const html = await readFile(outputPath, 'utf8');
+      assert.match(html, /<html/i);
+      assert.ok(html.includes(other.id));
+      assert.equal((await listed()).isLive, false);
+      sessions.dispose();
       process.send({ kind: 'independent' });
     } else {
       const session = await native.attachSession(process.argv[4], process.argv[5]);
@@ -400,6 +453,7 @@ if (process.argv[2] === '--host') {
       { name: 'file_write', input: { path: path.join(root, 'approval.txt'), content: 'approved\n' } },
       { name: 'pushd', input: { path: 'nested' } },
       { name: 'shell_exec', input: { command: 'printf monitor-ok', background: true, name: 'monitor' } },
+      { name: 'shell_exec', id: 'cancellable_shell', input: { command: 'sleep 60', background: true, name: 'cancellable' } },
       { name: 'subagent', input: { subagent_type: 'critic', name: 'review', prompt: 'Review the fixture' } },
     ];
     let providerReady;

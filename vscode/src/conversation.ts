@@ -476,6 +476,14 @@ export class Conversation {
         return this.reload();
       case "inspect":
         return this.monitor.select(message.handle);
+      case "stopJob":
+        if (this.closed || this.disconnected || typeof message.handle !== "string") return;
+        try {
+          await this.monitor.stop(message.handle);
+        } catch (error) {
+          void vscode.window.showErrorMessage(`Could not stop job ${message.handle}: ${error}`);
+        }
+        return;
       case "visibleJobs":
         if (Array.isArray(message.handles)) this.monitor.visibleJobs(message.handles);
         return;

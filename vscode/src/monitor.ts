@@ -33,6 +33,8 @@ export function groupChanges({ tool, workspace }: ChangesOverview) {
   return { edits, other: Array.from(remaining.values()) };
 }
 
+export const running = (job: MonitorJob) => ["running", "queued", "reserved"].includes(job.status);
+
 export interface MonitorJob {
   handle: string;
   kind: string;
@@ -44,6 +46,8 @@ export interface MonitorJob {
   parentHandle?: string;
   subagentHandle?: string;
   model?: string;
+  spawnModel?: string;
+  reasoningEffort?: string;
   location?: string;
   progress?: string;
   currentTool?: { name: string; brief?: string };
@@ -61,6 +65,7 @@ export type MonitorDetail =
 
 export interface Activity {
   jobs: MonitorJob[];
+  stopping?: boolean;
   selectedHandle: string | null;
   detail: MonitorDetail | null;
   focus: MonitorFocus;

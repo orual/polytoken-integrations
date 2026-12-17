@@ -1,5 +1,9 @@
 import * as vscode from "vscode";
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { promisify } from "node:util";
 import type { Session, SessionInfo } from "../native";
 
 export const native: typeof import("../native") = require("../native/polytoken.node");
@@ -58,19 +62,22 @@ export class Sessions {
     this.recent.set(ref.projectPath, ref.sessionId);
   }
 
-  private async picker(destination: boolean, projectPath?: string): Promise<SessionRef | undefined> {
+  private async picker(action: "open" | "destination" | "stop" | "export", projectPath?: string): Promise<SessionRef | undefined> {
+    const destination = action === "destination";
+    const prompt = { open: "Choose a session", destination: "Choose a destination",
+      stop: "Choose a live session to stop", export: "Choose a session to export" }[action];
     const rank = (row: Entry) => (row.projectPath === projectPath ? 2 : 0) +
       Number(this.recent.get(row.projectPath) === row.sessionId);
     let all = this.all;
     for (;;) {
-      const rows = await this.getChildren(all);
+      const rows = (await this.getChildren(all)).filter(row => action !== "stop" || row.live);
       if (destination) rows.sort((a, b) => rank(b) - rank(a));
       const scope = { label: all ? "$(folder) Show workspace sessions only" : "$(globe) Show all sessions on this host", alwaysShow: true };
       const create = { label: "$(add) New Polytoken session", sessionId: "", projectPath: "" };
       const selected = await vscode.window.showQuickPick([...rows, ...(destination ? [create] : []), scope], {
         title: `Polytoken · ${all ? "All sessions on this host" : "Workspace sessions"}`,
         matchOnDescription: true,
-        placeHolder: `${destination ? "Choose a destination" : "Choose a session"} · Type “show” to change scope`,
+        placeHolder: `${prompt} · Type “show” to change scope`,
       });
       if (!selected) return;
       if ("sessionId" in selected) return { sessionId: selected.sessionId, projectPath: selected.projectPath };
@@ -79,7 +86,7 @@ export class Sessions {
   }
 
   async destination(projectPath?: string): Promise<SessionRef | undefined> {
-    const selected = await this.picker(true, projectPath);
+    const selected = await this.picker("destination", projectPath);
     if (!selected || selected.sessionId) return selected;
     const folder = projectPath ? workspace(projectPath) : await chooseProject();
     if (!folder) return;
@@ -111,8 +118,52 @@ export class Sessions {
     return rows.sort((a, b) => Number(b.live) - Number(a.live));
   }
 
+  private async managementTarget(action: "stop" | "export", ref?: SessionRef) {
+    const target = ref ?? await this.picker(action);
+    if (!target) return;
+    const row = (await native.listSessions(target.projectPath)).find(row => row.id === target.sessionId);
+    if (!row) throw new Error("This session is no longer available in this project.");
+    return row;
+  }
+
+  async stop(ref: SessionRef | undefined, closeTab: (id: string) => void) {
+    const row = await this.managementTarget("stop", ref);
+    if (!row) return;
+    if (!row.isLive) throw new Error("This session has already stopped.");
+    const answer = await vscode.window.showWarningMessage(`Stop “${row.title}”?`, {
+      modal: true,
+      detail: `${row.projectPath}\n${row.id}\n\nThis stops the daemon for all clients and interrupts running work. The tab closes and unsent drafts are lost. Saved history is kept, but empty sessions may disappear.`,
+    }, "Stop Session");
+    if (answer !== "Stop Session") return;
+    await native.stopSession(row.projectPath, row.id);
+    closeTab(row.id);
+    // Let the panel detach first. The daemon drains jobs and streams before leaving the registry.
+    for (const delay of [0, 100, 250, 500, 1000, 2000, 4000, 8000]) {
+      if (delay) await wait(delay);
+      if (!(await native.listSessions(row.projectPath)).some(item => item.id === row.id && item.isLive)) return;
+    }
+    void vscode.window.showInformationMessage(`Session ${row.id} is still shutting down. Refresh sessions to check its status.`);
+  }
+
+  async exportHtml(ref?: SessionRef) {
+    const row = await this.managementTarget("export", ref);
+    if (!row) return;
+    const file = await vscode.window.showSaveDialog({
+      title: `Export ${row.title} as HTML`,
+      defaultUri: vscode.Uri.joinPath(vscode.Uri.file(homedir()), `polytoken-${row.id}.html`),
+      filters: { HTML: ["html"] },
+      saveLabel: "Export Session",
+    });
+    if (!file) return;
+    if (file.scheme !== "file" || !file.fsPath.toLowerCase().endsWith(".html")) {
+      throw new Error("Choose an .html file on the workspace host.");
+    }
+    await promisify(execFile)("polytoken", ["export-session", "--output-file", file.fsPath, "--force", "--", row.id]);
+    void vscode.window.showInformationMessage(`Exported session to ${file.fsPath}`);
+  }
+
   async pick(ref?: SessionRef) {
-    const selected = ref ?? await this.picker(false);
+    const selected = ref ?? await this.picker("open");
     if (!selected) return;
     const { sessionId, projectPath } = selected;
     if (!sessionId || typeof sessionId !== "string" || typeof projectPath !== "string" || !isAbsolute(projectPath)) {

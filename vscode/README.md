@@ -88,6 +88,17 @@ changes the queue first, check the refreshed list before trying again.
 Closing the tab detaches without stopping the daemon.
 Use **Open TUI** to attach to the same session in a terminal for controls
 outside the editor.
+
+Right-click a session in the sidebar or use the Command Palette:
+
+- **Stop Session…** closes the conversation tab and stops the daemon for all
+  clients after confirmation. Save unsent drafts first. Detach any connected
+  TUI before stopping. You can reopen saved conversations later, but Polytoken
+  may discard empty sessions.
+- **Export Session as HTML…** saves a standalone transcript on the workspace
+  host, even for a stopped session. Check the file for sensitive content before
+  sharing it.
+
 The editor supports one-time tool permissions. Review the proposed input
 before granting access.
 
@@ -144,6 +155,10 @@ In narrow editors, **Activity** opens the sidebar over the conversation.
 Press Escape or click outside it to return. Flagged files appear first.
 
 Completed and cancelled jobs move under **Finished** after one minute.
+The subagent header and its tool call show the launch model and reasoning
+effort when the daemon reports them. Hover over a shortened label to read it.
+Expand a running job or subagent and choose **Stop job** or **Stop subagent**
+to cancel just that job. The composer’s **Stop** button targets the main turn.
 Select a job in **Activity** to watch its stdout and stderr beside the main
 conversation. Each channel shows up to the latest 32 KiB. Scroll up to pause
 auto-scroll, and return to the bottom to follow new output. Foreground tools

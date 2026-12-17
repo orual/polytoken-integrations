@@ -23,6 +23,8 @@ export interface ToolEntry {
   kind: "tool";
   title: string;
   brief?: string;
+  spawnModel?: string;
+  reasoningEffort?: string;
   input: { label: string; value: string }[];
   text?: string;
   status: "Running" | "Completed" | "Failed" | "Interrupted";
@@ -120,6 +122,7 @@ export type WebviewMessage =
   | { type: "revealAgent"; handle: string | null }
   | { type: "answer"; id: string; answer: object }
   | { type: "inspect"; handle: string | null }
+  | { type: "stopJob"; handle: string }
   | { type: "visibleJobs"; handles: string[] }
   | { type: "permission"; id: string; granted: boolean }
   | { type: "openFile"; path: string; line?: number };
@@ -244,7 +247,7 @@ function toolEntry(id: string, name: string, value: unknown, timestamp?: string)
   }
   let brief: string | undefined;
   if (name === "subagent") {
-    brief = [input.name, input.subagent_type, input.model_override].filter(Boolean).join(" · ");
+    brief = [input.name, input.subagent_type].filter(Boolean).join(" · ");
   } else if (name === "glob" || name === "grep") {
     brief = [input.pattern, input.path].filter(Boolean).join(" in ");
   } else if (name === "flag_important") {
@@ -255,6 +258,7 @@ function toolEntry(id: string, name: string, value: unknown, timestamp?: string)
     if (hint != null) brief = String(hint);
   }
   return { id, kind: "tool", title: name, brief: brief?.slice(0, 240), input: fields,
+    spawnModel: name === "subagent" && typeof input.model_override === "string" ? input.model_override : undefined,
     status: "Running", timestamp, locations };
 }
 
@@ -293,11 +297,26 @@ export function streamPart(delta: unknown): StreamPart | undefined {
   }
 }
 
+export function spawnSelection(item: unknown) {
+  if (!record(item) || typeof item.handle !== "string" ||
+      !["subagent_spawn", "subagent_spawn_v1", "subagent_spawn_v2"].includes(String(item.type))) return;
+  const selection = record(item.selection) ? item.selection : {};
+  const model = item.model ?? selection.to_model;
+  if (typeof model !== "string" || !model) return;
+  return { handle: item.handle, model,
+    effort: typeof selection.reasoning_effort === "string" ? selection.reasoning_effort : undefined };
+}
+
 // /sync.active_blocks accumulates a whole turn, including messages already
 // committed to history. Only the event stream supplies provisional text.
 export function transcript(history: unknown[], failures?: ReadonlyMap<string, string>): TranscriptEntry[] {
   const messages: TranscriptEntry[] = [];
   const tools = new Map<string, ToolEntry>();
+  const spawns = new Map<string, NonNullable<ReturnType<typeof spawnSelection>>>();
+  for (const item of history) {
+    const spawn = spawnSelection(item);
+    if (spawn) spawns.set(spawn.handle, spawn);
+  }
   let model: string | undefined;
   let sawSwitch = false;
   function text(value: unknown): string {
@@ -346,6 +365,17 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       tool.status = item.is_error === true ? "Failed" : "Completed";
       const content = item.content_full ?? item.live_display ?? item.content;
       tool.text = text(content) || (record(content) && content.image ? "Image result" : readable(content ?? ""));
+      if (tool.title === "subagent" && !item.is_error && spawns.size) {
+        let payload: unknown;
+        try { payload = JSON.parse(tool.text); } catch { /* Older results can be plain text. */ }
+        if (record(payload)) {
+          const spawn = spawns.get(names(payload.handles)[0] ?? String(payload.handle));
+          if (spawn) {
+            tool.spawnModel = spawn.model;
+            tool.reasoningEffort = spawn.effort;
+          }
+        }
+      }
       if (typeof item.write_target === "string") tool.locations = [{ path: item.write_target }];
       if (item.is_error !== true && (tool.title === "write_plan" || tool.title === "edit_plan")) {
         const path = /^plan (?:written|updated): (\/[^\n]+)$/i.exec(tool.text.trim())?.[1];

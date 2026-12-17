@@ -77,12 +77,15 @@ test('a busy turn never repeats committed messages from active_blocks after tool
 
 test('worker history follows nested directory changes independently of parent and job identity', async () => {
   const jobs = projectJobs([
-    { handle: 'job:1', kind: 'subagent', subagent_handle: 'worker:a', status: { status: 'running' } },
+    { handle: 'job:1', kind: 'subagent', subagent_handle: 'worker:a', model: 'fallback', status: { status: 'running' } },
     { handle: 'job:2', kind: 'shell', parent: { handle: 'worker:a' }, status: { status: 'running' } },
-  ], [{ type: 'subagent_spawn_v2', handle: 'worker:a', launch: { cwd: '/project' } }]);
+  ], [{ type: 'subagent_spawn_v2', handle: 'worker:a', model: 'initial', selection: { reasoning_effort: 'high' }, launch: { cwd: '/project' } }]);
   assert.equal(jobs.length, 2);
   assert.equal(jobs[1].parentHandle, jobs[0].subagentHandle);
   assert.equal(jobs[0].location, '/project');
+  assert.equal(jobs[0].spawnModel, 'initial');
+  assert.equal(jobs[0].reasoningEffort, 'high');
+  assert.equal(jobs[0].model, 'fallback');
   const history = new ChildHistory();
   const items = [];
   const source = { subagentHistory: async (_, offset) => JSON.stringify(items.slice(offset)) };

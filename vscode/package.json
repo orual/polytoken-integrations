@@ -106,6 +106,8 @@
       { "command": "polytoken.focusWorkspace", "title": "Follow Agent Directory", "category": "Polytoken" },
       { "command": "polytoken.newSession", "title": "New Session", "category": "Polytoken", "icon": "$(add)" },
       { "command": "polytoken.openSession", "title": "Open Session", "category": "Polytoken" },
+      { "command": "polytoken.exportSession", "title": "Export Session as HTML…", "category": "Polytoken" },
+      { "command": "polytoken.stopSession", "title": "Stop Session…", "category": "Polytoken" },
       { "command": "polytoken.refresh", "title": "Refresh Sessions", "category": "Polytoken", "icon": "$(refresh)" },
       { "command": "polytoken.openTui", "title": "Open Session in Terminal", "category": "Polytoken", "icon": "$(terminal)" }
     ],
@@ -170,7 +172,9 @@
       "view/item/context": [
         { "command": "polytoken.submitFileReview", "when": "view == polytoken.sessions && viewItem == polytoken.review", "group": "inline" },
         { "command": "polytoken.removeFileNote", "when": "view == polytoken.sessions && viewItem == polytoken.fileNote", "group": "inline" },
-        { "command": "polytoken.openTui", "when": "view == polytoken.sessions && viewItem == polytoken.session", "group": "inline" }
+        { "command": "polytoken.openTui", "when": "view == polytoken.sessions && (viewItem == polytoken.session || viewItem == polytoken.liveSession)", "group": "inline" },
+        { "command": "polytoken.exportSession", "when": "view == polytoken.sessions && (viewItem == polytoken.session || viewItem == polytoken.liveSession)", "group": "session@1" },
+        { "command": "polytoken.stopSession", "when": "view == polytoken.sessions && viewItem == polytoken.liveSession", "group": "session@2" }
       ]
     },
     "chatParticipants": [{
