@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Draft } from '../dist/draft.js';
@@ -184,6 +184,37 @@ function replay(packets) {
   }
   return session;
 }
+
+test('the footer follows the saved notification queue even when sync and history stay stale', async t => {
+  const session = source('notifications');
+  const { webview, messages, dir } = panel(t, session);
+  const folder = join(dir, session.id);
+  mkdirSync(folder);
+  const file = join(folder, 'log.jsonl.notifications');
+  let title;
+  session.snapshot = async revision => JSON.stringify({
+    sync: { notification_count: 1 }, state: { session_title: title, session_dir: folder, flags: [], todos: [] },
+    history: revision ? null : [], historyRevision: '1', turnInFlight: false,
+  });
+  async function check(contents, expected) {
+    title = `update ${messages.length}`;
+    writeFileSync(file, contents);
+    const published = Promise.withResolvers();
+    webview.postMessage = message => {
+      messages.push(message);
+      if (message.session?.title === title || message.type === 'error') published.resolve(message);
+    };
+    webview.receive({ type: messages.length ? 'cancel' : 'ready' });
+    const packet = await published.promise;
+    assert.equal(packet.type, 'snapshot');
+    assert.equal(packet.session.notificationCount, expected);
+    assert.ok(!JSON.stringify(packet).includes('private summary'));
+  }
+  await check('[]', 0);
+  await check(JSON.stringify([1, 2].map(id => ({ id, notification_type: 'job', summary: 'private summary' }))), 2);
+  await check('[]', 0);
+  await check('invalid', undefined);
+});
 
 test('attribution opens the matching edit after a new panel has replayed its history', async t => {
   const session = source('edits');

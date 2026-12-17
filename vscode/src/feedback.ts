@@ -20,7 +20,7 @@ export async function diagnosticSummary(session: Session, snapshot?: SessionSnap
   ];
   if (snapshot) {
     lines.push(`Session: ${snapshot.status} · ${snapshot.messages.length} transcript entries`,
-      `Queue: ${snapshot.queue?.items.length ?? 0} prompts · ${snapshot.notificationCount} notifications`);
+      `Queue: ${snapshot.queue?.items.length ?? 0} prompts · ${snapshot.notificationCount ?? "unknown"} notifications`);
     if (snapshot.usage) lines.push(`Context: ${snapshot.usage.used}/${snapshot.usage.limit} tokens`);
   }
   if (data) {

@@ -24,6 +24,7 @@ import type { SessionTree } from "./sessionTree";
 import { turnIndicator } from "./sidebarActivity";
 import { providerNotice } from "./provider";
 import { promptDraft, promptHistory } from "./promptHistory";
+import { notificationCount } from "./notifications";
 import { matchingRow, type SearchHit } from "./sessionSearch";
 import { modelOptions, optionValue } from "./modelOptions";
 import { diagnosticSummary, shareReport } from "./feedback";
@@ -659,7 +660,8 @@ export class Conversation {
     const describe = (enabled: boolean) => {
       const status = `${label}: ${enabled ? "on" : "off"}`;
       if (handoff) return enabled && !this.snapshot?.autoHandoffActive ? `${status} · inactive in this facet` : status;
-      return `${status} · ${this.snapshot?.notificationCount ?? 0} pending · configured default: ${state.config_default ? "on" : "off"}`;
+      const count = this.snapshot?.notificationCount;
+      return `${status}${count === undefined ? "" : ` · ${count} pending`} · configured default: ${state.config_default ? "on" : "off"}`;
     };
     if (args === "status") return describe(state.enabled);
     const detail = handoff
@@ -701,7 +703,8 @@ export class Conversation {
     const items = [
       { label: "Session details", name: "session", description: this.session.id },
       { label: "Model options", name: "model-option", description: this.snapshot.model },
-      { label: "Background notifications", name: "notifications", description: `${this.snapshot.notificationCount} pending` },
+      { label: "Background notifications", name: "notifications",
+        description: this.snapshot.notificationCount === undefined ? undefined : `${this.snapshot.notificationCount} pending` },
       { label: "Automatic plan handoff", name: "auto-handoff", description: this.snapshot.autoHandoffActive ? "Active" : "Review settings" },
       { label: "Providers", name: "providers", description: this.snapshot.model },
       { label: "MCP servers", name: "mcp", description: "Status and connection controls" },
@@ -1239,6 +1242,7 @@ export class Conversation {
     const directory: string | undefined = typeof raw.state.session_dir === "string" ? raw.state.session_dir : undefined;
     const root = directory && directory !== this.sessionDirectory
       ? await realpath(directory).catch(() => directory) : directory;
+    session.notificationCount = await notificationCount(root, source.id);
     return { session, root, history: raw.history };
   }
 

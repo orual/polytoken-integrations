@@ -79,7 +79,7 @@ export interface SessionSnapshot {
   referenceModels: ReferenceModel[];
   modelGroups: string[];
   queue?: InputQueue;
-  notificationCount: number;
+  notificationCount?: number;
   autoHandoffActive: boolean;
   canQueue: boolean;
   historyRevision?: string;
@@ -748,7 +748,6 @@ export function sessionFromNative(value: unknown, identity: { id: string; projec
     referenceModels: referenceModels(state.available_models),
     modelGroups: names(state.model_groups),
     queue: inputQueue(value.sync, queueEvents),
-    notificationCount: typeof value.sync.notification_count === "number" ? value.sync.notification_count : 0,
     autoHandoffActive: state.adventurous_handoff_active === true,
     canQueue: record(value.sync.actions) && value.sync.actions.can_queue_input === true,
     providerWait: record(state.active_backoff) ? providerNotice({ ...state.active_backoff, type: "retry_wait" }) :

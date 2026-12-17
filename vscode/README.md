@@ -449,8 +449,9 @@ either setting requires confirmation and affects all attached clients.
 
 - `/notifications` controls whether background notifications can start
   agent work automatically. When off, notifications wait for the next turn.
-  The footer shows the pending count. This setting does not control VS Code
-  completion popups.
+  The footer shows how many notifications are waiting for the agent when
+  the saved queue is available. These are separate from queued prompts,
+  requests for your input, and VS Code completion popups.
 - `/auto-handoff` lets the agent proceed from planning to implementation
   without waiting for your review. The footer shows **Auto-handoff** when
   the setting is enabled and the current facet supports plan handoff.

@@ -682,8 +682,10 @@
           {#if session?.autoHandoffActive}
             <span class="auto-handoff" title="Plan handoffs skip review. Use /auto-handoff off to disable.">Auto-handoff</span>
           {/if}
-          {#if session?.notificationCount}
-            <span title="Background notifications waiting for the agent">{session.notificationCount} pending</span>
+          {#if session?.notificationCount && !connectionLost}
+            <span title="Background notifications waiting for the agent, not requests for your input">
+              {session.notificationCount} {session.notificationCount === 1 ? "notification" : "notifications"}
+            </span>
           {/if}
           {#if session?.cwd}
             <div class="repo">
