@@ -35,6 +35,7 @@ export class Conversation {
   private monitor: ActivityMonitor;
   private activity?: Activity;
   private snapshot?: SessionSnapshot;
+  private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
   private diagnosticRevision = 0;
   private readonly failures = new Map<string, string>();
@@ -152,6 +153,7 @@ export class Conversation {
       this.totalsRevision++;
       this.searchRevision++;
       this.imageKey = undefined;
+      this.historyTotal = undefined;
       // A stream that immediately drops again must not reset the retry budget.
       void this.reconnect(Date.now() - started > 30_000 ? 0 : attempts);
     });
@@ -878,6 +880,7 @@ export class Conversation {
       case "ready": {
         const source = this.session;
         this.imageKey = undefined;
+        this.historyTotal = undefined;
         if (this.compaction) this.send(this.compaction);
         this.sendThoughtSettings();
         void this.sendAvatar();
@@ -1063,6 +1066,7 @@ export class Conversation {
         } else if (notice.level === "error" && typeof event.prompt_id === "string") {
           // The daemon can send the reason after it has already ended the turn.
           this.failures.set(event.prompt_id, notice.text);
+          this.historyTotal = undefined;
           void this.reload().catch(error => this.failed(error));
         } else {
           this.send({ type: "provider", notice });
@@ -1118,6 +1122,7 @@ export class Conversation {
       }
       if (["session_rewound", "context_cleared"].includes(event.type)) this.monitor.reset();
       if (event.type === "session_rewound") {
+        this.historyTotal = undefined;
         this.diagnostics.clear();
         this.refresh();
         void Promise.all([this.approvals.refresh(), this.loadSettings()]).catch(error => this.failed(error));
@@ -1142,8 +1147,12 @@ export class Conversation {
   }
 
   private async readSnapshot(source: Session) {
-    const raw = JSON.parse(await source.snapshot());
-    const session = sessionFromNative(raw, { id: source.id, projectPath: this.projectPath }, this.failures, this.queueEvents);
+    const previous = source === this.session && this.historyTotal !== undefined ? this.snapshot : undefined;
+    const raw = JSON.parse(await source.snapshot(previous?.historyRevision, this.historyTotal));
+    const unchanged = raw.history === null && previous && raw.historyRevision === previous.historyRevision;
+    const session = sessionFromNative(unchanged ? { ...raw, history: [] } : raw,
+      { id: source.id, projectPath: this.projectPath }, this.failures, this.queueEvents);
+    if (unchanged) session.messages = previous.messages;
     const directory: string | undefined = typeof raw.state.session_dir === "string" ? raw.state.session_dir : undefined;
     const root = directory && directory !== this.sessionDirectory
       ? await realpath(directory).catch(() => directory) : directory;
@@ -1151,14 +1160,17 @@ export class Conversation {
   }
 
   private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
-    this.sessionDirectory = root;
-    this.stagedPaths = root ? presentAttachments(session.messages, root) : new Set();
+    if (history !== null) {
+      this.historyTotal = history.length;
+      this.sessionDirectory = root;
+      this.stagedPaths = root ? presentAttachments(session.messages, root) : new Set();
+    }
     session.cwd = resolve(this.projectPath, session.cwd ?? ".");
     const changed = session.cwd !== this.cwd || session.sourceControl?.kind !== this.snapshot?.sourceControl?.kind;
     this.snapshot = session;
     this.cwd = session.cwd;
     this.focusDirectory();
-    this.monitor.refresh(history);
+    this.monitor.refresh(history ?? undefined);
     this.promptId = session.promptId;
     this.panel.title = session.title || this.session.id;
     this.files.clear();
@@ -1168,7 +1180,7 @@ export class Conversation {
       if (message.kind === "tool") for (const file of message.locations) this.files.add(file.path);
     }
     this.publishSnapshot();
-    void this.sendPromptImages(history);
+    if (history !== null) void this.sendPromptImages(history);
     if (changed) this.refreshTotals();
   }
 

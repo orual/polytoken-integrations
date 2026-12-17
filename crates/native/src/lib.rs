@@ -188,15 +188,39 @@ impl Session {
     }
 
     #[napi]
-    pub async fn snapshot(&self) -> Result<String> {
+    pub async fn snapshot(
+        &self,
+        known_revision: Option<String>,
+        known_total: Option<u32>,
+    ) -> Result<String> {
         self.ensure_attached()?;
         let sync = self.daemon.snapshot().await.map_err(js_error)?;
         let state = self.daemon.get("/state").await.map_err(js_error)?;
-        let pages = polytoken_core::history::snapshot_pages(&self.daemon, &self.id)
-            .await
-            .map_err(js_error)?;
-        let mut history = pages.items;
-        project_history(&mut history);
+        // /sync counts a different projection. Check the same revision and
+        // total used by /history pagination before reusing rendered rows.
+        let unchanged = if let (Some(revision), Some(total)) = (&known_revision, known_total) {
+            let page = self
+                .daemon
+                .get("/history?offset=0&limit=1")
+                .await
+                .map_err(js_error)?;
+            page["session_id"] == self.id
+                && page["history_revision"]
+                    .as_u64()
+                    .is_some_and(|value| value.to_string() == *revision)
+                && page["total_projected_items"] == total
+        } else {
+            false
+        };
+        let (revision, history) = if unchanged {
+            (known_revision, None)
+        } else {
+            let mut pages = polytoken_core::history::snapshot_pages(&self.daemon, &self.id)
+                .await
+                .map_err(js_error)?;
+            project_history(&mut pages.items);
+            (pages.revision.map(|r| r.to_string()), Some(pages.items))
+        };
         let model_groups: Vec<_> = state["model_groups"]["groups"]
             .as_array()
             .into_iter()
@@ -205,7 +229,7 @@ impl Session {
             .collect();
         serde_json::to_string(&json!({
             "sync": sync,
-            "historyRevision": pages.revision.map(|revision| revision.to_string()),
+            "historyRevision": revision,
             "history": history,
             "turnInFlight": state["turn_in_flight"].as_bool().unwrap_or(false),
             "state": {

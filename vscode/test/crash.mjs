@@ -109,6 +109,9 @@ if (process.argv[2] === '--host') {
         })(), `MCP ${action}`);
       }
       const before = JSON.parse(await other.snapshot());
+      const refresh = async () => JSON.parse(await other.snapshot(before.historyRevision, before.history.length));
+      assert.equal((await refresh()).history, null);
+      assert.deepEqual(JSON.parse(await other.snapshot(before.historyRevision, before.history.length + 1)).history, before.history);
       assert.equal(before.turnInFlight, false);
       const local = JSON.parse(await other.localShell('printf private-marker', false));
       assert.equal(local.stdout, 'private-marker');
@@ -116,7 +119,7 @@ if (process.argv[2] === '--host') {
       await assert.rejects(other.localShell('  ', false));
       const shared = JSON.parse(await other.localShell('printf shared-marker; printf failure >&2; false', true));
       assert.equal(shared.exit_code, 1);
-      const shellSnapshot = JSON.parse(await other.snapshot());
+      const shellSnapshot = await refresh();
       assert.equal(shellSnapshot.turnInFlight, false);
       assert.ok(!JSON.stringify(shellSnapshot.history).includes('private-marker'));
       const { transcript } = createRequire(import.meta.url)('../dist/protocol.js');
