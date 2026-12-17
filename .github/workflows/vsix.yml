@@ -45,6 +45,10 @@ jobs:
             runner: ubuntu-24.04
           - target: linux-arm64
             runner: ubuntu-24.04-arm
+          - target: alpine-x64
+            runner: ubuntu-24.04
+          - target: alpine-arm64
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -59,13 +63,23 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: vscode/package-lock.json
-      - run: rustup default stable
-      - run: npm ci
-      - run: npm run package
+      - name: Build and test Linux VSIX on the target libc
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMENT_PLUGIN_SHA256: ${{ needs.plugin.outputs.sha256 }}
+        run: |
+          docker build -f linux.Dockerfile --build-arg PLATFORM="${TARGET%-*}" \
+            --build-arg COMMENT_PLUGIN_SHA256 --output type=local,dest=. ..
+      - name: Build and test macOS VSIX
+        if: runner.os == 'macOS'
         env:
           COMMENT_PLUGIN_SHA256: ${{ needs.plugin.outputs.sha256 }}
-      - name: Run tests that don't require a daemon or jj
-        run: node --experimental-strip-types --test test/{attachments,attribution,diff,feedback,focus,plugin,protocol,reconnect,review}.mjs webview/*.test.mjs
+        run: |
+          rustup default stable
+          npm ci
+          npm run package
+          npm run test:ci
       - name: Verify packaged native module and webview
         env:
           TARGET: ${{ matrix.target }}
@@ -80,7 +94,10 @@ jobs:
           jq -e --arg sha "$COMMENT_PLUGIN_SHA256" '.unsignedSha256 == $sha and ($sha | test("^[a-f0-9]{64}$"))' extension/dist/publisher.json
           test -s extension/dist/webview/session.js
           test -s extension/dist/webview/session.css
-          node -e 'require("./extension/native/polytoken.node")'
+          # Alpine's musl addon must run in Alpine, not the Ubuntu runner.
+          if [[ $TARGET != alpine-* ]]; then
+            node -e 'require("./extension/native/polytoken.node")'
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: vscode/polytoken-${{ matrix.target }}-*.vsix
@@ -111,7 +128,7 @@ jobs:
         shell: bash
         run: |
           version=$(unzip -p polytoken-linux-x64-*.vsix extension/package.json | jq -er .version)
-          files=(polytoken-{darwin-arm64,linux-x64,linux-arm64}-"$version".vsix)
+          files=(polytoken-{darwin-arm64,linux-x64,linux-arm64,alpine-x64,alpine-arm64}-"$version".vsix)
           echo "$COMMENT_PLUGIN_SHA256  comment.pt-plugin" | sha256sum -c
           for file in "${files[@]}"; do
             test "$(unzip -p "$file" extension/dist/publisher.json | jq -er .unsignedSha256)" = "$COMMENT_PLUGIN_SHA256"
@@ -121,7 +138,7 @@ jobs:
           gh release create "vscode-v$version" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "Polytoken for VS Code $version" \
-            --notes 'Choose the VSIX for the machine hosting your workspace. Install Polytoken separately on that machine.
+            --notes 'Choose the VSIX for the machine hosting your workspace. Use linux for glibc 2.28+ or alpine for musl. Install Polytoken separately on that machine.
 
           **Optional inline replies:** comment.pt-plugin is **unsigned**. The extension works without it. Enabling plugin_trust.allow_unsigned_local permits unsigned local plugins in **all projects** for that user on the workspace host. Approval is still required. Only approve the expected comment package with zero host capabilities. Checksums do not authenticate the publisher. [Setup and rollback](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment).
 

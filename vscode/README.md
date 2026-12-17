@@ -12,7 +12,15 @@ Install `polytoken` on the machine that hosts your workspace and run it once in 
 
 For Remote SSH, Remote Tunnels, and WSL, connect to the remote window first and install the extension there so it runs alongside the workspace and daemon over loopback. (WSL needs the Linux build inside the distribution.)
 
-To install from a release VSIX, download the package matching your workspace host (`darwin-arm64`, `linux-x64`, or `linux-arm64`) from [GitHub Releases](https://github.com/orual/polytoken-integrations/releases) or [GitHub Actions](https://github.com/orual/polytoken-integrations/actions/workflows/vsix.yml) and run **Extensions: Install from VSIX…**. Nix users can also install desktop and remote server builds through the [Home Manager module](https://github.com/orual/polytoken-integrations/blob/main/modules/polytoken/README.md#vs-code).
+Download the VSIX for your **workspace host** from [GitHub Releases](https://github.com/orual/polytoken-integrations/releases) or [GitHub Actions](https://github.com/orual/polytoken-integrations/actions/workflows/vsix.yml), then run **Extensions: Install from VSIX…**.
+
+| Workspace host | x64 | ARM64 |
+| --- | --- | --- |
+| Linux with glibc 2.28 or newer (including Ubuntu and Debian) | `linux-x64` | `linux-arm64` |
+| Alpine Linux (musl) | `alpine-x64` | `alpine-arm64` |
+| macOS on Apple Silicon | — | `darwin-arm64` |
+
+The Linux compatibility baseline and Alpine packages apply from 0.1.4. For example, if you connect from a Mac to an x64 Alpine container, choose `alpine-x64`. Nix users can install desktop and remote server builds through the [Home Manager module](https://github.com/orual/polytoken-integrations/blob/main/modules/polytoken/README.md#vs-code).
 
 ## Sessions and the sidebar
 

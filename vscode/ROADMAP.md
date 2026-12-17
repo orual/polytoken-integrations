@@ -2,25 +2,15 @@
 
 ## Linux portability
 
-Aim to support the [VS Code Server Linux baseline](https://code.visualstudio.com/docs/remote/linux)
-without asking users to install extra libraries. Check the **workspace
-host**, not the desktop running the UI.
+Keep the glibc release builds compatible with the [VS Code Server Linux
+baseline](https://code.visualstudio.com/docs/remote/linux). Building directly
+on Ubuntu 24.04 made the 0.1.3 x64 addon fail to load on glibc 2.28.
+`crates/native` is a shared library loaded into Node, so Alpine needs its
+own musl build. See [the release build instructions](DEVELOPMENT.md#ci-builds-and-releases).
 
-The [0.1.2 CI builds](https://github.com/orual/polytoken-integrations/actions/runs/50086146240)
-for x64 and ARM64 reference glibc 2.34 symbols, above VS Code Server's
-2.28 baseline. Inspect the extracted `extension/native/polytoken.node`
-with `readelf -d`, `readelf -V`, and `readelf --dyn-syms -W`. Both packages
-also have weak `pidfd_*` imports from glibc 2.39, but only x64 marks the
-2.39 version requirement itself as weak. Test on older hosts before claiming
-a minimum supported version.
-
-`crates/native` builds a Node-API shared library loaded into the extension
-host. A static musl executable is not a drop-in replacement. First try
-building against an older glibc sysroot and testing the packaged addon on
-the oldest supported host. For musl hosts, evaluate separate Alpine VSIXs
-with a matching Node runtime. If eliminating host library dependencies is
-essential, weigh a separate static Rust process against the cost of IPC
-and managing another process. Test session startup as well as module loading.
+When changing the toolchain, inspect `extension/native/polytoken.node` from
+the VSIX with `readelf -d` and `readelf -V`. Test session startup on the
+workspace host as well as module loading.
 
 ## Outpost and virtual workspaces (deferred)
 
