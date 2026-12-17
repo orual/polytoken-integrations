@@ -60,7 +60,7 @@ export type TranscriptEntry =
   | ShellEntry
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string; model?: string }
-  | { id: string; kind: "user" | "assistant"; text: string; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
+  | { id: string; kind: "user" | "assistant"; text: string; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: string; rawIndex?: number; rewind?: RewindPoint }
   | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string; rewind?: RewindPoint }
   | ToolEntry
   | Notice;
@@ -124,6 +124,7 @@ export function restoreSnapshot(message: SnapshotMessage, previous: SessionSnaps
 }
 
 export type HostMessage =
+  | { type: "revealMessage"; id: string; query: string }
   | { type: "draftRecovery"; key?: string }
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
   | { type: "reportResult"; message: string }
@@ -210,6 +211,9 @@ function entry(value: unknown): value is TranscriptEntry {
 
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
   if (!record(value)) return null;
+  if (value.type === "revealMessage" && typeof value.id === "string" && typeof value.query === "string") {
+    return { type: "revealMessage", id: value.id, query: value.query };
+  }
   if (value.type === "draftRecovery" && optionalString(value.key)) {
     return { type: "draftRecovery", key: value.key as string | undefined };
   }
@@ -440,7 +444,8 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
     if (Array.isArray(value)) return value.map(text).filter(Boolean).join("\n");
     return "";
   }
-  function blocks(items: unknown[], prefix: string, durations: unknown, timestamp?: string, point?: RewindPoint) {
+  function blocks(items: unknown[], prefix: string, durations: unknown, origin: { rawIndex?: number; promptId?: string },
+    timestamp?: string, point?: RewindPoint) {
     let run = 0;
     let thought: Extract<TranscriptEntry, { kind: "thought" }> | undefined;
     items.forEach((block, i) => {
@@ -461,7 +466,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       thought = undefined;
       if (block.type === "text") {
         const content = text(block.text);
-        if (content) messages.push({ id: `${prefix}:${i}`, kind: "assistant", text: content, timestamp, model });
+        if (content) messages.push({ id: `${prefix}:${i}`, kind: "assistant", text: content, timestamp, model, ...origin });
       } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         const tool = toolEntry(`${prefix}:${i}`, block.name, block.input, timestamp);
         tool.model = model;
@@ -529,6 +534,10 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   history.forEach((item, i) => {
     if (!record(item)) return;
     const point = typeof item.item_id === "string" ? { itemId: item.item_id } : undefined;
+    const origin = {
+      rawIndex: typeof item.raw_history_index === "number" ? item.raw_history_index : undefined,
+      promptId: typeof item.prompt_id === "string" ? item.prompt_id : undefined,
+    };
     // A marker inside a tool batch (e.g. handoff_plan) cannot split the call from its result.
     const boundary = tools.size ? batch : point;
     const timestamp = typeof item.emitted_at === "string" ? item.emitted_at : undefined;
@@ -594,12 +603,11 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       if (record(previous) && previous.type === "rewind_reask_disclosure_v1" &&
           item.content.startsWith("The user rewound the session to your earlier ask_user_question call,")) return;
       messages.push({ id: `history:${i}`, kind: "user", text: item.content, timestamp,
-        rewind: item.prompt_id ? point : undefined,
-        promptId: typeof item.prompt_id === "string" ? item.prompt_id : undefined });
+        rewind: item.prompt_id ? point : undefined, ...origin });
     } else if (item.type === "assistant" && item.harness_generated !== true && Array.isArray(item.blocks)) {
       const calls = item.blocks.filter(block => block?.type === "tool_use").map(block => block.name);
       batch = point && calls.length ? { ...point, batch: calls.join(", ") } : undefined;
-      blocks(item.blocks, `history:${i}`, item.thinking_run_durations, timestamp, point);
+      blocks(item.blocks, `history:${i}`, item.thinking_run_durations, origin, timestamp, point);
     } else if (item.type === "turn_outcome_v1" && item.outcome !== "completed") {
       for (const tool of tools.values()) tool.status = "Interrupted";
       tools.clear();

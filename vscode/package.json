@@ -107,6 +107,7 @@
       { "command": "polytoken.focusWorkspace", "title": "Follow Agent Directory", "category": "Polytoken" },
       { "command": "polytoken.newSession", "title": "New Session", "category": "Polytoken", "icon": "$(add)" },
       { "command": "polytoken.openSession", "title": "Open Session", "category": "Polytoken" },
+      { "command": "polytoken.searchSessions", "title": "Search Sessions…", "category": "Polytoken", "icon": "$(search)" },
       { "command": "polytoken.starSession", "title": "Star Session", "category": "Polytoken", "icon": "$(star-empty)" },
       { "command": "polytoken.unstarSession", "title": "Unstar Session", "category": "Polytoken", "icon": "$(star-full)" },
       { "command": "polytoken.renameSession", "title": "Rename Session…", "category": "Polytoken", "icon": "$(edit)" },
@@ -169,6 +170,7 @@
         { "command": "polytoken.removeNote", "when": "commentThread == polytoken.planNote", "group": "inline" }
       ],
       "view/title": [
+        { "command": "polytoken.searchSessions", "when": "view == polytoken.sessions", "group": "navigation@0" },
         { "command": "polytoken.toggleSessionScope", "when": "view == polytoken.sessions", "group": "navigation@3" },
         { "command": "polytoken.newSession", "when": "view == polytoken.sessions", "group": "navigation@1" },
         { "command": "polytoken.refresh", "when": "view == polytoken.sessions", "group": "navigation@2" }

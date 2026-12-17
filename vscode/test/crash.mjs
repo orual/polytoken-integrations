@@ -594,6 +594,18 @@ if (process.argv[2] === '--host') {
       await sessions.edit('star', ref);
       assert.equal((await listed()).isLive, false, 'cancelling must leave the session stopped');
       assert.equal((await listed()).starred, false);
+      const { searchSessions, matchingRow } = createRequire(import.meta.url)('../dist/sessionSearch.js');
+      const row = { ...ref, label: 'Sidebar title' };
+      for (const query of ['private-marker', 'the user rewound the session', 'staged for the agent']) {
+        assert.deepEqual((await searchSessions([row], query, new AbortController().signal)).hits, []);
+      }
+      for (const [query, source] of [['SIDEBAR TITLE', 'title'], ['integration test.', 'user'], [answer, 'assistant']]) {
+        const { hits, skipped } = await searchSessions([row], query, new AbortController().signal);
+        assert.equal(skipped, 0);
+        assert.equal(hits[0]?.source, source);
+        if (source !== 'title') assert.equal(matchingRow(replayed, hits[0], query)?.kind, source);
+      }
+      assert.equal((await listed()).isLive, false, 'search must not resume a stopped daemon');
       await assert.rejects(native.stopSession(ref.projectPath, other.id), /not running/);
       await sessions.exportHtml(ref);
       const html = await readFile(outputPath, 'utf8');

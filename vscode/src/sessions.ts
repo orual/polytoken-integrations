@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { Session, SessionInfo } from "../native";
+import { searchSessions } from "./sessionSearch";
 
 export const native: typeof import("../native") = require("../native/polytoken.node");
 
@@ -109,6 +110,39 @@ export class Sessions {
     session.detach();
     this.refresh();
     return { projectPath: folder.uri.fsPath, sessionId };
+  }
+
+  async search() {
+    const all = this.all;
+    const title = `Search Polytoken · ${all ? "All sessions on this host" : "Workspace sessions"}`;
+    const query = (await vscode.window.showInputBox({ title, placeHolder: "Find text in titles, prompts and replies" }))?.trim();
+    if (!query) return;
+    const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true },
+      async (_, token) => {
+        const controller = new AbortController();
+        const cancel = token.onCancellationRequested(() => controller.abort());
+        try {
+          const entries = await this.getChildren(all);
+          const found = await searchSessions(entries, query, controller.signal);
+          if (!token.isCancellationRequested) return found;
+        } finally {
+          cancel.dispose();
+        }
+      });
+    if (!result) return;
+    const { hits, skipped, limited } = result;
+    const note = skipped ? ` · ${skipped} unavailable` : "";
+    if (!hits.length) {
+      void vscode.window.showInformationMessage(`No matching Polytoken sessions${note}.`);
+      return;
+    }
+    const labels = { user: "You", assistant: "Agent", title: "Title" };
+    const selected = await vscode.window.showQuickPick(hits.map(hit => ({
+      label: hit.session.label, description: hit.session.description,
+      detail: `${labels[hit.source]} · ${hit.preview}`, hit,
+    })), { title: `${limited ? "First " : ""}${hits.length} ${hits.length === 1 ? "match" : "matches"} for “${query}”${note}`,
+      placeHolder: "Filter results", matchOnDetail: true, matchOnDescription: true });
+    if (selected) return { hit: selected.hit, query };
   }
 
   private readonly changes = new vscode.EventEmitter<void>();

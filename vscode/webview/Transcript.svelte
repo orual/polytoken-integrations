@@ -193,7 +193,7 @@
       {/if}
     {:else}
       {@const text = message.staged?.caption ?? message.text}
-      <article class="message" class:user={message.kind === "user"} aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
+      <article class="message" data-message-id={message.id} class:user={message.kind === "user"} aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
         {#if message.kind === "user"}
           <UserAvatar {githubId} />
           {@const images = message.promptId ? promptImages?.[message.promptId] : undefined}

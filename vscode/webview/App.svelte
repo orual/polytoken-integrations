@@ -13,6 +13,7 @@
   import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, type AttachmentInfo, type AutoHideThoughts, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import Navigation from "./Navigation.svelte";
+  import { findRanges, revealMatch } from "./transcriptFind";
   import { clientFile, resizeHostImages } from "./imageFiles";
   import Composer from "./Composer.svelte";
   import { commands, settingNames, type Settings } from "../src/commands";
@@ -239,6 +240,19 @@
       if (receiveHighlightResult(event.data)) return;
       const message = parseHostMessage(event.data);
       if (!message) return;
+      if (message.type === "revealMessage") {
+        follow = false;
+        void tick().then(() => {
+          const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
+          if (!row) return;
+          const [match] = findRanges(row, message.query);
+          if (match) revealMatch(match, transcript);
+          else row.scrollIntoView({ block: "center" });
+          row.animate([{ backgroundColor: "var(--vscode-editor-findMatchHighlightBackground, #eaad3055)" },
+            { backgroundColor: "transparent" }], 2200);
+        });
+        return;
+      }
       if (message.type === "draftRecovery") {
         recoveryKey = message.key;
         return;

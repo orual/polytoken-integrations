@@ -23,6 +23,7 @@ import type { SessionTree } from "./sessionTree";
 import { turnIndicator } from "./sidebarActivity";
 import { providerNotice } from "./provider";
 import { promptDraft, promptHistory } from "./promptHistory";
+import { matchingRow, type SearchHit } from "./sessionSearch";
 import { modelOptions, optionValue } from "./modelOptions";
 import { diagnosticSummary, shareReport } from "./feedback";
 import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sessionReport, type Diagnostics } from "./diagnostics";
@@ -38,6 +39,8 @@ export class Conversation {
   private activity?: Activity;
   private snapshot?: SessionSnapshot;
   private published?: SessionSnapshot["messages"];
+  private panelReady = false;
+  private searchTarget?: { hit: SearchHit; query: string };
   private sequence = 0;
   private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
@@ -102,6 +105,10 @@ export class Conversation {
       review.onDidChangeTreeData(() => this.sendNotesStatus()),
     );
     panel.onDidChangeViewState(() => {
+      if (!panel.visible) {
+        this.panelReady = false;
+        this.published = undefined;
+      }
       this.monitor.show(panel.visible && !this.disconnected);
       this.focusDirectory();
     });
@@ -483,8 +490,22 @@ export class Conversation {
     }
   }
 
+  revealMessage(hit: SearchHit, query: string) {
+    this.searchTarget = { hit, query };
+    if (this.published) this.revealTarget();
+  }
+
+  private revealTarget() {
+    if (!this.searchTarget || !this.snapshot) return;
+    const { hit, query } = this.searchTarget;
+    this.searchTarget = undefined;
+    const row = matchingRow(this.snapshot.messages, hit, query);
+    if (row) this.send({ type: "revealMessage", id: row.id, query });
+    else this.failed("The matching message is no longer in this transcript.");
+  }
+
   private publishSnapshot() {
-    if (!this.snapshot || this.disconnected) return;
+    if (!this.panelReady || !this.snapshot || this.disconnected) return;
     const messages = this.diagnostics.merge(this.snapshot.messages);
     const previous = this.published;
     let keep = 0;
@@ -497,6 +518,7 @@ export class Conversation {
     this.published = messages;
     this.send({ type: "snapshot", sequence: ++this.sequence, keep: keep || undefined,
       session: { ...this.snapshot, messages: keep ? messages.slice(keep) : messages } });
+    this.revealTarget();
   }
 
   private async refreshDiagnostics() {
@@ -908,6 +930,7 @@ export class Conversation {
         return this.publishSnapshot();
       case "ready": {
         const source = this.session;
+        this.panelReady = true;
         this.published = undefined;
         this.imageKey = undefined;
         this.historyTotal = undefined;

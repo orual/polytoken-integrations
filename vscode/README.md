@@ -31,6 +31,13 @@ Choose **Show All Sessions on This Host** in the picker or click the globe
 in the sidebar to include other projects. The picker changes scope for one
 selection. The sidebar sets the default for the window.
 
+Click the sidebar magnifying glass or run **Polytoken: Search Sessions…**
+to find a phrase in titles, prompts and replies. Search follows the sidebar
+scope and shows up to 100 matches. Select a message to open the conversation
+at that point. Searching reads saved public text from `sessions-v1` on the
+workspace host. It skips reasoning and tool output. Stopped sessions stay
+stopped until you choose one. For tool output, use **Ctrl+F** in an open tab.
+
 Each new conversation gets a separate daemon and editor tab, even when you
 use the same model. Drag a tab into another editor group to work side by side.
 
