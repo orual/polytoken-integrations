@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { fileDecorations, linkedRoots, sessionRoot } from "./changes";
 import type { Entry, Sessions, SessionRef } from "./sessions";
 import type { Note, ReviewQueue } from "./review";
+import { indicators, SidebarActivity } from "./sidebarActivity";
 
 type Project = { kind: "project"; folder: Pick<vscode.WorkspaceFolder, "name" | "uri">; sessions: Row[]; explorers: Explorer[] };
 type Older = { kind: "older"; parent?: Project; sessions: Row[] };
@@ -35,6 +36,11 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
   private readonly view = vscode.window.createTreeView("polytoken.sessions", { treeDataProvider: this });
   private readonly subscriptions: vscode.Disposable[];
   private readonly rows = new Map<string, Row>();
+  readonly activity = new SidebarActivity((id, value) => {
+    const row = this.rows.get(id);
+    if (row) this.changes.fire(row);
+    this.view.badge = value ? { value, tooltip: `${value} unread Polytoken session${value === 1 ? "" : "s"}` } : undefined;
+  });
   private readonly directories = new Map<string, string>();
   private readonly expandedFolders = new Set<string>();
   private active?: string;
@@ -50,6 +56,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
         if (event.affectsConfiguration("polytoken.groupSessionsByProject")) this.changes.fire(undefined);
       }),
       this.view.onDidChangeVisibility(({ visible }) => {
+        this.activity.show(visible);
         if (visible) void this.expandActive();
       }),
       this.view.onDidExpandElement(({ element }) => this.rememberFolder(element, true)),
@@ -71,12 +78,14 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
   }
 
   dispose() {
+    this.activity.dispose();
     this.subscriptions.forEach(item => item.dispose());
     this.view.dispose();
     this.changes.dispose();
   }
 
   focus(ref: SessionRef) {
+    this.activity.markRead(ref.sessionId);
     if (this.active === ref.sessionId) return;
     this.active = ref.sessionId;
     this.review.focus(ref);
@@ -137,6 +146,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
         parent?.sessions.push(row);
         this.rows.set(row.sessionId, row);
       }
+      this.activity.show(this.visible, entries.filter(row => row.live && this.sessions.canBrowse(row)));
       if (!this.grouped) return this.sessionRows(this.rows.values());
       const paths = await Promise.all(projects.map(async parent => {
         const project = parent.folder.uri.fsPath;
@@ -220,9 +230,15 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       item.contextValue = node.live ? "polytoken.liveSession" : "polytoken.session";
       const project = !this.grouped && (this.sessions.showAll || (vscode.workspace.workspaceFolders?.length ?? 0) > 1)
         ? basename(node.projectPath) : undefined;
-      item.description = [project, age(node.updatedAt)].filter(Boolean).join(" · ");
-      item.tooltip = `${node.description}\n${this.directories.get(node.sessionId) ?? node.projectPath}`;
-      item.iconPath = new vscode.ThemeIcon(active ? "comment-discussion" : node.live ? "vm-running" : "history");
+      const { state, unread } = this.activity.get(node.sessionId);
+      const label = state && indicators[state][0];
+      const status = state === "idle" && !unread ? undefined : label;
+      item.description = [unread ? `● ${status ?? "Unread"}` : status, project, age(node.updatedAt)].filter(Boolean).join(" · ");
+      item.tooltip = [unread ? "Unread" : "", label, node.description].filter(Boolean).join(" · ") +
+        `\n${this.directories.get(node.sessionId) ?? node.projectPath}`;
+      item.iconPath = state && state !== "idle"
+        ? new vscode.ThemeIcon(indicators[state][1], new vscode.ThemeColor(indicators[state][2]))
+        : new vscode.ThemeIcon(active ? "comment-discussion" : node.live ? "vm-running" : "history");
       item.command = { command: "polytoken.openSession", title: "Open", arguments: [
         { projectPath: node.projectPath, sessionId: node.sessionId },
       ] };

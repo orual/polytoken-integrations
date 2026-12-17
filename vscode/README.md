@@ -21,6 +21,15 @@ selection. The sidebar sets the default for the window.
 Each new conversation gets a separate daemon and editor tab, even when you
 use the same model. Drag a tab into another editor group to work side by side.
 
+The sidebar shows **Working**, **Needs input**, **Completed**, or **Failed**
+beside live conversations. A dot marks unread activity, and the Polytoken
+icon counts unread sessions in this window. Focus a conversation to clear
+its dot. **Needs input** stays until the request is resolved.
+
+Open tabs update from daemon events. While the sidebar is visible, it also
+checks other listed live sessions in trusted projects every five seconds.
+These checks don't start stopped daemons or open extra tabs.
+
 When an open conversation finishes a turn in the background, VS Code shows
 a notification with **Open session**. Set `polytoken.completionNotifications`
 to `always` to include the active conversation or `off` to disable them.

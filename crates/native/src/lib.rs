@@ -76,30 +76,78 @@ pub struct ActivitySummary {
     pub attention: bool,
     pub epoch: String,
     pub history_total: u32,
+    pub outcome: Option<String>,
+}
+
+async fn last_outcome(daemon: &Daemon, id: &str) -> Option<String> {
+    // The public summary counts a different projection from /history.
+    let first = daemon.get("/history?offset=0&limit=1").await.ok()?;
+    let offset = first["total_projected_items"].as_u64()?.checked_sub(1)?;
+    let last = if offset == 0 {
+        first
+    } else {
+        let page = daemon
+            .get(&format!("/history?offset={offset}&limit=1"))
+            .await
+            .ok()?;
+        if page["history_revision"] != first["history_revision"] {
+            return None;
+        }
+        page
+    };
+    let item = &last["items"][0];
+    if last["session_id"] != id
+        || item["type"] != "turn_outcome_v1"
+        || !item["superseded_by"].is_null()
+    {
+        return None;
+    }
+    match item["outcome"].as_str()? {
+        outcome @ ("completed" | "errored" | "cancelled") => Some(outcome.to_owned()),
+        _ => None,
+    }
 }
 
 #[napi]
 pub async fn session_activity(
     mut projects: HashMap<String, String>,
+    previous: Option<HashMap<String, ActivitySummary>>,
 ) -> Result<HashMap<String, ActivitySummary>> {
     let live = LiveSession::list().await.map_err(js_error)?;
+    let mut previous = previous.unwrap_or_default();
     let targets = live.into_iter().filter_map(move |row| {
         let path = projects.remove(&row.session_id)?;
-        Some((row, path))
+        let prior = previous.remove(&row.session_id);
+        Some((row, path, prior))
     });
     // One registry lookup per sidebar refresh. A slow or exiting daemon
     // must not prevent the other rows from updating.
     let summaries = futures::stream::iter(targets)
-        .map(|(row, path)| async move {
+        .map(|(row, path, prior)| async move {
             let read = async {
                 let daemon = row.connect(Path::new(&path)).await.ok()?;
                 let summary = daemon.get("/sync/summary").await.ok()?;
-                Some(ActivitySummary {
+                let mut current = ActivitySummary {
                     busy: summary["busy"].as_bool()?,
                     attention: summary["attention"].as_bool()?,
                     epoch: summary["daemon_epoch"].as_str()?.to_owned(),
                     history_total: summary["history_total_items"].as_u64()?.try_into().ok()?,
-                })
+                    outcome: None,
+                };
+                if !current.busy && !current.attention && current.history_total > 0 {
+                    current.outcome = match prior {
+                        Some(old)
+                            if !old.busy
+                                && !old.attention
+                                && old.epoch == current.epoch
+                                && old.history_total == current.history_total =>
+                        {
+                            old.outcome
+                        }
+                        _ => last_outcome(&daemon, &row.session_id).await,
+                    };
+                }
+                Some(current)
             };
             let result = tokio::time::timeout(std::time::Duration::from_secs(2), read).await;
             Some((row.session_id, result.ok()??))

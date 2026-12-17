@@ -1,0 +1,119 @@
+import * as vscode from "vscode";
+import type { ActivitySummary } from "../native";
+import { native, type Entry } from "./sessions";
+
+export const indicators = {
+  working: ["Working", "loading~spin", "charts.blue"],
+  waiting: ["Needs input", "question", "notificationsWarningIcon.foreground"],
+  completed: ["Completed", "check", "testing.iconPassed"],
+  failed: ["Failed", "error", "errorForeground"],
+  reconnecting: ["Reconnecting", "sync~spin", "charts.yellow"],
+  offline: ["Disconnected", "debug-disconnect", "descriptionForeground"],
+  idle: ["Idle", "circle-outline", "descriptionForeground"],
+} as const;
+export type SessionIndicator = keyof typeof indicators;
+
+export function turnIndicator(outcome: unknown) {
+  return outcome === "completed" ? "completed" : outcome === "errored" ? "failed" : "idle";
+}
+
+export class SidebarActivity {
+  private readonly panels = new Map<string, vscode.WebviewPanel>();
+  private readonly states = new Map<string, SessionIndicator>();
+  private readonly unread = new Set<string>();
+  private readonly summaries = new Map<string, ActivitySummary>();
+  private timer?: NodeJS.Timeout;
+  private checking = false;
+  private visible = false;
+  private disposed = false;
+  private rows: Entry[] = [];
+  private readonly focus = vscode.window.onDidChangeWindowState(({ focused }) => {
+    if (focused) for (const [id, panel] of this.panels) if (panel.active) this.markRead(id);
+  });
+
+  constructor(private readonly changed: (id: string, count: number) => void) {}
+
+  dispose() {
+    this.disposed = true;
+    clearTimeout(this.timer);
+    this.focus.dispose();
+  }
+
+  track(id: string, panel: vscode.WebviewPanel) {
+    this.panels.set(id, panel);
+    this.summaries.delete(id);
+    panel.onDidDispose(() => {
+      this.panels.delete(id);
+      this.schedule();
+    });
+  }
+
+  markRead(id: string) {
+    if (vscode.window.state.focused && this.unread.delete(id)) this.changed(id, this.unread.size);
+  }
+
+  get(id: string) {
+    return { state: this.states.get(id), unread: this.unread.has(id) };
+  }
+
+  update(id: string, state: SessionIndicator, activity = false) {
+    if (this.disposed) return;
+    const previous = this.states.get(id);
+    const background = !this.panels.get(id)?.active || !vscode.window.state.focused;
+    const unread = background && (activity || (state === "waiting" && previous !== state));
+    if (previous === state && (!unread || this.unread.has(id))) return;
+    this.states.set(id, state);
+    if (unread) this.unread.add(id);
+    this.changed(id, this.unread.size);
+  }
+
+  show(visible: boolean, rows = this.rows) {
+    this.visible = visible;
+    this.rows = rows;
+    const live = new Set(rows.map(row => row.sessionId));
+    for (const id of this.states.keys()) {
+      if (live.has(id) || this.panels.has(id)) continue;
+      this.states.delete(id);
+      this.summaries.delete(id);
+      if (this.unread.delete(id)) this.changed(id, this.unread.size);
+    }
+    this.schedule();
+  }
+
+  private schedule(delay = 0) {
+    clearTimeout(this.timer);
+    if (this.disposed || this.checking || !this.visible) return;
+    this.timer = setTimeout(() => void this.check(), delay);
+  }
+
+  private async check() {
+    const rows = this.rows;
+    const targets = rows.filter(row => !this.panels.has(row.sessionId));
+    if (!targets.length) return;
+    this.checking = true;
+    try {
+      const summaries = await native.sessionActivity(Object.fromEntries(targets.map(row => [row.sessionId, row.projectPath])),
+        Object.fromEntries(this.summaries));
+      if (this.disposed || !this.visible || rows !== this.rows) return;
+      for (const { sessionId: id } of targets) {
+        if (this.panels.has(id)) continue;
+        const summary = summaries[id];
+        if (!summary) {
+          this.update(id, "offline");
+          continue;
+        }
+        const previous = this.summaries.get(id);
+        this.summaries.set(id, summary);
+        const changed = previous && previous.epoch === summary.epoch &&
+          (previous.busy || previous.historyTotal < summary.historyTotal);
+        const state = summary.attention ? "waiting" : summary.busy ? "working" : turnIndicator(summary.outcome);
+        this.update(id, state, changed && (state === "completed" || state === "failed"));
+      }
+    } catch (error) {
+      console.warn("Polytoken: could not refresh live session indicators", error);
+    } finally {
+      this.checking = false;
+      this.schedule(rows === this.rows ? 5000 : 0);
+    }
+  }
+}

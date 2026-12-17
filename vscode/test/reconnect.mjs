@@ -9,7 +9,12 @@ import { Draft } from '../dist/draft.js';
 import { parseHostMessage, restoreSnapshot } from '../dist/protocol.js';
 
 const noop = () => {};
+let focusChanged;
 const vscode = {
+  window: {
+    state: { focused: true },
+    onDidChangeWindowState: listener => { focusChanged = listener; return { dispose: noop }; },
+  },
   Disposable: { from: () => ({ dispose: noop }) },
   workspace: { onDidSaveTextDocument: noop, onDidChangeConfiguration: noop, getConfiguration: () => ({ get: noop }) },
   authentication: { onDidChangeSessions: noop },
@@ -17,7 +22,7 @@ const vscode = {
 };
 const native = {};
 const load = Module._load;
-let Conversation;
+let Conversation, SidebarActivity;
 try {
   Module._load = function (id, ...args) {
     if (id === 'vscode') return vscode;
@@ -25,6 +30,7 @@ try {
     return load.call(this, id, ...args);
   };
   ({ Conversation } = createRequire(import.meta.url)('../dist/conversation.js'));
+  ({ SidebarActivity } = createRequire(import.meta.url)('../dist/sidebarActivity.js'));
 } finally {
   Module._load = load;
 }
@@ -53,7 +59,8 @@ function panel(t, session) {
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const conversation = new Conversation({}, { webview, visible: false, onDidChangeViewState: noop },
     '/project', session, noop, {}, { onDidChangeNotes: noop },
-    { onDidChangeTreeData: noop, statusFor: () => ({ count: 0, submitting: false }) }, { directory: noop }, draft);
+    { onDidChangeTreeData: noop, statusFor: () => ({ count: 0, submitting: false }) },
+    { directory: noop, activity: { update: noop } }, draft);
   t.after(async () => {
     conversation.dispose();
     await draft.clear();
@@ -61,6 +68,64 @@ function panel(t, session) {
   });
   return { messages, webview, conversation, draft, dir };
 }
+
+test('background outcomes and input requests count once per session until focused', t => {
+  const counts = [];
+  const activity = new SidebarActivity((id, count) => counts.push(count));
+  t.after(() => activity.dispose());
+  const tab = { active: false, onDidDispose: noop };
+  activity.track('first', tab);
+  activity.update('first', 'working');
+  assert.equal(counts.at(-1), 0);
+  activity.update('first', 'waiting');
+  activity.update('first', 'completed', true);
+  assert.deepEqual(activity.get('first'), { state: 'completed', unread: true });
+  assert.equal(counts.at(-1), 1);
+  activity.update('second', 'failed', true);
+  assert.equal(counts.at(-1), 2);
+  tab.active = true;
+  activity.markRead('first');
+  activity.update('first', 'completed', true);
+  assert.equal(counts.at(-1), 1);
+  vscode.window.state.focused = false;
+  activity.update('first', 'failed', true);
+  assert.equal(counts.at(-1), 2);
+  vscode.window.state.focused = true;
+  focusChanged(vscode.window.state);
+  assert.deepEqual(activity.get('first'), { state: 'failed', unread: false });
+  assert.equal(counts.at(-1), 1);
+});
+
+test('sidebar checks only visible, unopened sessions and ignores late summaries for opened tabs', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const activity = new SidebarActivity(noop);
+  t.after(() => activity.dispose());
+  const requests = [];
+  const pending = Promise.withResolvers();
+  native.sessionActivity = targets => { requests.push(targets); return pending.promise; };
+  activity.track('open', { active: false, onDidDispose: noop });
+  activity.show(true, ['open', 'other', 'waiting'].map(sessionId => ({ sessionId, projectPath: '/work' })));
+  t.mock.timers.tick(1);
+  assert.deepEqual(requests, [{ other: '/work', waiting: '/work' }]);
+  activity.track('other', { active: true, onDidDispose: noop });
+  activity.update('other', 'completed');
+  const working = { busy: true, attention: false, epoch: 'one', historyTotal: 1 };
+  pending.resolve({ other: working, waiting: { ...working, attention: true } });
+  await tick();
+  assert.equal(activity.get('other').state, 'completed');
+  assert.deepEqual(activity.get('waiting'), { state: 'waiting', unread: true });
+  activity.markRead('waiting');
+  native.sessionActivity = async targets => {
+    requests.push(targets);
+    return { waiting: { ...working, busy: false, outcome: 'errored', historyTotal: 3 } };
+  };
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.deepEqual(activity.get('waiting'), { state: 'failed', unread: true });
+  activity.show(false);
+  t.mock.timers.tick(60_000);
+  assert.equal(requests.length, 2);
+});
 
 test('selection recovery survives a rejected prompt and clears after delivery', async t => {
   const session = source('test');

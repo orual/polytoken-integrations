@@ -20,6 +20,7 @@ import { Approvals, type Pending } from "./permissions";
 import type { Activity } from "./monitor";
 import type { WorkspaceFocus } from "./focus";
 import type { SessionTree } from "./sessionTree";
+import { turnIndicator } from "./sidebarActivity";
 import { providerNotice } from "./provider";
 import { promptDraft, promptHistory } from "./promptHistory";
 import { modelOptions, optionValue } from "./modelOptions";
@@ -64,6 +65,7 @@ export class Conversation {
   private approvals: Approvals;
   private readonly reviewListener: vscode.Disposable;
   private pending?: Pending;
+  private lastOutcome: "completed" | "failed" | "idle" = "idle";
 
   constructor(
     extension: vscode.Uri,
@@ -125,10 +127,18 @@ export class Conversation {
 
   private createApprovals(session: Session) {
     return new Approvals(session, pending => {
-      if (session !== this.session || this.disconnected) return;
+      if (this.closed || session !== this.session || this.disconnected) return;
       this.pending = pending;
+      this.updateIndicator();
       this.sendPending();
     });
+  }
+
+  private updateIndicator() {
+    const pending = this.pending;
+    const waiting = pending && (pending.permissions.length || pending.decisions.length || pending.needsTui);
+    const state = waiting ? "waiting" : this.snapshot?.status === "busy" ? "working" : this.lastOutcome;
+    this.tree.activity.update(this.session.id, state);
   }
 
   private createMonitor(session: Session) {
@@ -165,6 +175,7 @@ export class Conversation {
   private async reconnect(attempts: number) {
     const delays = [0, 500, 1000, 2000, 4000, 8000];
     this.connection = "reconnecting";
+    this.tree.activity.update(this.session.id, "reconnecting");
     this.send({ type: "disconnected", retrying: true });
     this.panel.title = `Reconnecting · ${this.session.id}`;
     while (attempts < delays.length && !this.closed) {
@@ -203,6 +214,7 @@ export class Conversation {
     }
     if (this.closed) return;
     this.connection = "offline";
+    this.tree.activity.update(this.session.id, "offline", true);
     this.panel.title = `Disconnected · ${this.session.id}`;
     this.send({ type: "disconnected", retrying: false });
   }
@@ -1073,9 +1085,12 @@ export class Conversation {
     for await (const event of events(this.session)) {
       if (this.closed) return;
       this.queueEvents.observe(event);
-      if (event.type === "turn_outcome_v1" && event.outcome === "completed" &&
-          !event.subagent_handle && !event.superseded_by) {
-        void this.notifyCompletion().catch(error => vscode.window.showErrorMessage(String(error)));
+      if (event.type === "turn_outcome_v1" && !event.subagent_handle && !event.superseded_by) {
+        this.lastOutcome = turnIndicator(event.outcome);
+        this.tree.activity.update(this.session.id, this.lastOutcome, this.lastOutcome !== "idle");
+        if (this.lastOutcome === "completed") {
+          void this.notifyCompletion().catch(error => vscode.window.showErrorMessage(String(error)));
+        }
       }
       const notice = providerNotice(event);
       if (notice) {
@@ -1180,12 +1195,15 @@ export class Conversation {
   private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
     if (history !== null) {
       this.historyTotal = history.length;
+      const last = history.findLast((row: { type: string }) => row.type === "turn_outcome_v1" || row.type === "user");
+      this.lastOutcome = turnIndicator(last?.superseded_by ? undefined : last?.outcome);
       this.sessionDirectory = root;
       this.stagedPaths = root ? presentAttachments(session.messages, root) : new Set();
     }
     session.cwd = resolve(this.projectPath, session.cwd ?? ".");
     const changed = session.cwd !== this.cwd || session.sourceControl?.kind !== this.snapshot?.sourceControl?.kind;
     this.snapshot = session;
+    this.updateIndicator();
     this.cwd = session.cwd;
     this.focusDirectory();
     this.monitor.refresh(history ?? undefined);

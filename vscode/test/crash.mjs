@@ -244,6 +244,10 @@ if (process.argv[2] === '--host') {
       assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), false);
       while (JSON.parse(await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
       const imageSnapshot = JSON.parse(await other.snapshot());
+      const completed = await activity();
+      assert.equal(completed.outcome, 'completed');
+      const cached = await native.sessionActivity({ [other.id]: process.argv[4] }, { [other.id]: completed });
+      assert.equal(cached[other.id].outcome, 'completed');
       const identity = { id: other.id, projectPath: process.argv[4] };
       assert.equal(sessionFromNative(imageSnapshot, identity).queue, undefined);
       const imagePrompt = imageSnapshot.history.find(item => item.type === 'user' && item.content === caption);
@@ -505,6 +509,7 @@ if (process.argv[2] === '--host') {
         }
       }
       const failed = sessionFromNative(JSON.parse(await other.snapshot()), { id: other.id, projectPath: process.argv[4] }, failures);
+      assert.equal((await activity()).outcome, 'errored');
       const failure = failed.messages.findLast(message => message.kind === 'failure');
       assert.match(failure?.text, /authentication|401/i);
       assert.ok(!failure.text.includes('sensitive fixture'));

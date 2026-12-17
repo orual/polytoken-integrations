@@ -36,6 +36,7 @@ export function activate(context: vscode.ExtensionContext) {
       viewType, `Polytoken · ${session.id}`, vscode.ViewColumn.Active,
     );
     const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree, draft);
+    tree.activity.track(session.id, panel);
     panels.set(session.id, { panel, conversation });
     const trackFocus = () => {
       if (!panel.active) return;
