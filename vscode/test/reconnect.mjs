@@ -69,6 +69,23 @@ function panel(t, session) {
   return { messages, webview, conversation, draft, dir };
 }
 
+test('completion fades without losing unread activity or overriding a newer state', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const activity = new SidebarActivity(noop);
+  t.after(() => activity.dispose());
+  activity.update('first', 'completed', true);
+  activity.update('second', 'completed', true);
+  t.mock.timers.tick(20_000);
+  activity.update('first', 'completed');
+  activity.update('second', 'waiting');
+  t.mock.timers.tick(10_000);
+  activity.update('first', 'completed');
+  assert.deepEqual(activity.get('first'), { state: 'idle', unread: true });
+  assert.equal(activity.get('second').state, 'waiting');
+  activity.update('first', 'completed', true);
+  assert.equal(activity.get('first').state, 'completed');
+});
+
 test('background outcomes and input requests count once per session until focused', t => {
   const counts = [];
   const activity = new SidebarActivity((id, count) => counts.push(count));

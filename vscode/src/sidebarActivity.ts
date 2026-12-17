@@ -20,6 +20,7 @@ export function turnIndicator(outcome: unknown) {
 export class SidebarActivity {
   private readonly panels = new Map<string, vscode.WebviewPanel>();
   private readonly states = new Map<string, SessionIndicator>();
+  private readonly completions = new Map<string, NodeJS.Timeout>();
   private readonly unread = new Set<string>();
   private readonly summaries = new Map<string, ActivitySummary>();
   private timer?: NodeJS.Timeout;
@@ -36,6 +37,7 @@ export class SidebarActivity {
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
+    for (const timer of this.completions.values()) clearTimeout(timer);
     this.focus.dispose();
   }
 
@@ -52,8 +54,11 @@ export class SidebarActivity {
     if (vscode.window.state.focused && this.unread.delete(id)) this.changed(id, this.unread.size);
   }
 
-  get(id: string) {
-    return { state: this.states.get(id), unread: this.unread.has(id) };
+  get(id: string): { state?: SessionIndicator; unread: boolean } {
+    const state = this.states.get(id);
+    // Keep the underlying outcome so a repeated poll doesn't revive the checkmark.
+    const expired = state === "completed" && !this.completions.has(id);
+    return { state: expired ? "idle" : state, unread: this.unread.has(id) };
   }
 
   update(id: string, state: SessionIndicator, activity = false) {
@@ -61,7 +66,15 @@ export class SidebarActivity {
     const previous = this.states.get(id);
     const background = !this.panels.get(id)?.active || !vscode.window.state.focused;
     const unread = background && (activity || (state === "waiting" && previous !== state));
-    if (previous === state && (!unread || this.unread.has(id))) return;
+    if (previous === state && !activity) return;
+    clearTimeout(this.completions.get(id));
+    this.completions.delete(id);
+    if (state === "completed") {
+      this.completions.set(id, setTimeout(() => {
+        this.completions.delete(id);
+        this.changed(id, this.unread.size);
+      }, 30_000));
+    }
     this.states.set(id, state);
     if (unread) this.unread.add(id);
     this.changed(id, this.unread.size);
@@ -73,6 +86,8 @@ export class SidebarActivity {
     const live = new Set(rows.map(row => row.sessionId));
     for (const id of this.states.keys()) {
       if (live.has(id) || this.panels.has(id)) continue;
+      clearTimeout(this.completions.get(id));
+      this.completions.delete(id);
       this.states.delete(id);
       this.summaries.delete(id);
       if (this.unread.delete(id)) this.changed(id, this.unread.size);

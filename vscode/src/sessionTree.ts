@@ -214,8 +214,8 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
     }
     if ("sessions" in node) {
       const starred = node.kind === "starred";
-      const label = starred ? "Starred" : "Older sessions";
-      const item = new vscode.TreeItem(`${label} (${node.sessions.length})`, starred ? Expanded : Collapsed);
+      const label = starred ? "Starred" : `Older sessions (${node.sessions.length})`;
+      const item = new vscode.TreeItem(label, starred ? Expanded : Collapsed);
       item.id = `${node.kind}:${node.parent?.folder.uri ?? "flat"}`;
       if (!starred) item.tooltip = "Inactive sessions last updated more than a week ago";
       return item;
@@ -239,7 +239,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
         ? basename(node.projectPath) : undefined;
       const { state, unread } = this.activity.get(node.sessionId);
       const label = state && indicators[state][0];
-      const status = state === "idle" && !unread ? undefined : label;
+      const status = state === "idle" ? undefined : label;
       item.description = [unread ? `● ${status ?? "Unread"}` : status, project, age(node.updatedAt)].filter(Boolean).join(" · ");
       item.tooltip = [unread ? "Unread" : "", label, node.description].filter(Boolean).join(" · ") +
         `\n${this.directories.get(node.sessionId) ?? node.projectPath}`;

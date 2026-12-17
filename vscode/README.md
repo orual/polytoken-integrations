@@ -35,7 +35,8 @@ Each new conversation gets a separate daemon and editor tab, even when you
 use the same model. Drag a tab into another editor group to work side by side.
 
 The sidebar shows **Working**, **Needs input**, **Completed**, or **Failed**
-beside live conversations. A dot marks unread activity, and the Polytoken
+beside live conversations. **Completed** returns to the default icon after
+30 seconds. A dot marks unread activity, and the Polytoken
 icon counts unread sessions in this window. Focus a conversation to clear
 its dot. **Needs input** stays until the request is resolved.
 
