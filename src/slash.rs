@@ -5,6 +5,7 @@ use agent_client_protocol::{
     v1::{ConnectionTo, schema as acp},
 };
 use anyhow::{Context, Result, bail, ensure};
+use polytoken_core::commands::{self, RewindTarget};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -489,7 +490,7 @@ async fn rewind(session: &crate::Session<'_>, args: &str) -> Result<String> {
     if !confirmed(session, &question).await? {
         return Ok("Rewind cancelled.".into());
     }
-    polytoken_core::commands::rewind(session.daemon, &target).await?;
+    commands::rewind(session.daemon, RewindTarget::Prompt(&target)).await?;
     Ok("Polytoken rewound. Reload this thread to refresh the editor transcript.".into())
 }
 

@@ -292,11 +292,17 @@ if (process.argv[2] === '--host') {
         const next = await other.nextEvent();
         assert.ok(next);
       }
-      await assert.rejects(other.rewind(id, before.historyRevision), /history changed/);
+      const point = target.rewind;
+      await assert.rejects(other.rewind(point, before.historyRevision), /history changed/);
+      await other.setSetting('model', 'second');
+      assert.equal(JSON.parse(await other.settings()).model.value, 'second');
       const current = JSON.parse(await other.snapshot());
       assert.ok(current.history.some(item => item.type === 'user' && item.prompt_id === id));
-      await other.rewind(id, current.historyRevision);
+      await other.rewind(point, current.historyRevision);
       const rewound = JSON.parse(await other.snapshot());
+      const restoredSettings = JSON.parse(await other.settings());
+      assert.equal(restoredSettings.model.value, 'mocktest');
+      assert.equal(restoredSettings.reasoning, undefined);
       assert.ok(!rewound.history.some(item => item.prompt_id === id));
       assert.ok(rewound.history.some(item => item.type === 'user' && item.prompt_id === planning));
       assert.equal(await readFile(path.resolve(process.argv[4], '../approval.txt'), 'utf8'), 'approved\n');
@@ -318,6 +324,32 @@ if (process.argv[2] === '--host') {
       const marker = compacted.messages.find(message => message.id === `compaction:${compactId}`);
       assert.equal(marker?.kind, 'compaction');
       assert.ok(marker.summary?.includes(answer));
+      const historySnapshot = async () => JSON.parse(await other.snapshot());
+      async function rewindBoundary(type) {
+        const prior = await historySnapshot();
+        const boundary = prior.history.findLast(item => item.type === type);
+        assert.ok(boundary, `Missing ${type}`);
+        const entries = sessionFromNative(prior, { id: other.id, projectPath: process.argv[4] }).messages;
+        const target = type === 'facet_switch' ? entries.findLast(entry => entry.kind === 'notice' && entry.text.startsWith('Facet:')) :
+          entries.find(entry => entry.rewind?.itemId === boundary.item_id);
+        assert.ok(target, `Missing ${type} action`);
+        const index = prior.history.findIndex(item => item.item_id === target.rewind.itemId);
+        assert.ok(index > 0);
+        await other.rewind(target.rewind, prior.historyRevision);
+        const after = await historySnapshot();
+        assert.deepEqual(after.history.slice(0, index).map(item => item.type),
+          prior.history.slice(0, index).map(item => item.type));
+        assert.notEqual(after.history[index]?.type, prior.history[index].type);
+      }
+      await rewindBoundary('compaction_fencepost');
+      await other.command('clear', '');
+      await rewindBoundary('context_cleared');
+      await other.setSetting('facet', 'plan');
+      await rewindBoundary('facet_switch');
+      assert.equal(JSON.parse(await other.settings()).facet.value, 'execute');
+      assert.deepEqual((await historySnapshot()).history.map(item => item.type), rewound.history.map(item => item.type));
+      await rewindBoundary('facet_switch');
+      assert.equal(JSON.parse(await other.settings()).facet.value, 'plan');
       const { providerNotice } = createRequire(import.meta.url)('../dist/provider.js');
       const rejected = await other.prompt('exercise provider rejection');
       const failures = new Map();
@@ -336,6 +368,35 @@ if (process.argv[2] === '--host') {
       const failure = failed.messages.findLast(message => message.kind === 'failure');
       assert.match(failure?.text, /authentication|401/i);
       assert.ok(!failure.text.includes('sensitive fixture'));
+      const prior = await historySnapshot();
+      const ask = prior.history.find(item => item.blocks?.some(block => block.name === 'ask_user_question'));
+      const callId = ask.blocks.find(block => block.name === 'ask_user_question').id;
+      await assert.rejects(other.rewind({ itemId: ask.item_id, callId: 'wrong' }, prior.historyRevision), /Unknown question/);
+      const askTool = failed.messages.find(entry => entry.rewind?.callId === callId);
+      assert.equal(askTool.brief, 'Choose one');
+      await other.rewind(askTool.rewind, prior.historyRevision);
+      const question = await deadline((async () => {
+        for (;;) {
+          const { event } = JSON.parse(await other.nextEvent());
+          if (event.type === 'ask_user_question') return event;
+          assert.notEqual(event.type, 'session_idle', 'model did not re-ask the question');
+        }
+      })(), 're-asked question');
+      assert.equal(question.payload.questions[0].question, 'Choose one');
+      await approvals.refresh();
+      await approvals.respond(question.interrogative_id, { kind: 'ask_user_question_answers', answers: [
+        { question_id: 'direction', selected_option_ids: ['b'] },
+        { question_id: 'notes', free_text: 'Revised answer' },
+      ] });
+      while ((await historySnapshot()).turnInFlight) assert.ok(await other.nextEvent());
+      const replay = await historySnapshot();
+      assert.ok(JSON.stringify(replay.history).includes('Revised answer'));
+      const replayed = sessionFromNative(replay, { id: other.id, projectPath: process.argv[4] }).messages;
+      const disclosure = replayed.findIndex(entry => entry.kind === 'notice' && entry.text.includes('Rewound'));
+      assert.ok(disclosure >= 0);
+      assert.equal(replayed[disclosure].rewind, undefined);
+      assert.ok(!replayed.slice(disclosure).some(entry => entry.kind === 'user'));
+      assert.ok(replayed.slice(disclosure).some(entry => entry.rewind?.callId === 'reasked'));
       const detached = other.nextEvent();
       other.detach();
       await detached;
@@ -464,6 +525,12 @@ if (process.argv[2] === '--host') {
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body);
       const tools = payload.tools ?? [];
+      const directive = payload.messages.at(-1)?.content?.[0]?.text;
+      if (directive?.includes('Re-ask that exact question') && tools.some(tool => tool.name === 'ask_user_question')) {
+        const input = JSON.parse(directive.split('\n\n')[1]);
+        response(res, { name: 'ask_user_question', id: 'reasked', input });
+        return;
+      }
       if (JSON.stringify(payload.messages).includes('exercise provider rejection')) {
         res.writeHead(401, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'sensitive fixture' } }));

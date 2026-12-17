@@ -313,34 +313,47 @@ export class Conversation {
     }
   }
 
-  private async rewind(promptId?: string) {
+  private async rewind(request?: string | Extract<WebviewMessage, { type: "rewind" }>) {
     if (this.rewinding || this.closed || this.disconnected) return;
     const snapshot = this.snapshot;
     if (!snapshot || snapshot.status !== "idle") throw new Error("Wait for the turn to finish before rewinding.");
     if (!snapshot.historyRevision) throw new Error("Refresh the session before rewinding.");
+    if (typeof request === "object" && request.revision !== snapshot.historyRevision) {
+      throw new Error("Session history changed. Select the rewind point again.");
+    }
     const choices = snapshot.messages.flatMap(message => {
-      if (message.kind !== "user" || !message.promptId) return [];
+      if (!("rewind" in message) || !message.rewind) return [];
+      const label = message.kind === "tool" ? `Re-ask: ${message.brief || "Question"}` :
+        message.kind === "compaction" ? `Compaction: ${message.summary || "Context compacted"}` :
+        message.text || "(image prompt)";
       return [{
-        label: message.text.trim().replace(/\s+/g, " ").slice(0, 140) || "(empty prompt)",
+        label: label.trim().replace(/\s+/g, " ").slice(0, 140),
         description: message.timestamp ? new Date(message.timestamp).toLocaleString() : undefined,
-        promptId: message.promptId, text: message.text,
+        messageId: message.id, point: message.rewind,
+        promptId: message.kind === "user" ? message.promptId : undefined,
+        text: message.kind === "user" ? message.text : undefined,
       }];
     }).reverse();
     if (!choices.length) throw new Error("Nothing to rewind to.");
     this.rewinding = true;
     try {
-      const target = promptId ? choices.find(choice => choice.promptId === promptId)
-        : await vscode.window.showQuickPick(choices, { title: "Rewind conversation", placeHolder: "Select a prompt" });
+      const target = typeof request === "string" ? choices.find(choice => choice.promptId === request)
+        : request ? choices.find(choice => choice.messageId === request.messageId)
+        : await vscode.window.showQuickPick(choices, { title: "Rewind conversation", placeHolder: "Select a prompt, context change, facet switch, or question" });
       if (!target) {
-        if (promptId) throw new Error("That prompt is no longer available.");
+        if (request) throw new Error("That rewind point is no longer available.");
         return;
       }
-      const answer = await vscode.window.showWarningMessage("Rewind to this prompt?", {
+      const action = target.point.callId ? "Rewind and Re-ask" : "Rewind";
+      const answer = await vscode.window.showWarningMessage(`${action}?`, {
         modal: true,
-        detail: `${target.label}\n\nRestore the conversation, todos, and flags to just before this prompt. Files stay unchanged.`,
-      }, "Rewind");
-      if (answer !== "Rewind" || this.closed || this.disconnected) return;
-      await this.session.rewind(target.promptId, snapshot.historyRevision);
+        detail: `${target.label}\n\n` +
+          (target.point.batch ? `This discards the entire tool batch: ${target.point.batch}.\n\n` : "") +
+          "Restore the conversation, todos, and flags to just before this point for all clients. Later history is discarded. Files stay unchanged." +
+          (target.point.callId ? " Polytoken will ask the model to repeat the original question." : ""),
+      }, action);
+      if (answer !== action || this.closed || this.disconnected) return;
+      await this.session.rewind(target.point, snapshot.historyRevision);
       this.send({ type: "rewound", text: target.text });
     } finally {
       this.rewinding = false;
@@ -439,8 +452,8 @@ export class Conversation {
         return;
       }
       case "rewind":
-        if (message.promptId !== undefined && (typeof message.promptId !== "string" || !message.promptId)) return;
-        await this.rewind(message.promptId);
+        if (typeof message.messageId !== "string" || typeof message.revision !== "string") return;
+        await this.rewind(message);
         return this.reload();
       case "highlight": {
         const { id, language, source } = message;

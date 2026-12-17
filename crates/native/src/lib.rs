@@ -4,6 +4,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+use polytoken_core::commands::RewindTarget;
 use polytoken_core::{Daemon, Launch};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -23,6 +24,12 @@ pub async fn highlight(language: String, source: String) -> Result<String> {
     })
     .await
     .map_err(js_error)?
+}
+
+#[napi(object)]
+pub struct RewindPoint {
+    pub item_id: String,
+    pub call_id: Option<String>,
 }
 
 #[napi(object)]
@@ -347,7 +354,7 @@ impl Session {
     }
 
     #[napi]
-    pub async fn rewind(&self, prompt_id: String, history_revision: String) -> Result<()> {
+    pub async fn rewind(&self, point: RewindPoint, history_revision: String) -> Result<()> {
         self.ensure_attached()?;
         let idle = self.daemon.idle_snapshot().await.map_err(js_error)?;
         if idle.is_none() {
@@ -358,19 +365,19 @@ impl Session {
         let pages = polytoken_core::history::snapshot_pages(&self.daemon, &self.id)
             .await
             .map_err(js_error)?;
-        if pages.revision.map(|revision| revision.to_string()) != Some(history_revision)
-            || !pages.items.iter().any(|item| {
-                item["type"] == "user"
-                    && (item["kind"].is_null() || item["kind"] == "human")
-                    && item["prompt_id"] == prompt_id
-            })
-        {
+        if pages.revision.map(|revision| revision.to_string()) != Some(history_revision) {
             return Err(Error::from_reason(
-                "Session history changed. Select the prompt again.",
+                "Session history changed. Select the rewind point again.",
             ));
         }
+        let item = pages
+            .items
+            .iter()
+            .find(|item| item["item_id"] == point.item_id)
+            .ok_or_else(|| Error::from_reason("Unknown rewind point"))?;
+        let target = rewind_target(item, point.call_id.as_deref())?;
         self.ensure_attached()?;
-        polytoken_core::commands::rewind(&self.daemon, &prompt_id)
+        polytoken_core::commands::rewind(&self.daemon, target)
             .await
             .map_err(js_error)
     }
@@ -584,6 +591,56 @@ fn project_result(result: &mut Value, calls: &HashMap<String, String>) {
     }
     if let Some(search) = search {
         result["search"] = search;
+    }
+}
+
+fn rewind_target<'a>(item: &'a Value, call_id: Option<&'a str>) -> Result<RewindTarget<'a>> {
+    // The daemon retains the indexed raw record. Projected offsets can skip internal records.
+    let index = item["raw_history_index"]
+        .as_u64()
+        .and_then(|index| index.checked_sub(1));
+    match (item["type"].as_str(), index, call_id) {
+        (Some("user"), _, None) if item["kind"].is_null() || item["kind"] == "human" => {
+            item["prompt_id"]
+                .as_str()
+                .map(RewindTarget::Prompt)
+                .ok_or_else(|| Error::from_reason("Missing prompt ID"))
+        }
+        (
+            Some(
+                "compaction_fencepost"
+                | "native_compaction_boundary_v1"
+                | "context_cleared"
+                | "facet_switch",
+            ),
+            Some(index),
+            None,
+        ) => Ok(RewindTarget::Boundary(index)),
+        (Some("model_switch" | "model_switch_v1" | "model_switch_v2"), Some(index), None)
+            if item["facet_to"].is_string() && item["facet_from"] != item["facet_to"] =>
+        {
+            Ok(RewindTarget::Boundary(index))
+        }
+        (Some("assistant"), Some(index), call_id) => {
+            let mut tools = item["blocks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "tool_use");
+            if let Some(call_id) = call_id {
+                if !tools
+                    .any(|block| block["name"] == "ask_user_question" && block["id"] == call_id)
+                {
+                    return Err(Error::from_reason("Unknown question"));
+                }
+                Ok(RewindTarget::Question { index, call_id })
+            } else if tools.next().is_some() {
+                Ok(RewindTarget::Boundary(index))
+            } else {
+                Err(Error::from_reason("Missing tool batch"))
+            }
+        }
+        _ => Err(Error::from_reason("Unsupported rewind point")),
     }
 }
 

@@ -48,8 +48,20 @@ impl Snapshot {
                 && sync["catalog_revision"] == catalog["catalog_revision"]
             {
                 let state = daemon.get("/state").await?;
+                // After a rewind, /sync can still describe the discarded model selection.
+                // Keep the model, effort and explicit options together for subsequent edits.
+                let selections = &mut sync["selections"];
                 if let Some(active) = state["active_facet"].as_str() {
-                    sync["selections"]["facet"] = json!(active);
+                    selections["facet"] = json!(active);
+                }
+                if let Some(model) = state["active_model"].as_str() {
+                    selections["model"] = json!(model);
+                    if let Some(effort) = state.get("active_reasoning_effort") {
+                        selections["effort"] = effort.clone();
+                    }
+                    if let Some(assignments) = state["model_options"].get("assignments") {
+                        selections["request_options"]["assignments"] = assignments.clone();
+                    }
                 }
                 return Ok(Self { sync, catalog });
             }

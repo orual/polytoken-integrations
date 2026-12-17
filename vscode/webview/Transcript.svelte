@@ -9,7 +9,7 @@
   let { messages, streaming, openFile, githubId, model, models, rewind, autoHideThoughts, promptImages }: {
     promptImages?: Record<string, string[]>;
     autoHideThoughts: AutoHideThoughts;
-    rewind?: (promptId: string) => void;
+    rewind?: (messageId: string) => void;
     model?: string;
     models?: { value: string; label: string }[];
     githubId?: string;
@@ -50,6 +50,21 @@
   {/if}
 {/snippet}
 
+{#snippet rewindButton(message: TranscriptEntry)}
+  {#if rewind && "rewind" in message && message.rewind}
+    {@const label = message.rewind.callId ? "Rewind and re-ask this question" :
+      message.kind === "user" ? "Rewind to this prompt" : "Rewind to before this change"}
+    <button class="rewind" title={label} aria-label={label} onclick={event => {
+      event.preventDefault();
+      rewind?.(message.id);
+    }}>
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 2v4h4M2 6a6 6 0 1 1 .6 5M8 4.5V8l2.5 1.5"/>
+      </svg>
+    </button>
+  {/if}
+{/snippet}
+
 <div class="messages" aria-label="Transcript">
   {#each messages as message (message.id)}
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
@@ -68,6 +83,7 @@
           {#if message.summary}<span class="tool-status">{message.summary}</span>{/if}
           {#if message.status !== "Completed"}<span class="tool-status">{message.status}</span>{/if}
           <span class="chevron" aria-hidden="true">›</span>
+          {@render rewindButton(message)}
         </summary>
         {#if message.diff}
           <Diff diff={message.diff} {openFile} />
@@ -91,16 +107,16 @@
       {@const label = message.agent ? `Context compacted · ${message.agent}` : "Context compacted"}
       {#if message.summary}
         <details class="compaction">
-          <summary class="notice" title={timestamp}>{label}<span class="chevron" aria-hidden="true">›</span></summary>
+          <summary class="notice" title={timestamp}>{label}<span class="chevron" aria-hidden="true">›</span>{@render rewindButton(message)}</summary>
           <div class="summary"><Markdown text={message.summary} /></div>
         </details>
       {:else}
-        <div class="notice" title={timestamp}>{label}</div>
+        <div class="notice" title={timestamp}>{label}{@render rewindButton(message)}</div>
       {/if}
     {:else if message.kind === "failure"}
       <div class="failure" title={timestamp} role="alert">{message.text}</div>
     {:else if message.kind === "notice"}
-      <div class="notice" title={timestamp}>{message.text}</div>
+      <div class="notice" title={timestamp}>{message.text}{@render rewindButton(message)}</div>
     {:else}
       <article class="message" aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
         {#if message.kind === "user"}
@@ -113,14 +129,7 @@
           {@render agentAvatar(message.model ?? model)}
           <Markdown text={message.text} />
         {/if}
-        {#if rewind && message.kind === "user" && message.promptId}
-          {@const promptId = message.promptId}
-          <button class="rewind" title="Rewind to this prompt" aria-label="Rewind to this prompt" onclick={() => rewind?.(promptId)}>
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 2v4h4M2 6a6 6 0 1 1 .6 5M8 4.5V8l2.5 1.5"/>
-            </svg>
-          </button>
-        {/if}
+        {@render rewindButton(message)}
       </article>
     {/if}
   {/each}
@@ -171,8 +180,9 @@
   .provider[data-provider="fireworks"] { mask-image: url("../media/fireworks.svg"); }
   .provider[data-provider="together"] { mask-image: url("../media/together.svg"); }
   .prompt-text { white-space: pre-wrap; }
-  .message:has(.rewind) { position: relative; padding-right: 26px; }
+  :is(.message, .notice, summary):has(> .rewind) { position: relative; padding-right: 26px; }
+  :is(.notice, summary) > .rewind { top: calc(50% - 11px); }
   .rewind { display: grid; place-items: center; position: absolute; top: 7px; right: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground, #aaa); opacity: 0; }
-  .message:hover .rewind, .rewind:focus-visible { opacity: 1; }
+  :is(.message, .notice, summary):hover > .rewind, .rewind:focus-visible { opacity: 1; }
   .rewind:hover { background: var(--vscode-toolbar-hoverBackground, #5555); color: var(--vscode-foreground); }
 </style>

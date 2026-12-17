@@ -21,7 +21,7 @@ const catalogue = {
   title: "Set a title or remove the override",
   "star-session": "Toggle session retention",
   compact: "Summarize context with optional guidance",
-  rewind: "Rewind conversation",
+  rewind: "Rewind to a prompt or context change, or re-ask a question",
   clear: "Clear working context, keeping session history",
   "bg-shell": "Move the running shell command to the background",
   "reset-shell": "Reset the shell environment",

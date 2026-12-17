@@ -3,6 +3,7 @@ import { providerNotice, type ProviderNotice } from "./provider";
 import type { Pending } from "./permissions";
 import type { Excerpt } from "./selection";
 import type { Settings } from "./commands";
+import type { RewindPoint as NativeRewindPoint } from "../native";
 import { inputDiff, patchDiff, previewDiff, type DiffView } from "./diff";
 
 export type SessionStatus = "connecting" | "idle" | "busy" | "disconnected";
@@ -18,7 +19,9 @@ export interface InputQueue {
 }
 
 export interface ToolLocation { path: string; line?: number }
+type RewindPoint = NativeRewindPoint & { batch?: string };
 export interface ToolEntry {
+  rewind?: RewindPoint;
   id: string;
   kind: "tool";
   title: string;
@@ -37,10 +40,10 @@ export interface ToolEntry {
 export type TranscriptEntry =
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string }
-  | { id: string; kind: "user" | "assistant"; text: string; timestamp?: string; model?: string; promptId?: string }
-  | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string }
+  | { id: string; kind: "user" | "assistant"; text: string; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
+  | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string; rewind?: RewindPoint }
   | ToolEntry
-  | { id: string; kind: "notice"; text: string; timestamp?: string };
+  | { id: string; kind: "notice"; text: string; timestamp?: string; rewind?: RewindPoint };
 
 export interface ReferenceModel {
   label: string;
@@ -89,7 +92,7 @@ export type HostMessage =
   | { type: "thoughtSettings"; mode: AutoHideThoughts }
   | { type: "showActivity" }
   | { type: "compaction"; text: string; active: boolean; id?: string }
-  | { type: "rewound"; text: string }
+  | { type: "rewound"; text?: string }
   | { type: "avatar"; githubId?: string }
   | { type: "diffTotals"; base: string; totals?: { added: number; removed: number } }
   | { type: "fileNotes"; count: number; submitting: boolean }
@@ -105,7 +108,7 @@ export type HostMessage =
 
 export type WebviewMessage =
   | { type: "searchFiles"; query: string }
-  | { type: "rewind"; promptId?: string }
+  | { type: "rewind"; messageId: string; revision: string }
   | { type: "sendNotes" }
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
@@ -170,7 +173,7 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
   if (value.type === "compaction" && typeof value.text === "string" && typeof value.active === "boolean" && optionalString(value.id)) {
     return { type: "compaction", text: value.text, active: value.active, id: value.id as string | undefined };
   }
-  if (value.type === "rewound" && typeof value.text === "string") return { type: "rewound", text: value.text };
+  if (value.type === "rewound" && optionalString(value.text)) return { type: "rewound", text: value.text as string | undefined };
   if (value.type === "avatar") {
     const githubId = typeof value.githubId === "string" && /^\d+$/.test(value.githubId) ? value.githubId : undefined;
     return { type: "avatar", githubId };
@@ -248,6 +251,9 @@ function toolEntry(id: string, name: string, value: unknown, timestamp?: string)
   let brief: string | undefined;
   if (name === "subagent") {
     brief = [input.name, input.subagent_type].filter(Boolean).join(" · ");
+  } else if (name === "ask_user_question" && Array.isArray(input.questions)) {
+    const first = input.questions[0]?.question;
+    if (typeof first === "string") brief = first;
   } else if (name === "glob" || name === "grep") {
     brief = [input.pattern, input.path].filter(Boolean).join(" in ");
   } else if (name === "flag_important") {
@@ -312,6 +318,7 @@ export function spawnSelection(item: unknown) {
 export function transcript(history: unknown[], failures?: ReadonlyMap<string, string>): TranscriptEntry[] {
   const messages: TranscriptEntry[] = [];
   const tools = new Map<string, ToolEntry>();
+  let batch: RewindPoint | undefined;
   const spawns = new Map<string, NonNullable<ReturnType<typeof spawnSelection>>>();
   for (const item of history) {
     const spawn = spawnSelection(item);
@@ -326,7 +333,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
     if (Array.isArray(value)) return value.map(text).filter(Boolean).join("\n");
     return "";
   }
-  function blocks(items: unknown[], prefix: string, durations: unknown, timestamp?: string) {
+  function blocks(items: unknown[], prefix: string, durations: unknown, timestamp?: string, point?: RewindPoint) {
     let run = 0;
     let thought: Extract<TranscriptEntry, { kind: "thought" }> | undefined;
     items.forEach((block, i) => {
@@ -350,6 +357,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         if (content) messages.push({ id: `${prefix}:${i}`, kind: "assistant", text: content, timestamp, model });
       } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         const tool = toolEntry(`${prefix}:${i}`, block.name, block.input, timestamp);
+        if (point && block.name === "ask_user_question") tool.rewind = { ...point, callId: block.id, batch: batch?.batch };
         tools.set(block.id, tool);
         messages.push(tool);
       } else if (block.type === "tool_result") {
@@ -408,28 +416,37 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   }
   history.forEach((item, i) => {
     if (!record(item)) return;
+    const point = typeof item.item_id === "string" ? { itemId: item.item_id } : undefined;
+    // A marker inside a tool batch (e.g. handoff_plan) cannot split the call from its result.
+    const boundary = tools.size ? batch : point;
     const timestamp = typeof item.emitted_at === "string" ? item.emitted_at : undefined;
-    function transition(label: string, from: unknown, to: unknown) {
+    function transition(label: string, from: unknown, to: unknown, rewind?: RewindPoint) {
       if (typeof to !== "string" || !to || from === to) return;
       const change = typeof from === "string" && from ? `${from} → ${to}` : to;
       const text = `${label}: ${change}`;
       const previous = messages.at(-1);
-      if (previous?.kind === "notice" && previous.text === text) return;
-      messages.push({ kind: "notice", id: `history:${i}:${label}`, text, timestamp });
+      if (previous?.kind === "notice" && previous.text === text) {
+        previous.rewind ??= rewind;
+        return;
+      }
+      messages.push({ kind: "notice", id: `history:${i}:${label}`, text, timestamp, rewind });
     }
     if (item.type === "compaction_fencepost" || item.type === "native_compaction_boundary_v1" || item.type === "subagent_compaction_notice") {
       const data = item.type === "native_compaction_boundary_v1" && record(item.boundary) ? item.boundary : item;
       if (typeof data.compaction_id !== "string") return;
       messages.push({
         id: `compaction:${data.compaction_id}`, kind: "compaction",
+        rewind: item.type === "subagent_compaction_notice" ? undefined : boundary,
         timestamp: typeof data.emitted_at === "string" ? data.emitted_at : timestamp,
         summary: typeof data.summary === "string" ? data.summary : undefined,
         agent: typeof data.subagent_handle === "string" ? data.subagent_handle : undefined,
       });
     } else if (item.type === "facet_switch") {
-      transition("Facet", item.from_facet, item.to_facet);
+      transition("Facet", item.from_facet, item.to_facet, boundary);
+    } else if (item.type === "rewind_reask_disclosure_v1") {
+      messages.push({ kind: "notice", id: `history:${i}`, text: "Rewound to question", timestamp });
     } else if (item.type === "context_cleared") {
-      messages.push({ kind: "notice", id: `history:${i}`, text: "Context cleared", timestamp });
+      messages.push({ kind: "notice", id: `history:${i}`, text: "Context cleared", timestamp, rewind: boundary });
     } else if (item.type === "model_switch" || item.type === "model_switch_v1" || item.type === "model_switch_v2") {
       const selection = item.type === "model_switch" ? item : item.selection;
       if (!record(selection)) return;
@@ -441,12 +458,21 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       sawSwitch = true;
       model = typeof selection.to_model === "string" ? selection.to_model : undefined;
       transition("Model", selection.from_model, model);
-      transition("Facet", item.facet_from, item.facet_to);
+      // A facet change can emit model selection and routing records before facet_switch.
+      // Keep the first record's target when the two notices coalesce.
+      transition("Facet", item.facet_from, item.facet_to, boundary);
     } else if (item.type === "user" && (item.kind === undefined || item.kind === null || item.kind === "human") && typeof item.content === "string") {
+      // The daemon records its re-ask directive as a human turn immediately after the disclosure.
+      const previous = history[i - 1];
+      if (record(previous) && previous.type === "rewind_reask_disclosure_v1" &&
+          item.content.startsWith("The user rewound the session to your earlier ask_user_question call,")) return;
       messages.push({ id: `history:${i}`, kind: "user", text: item.content, timestamp,
+        rewind: item.prompt_id ? point : undefined,
         promptId: typeof item.prompt_id === "string" ? item.prompt_id : undefined });
     } else if (item.type === "assistant" && item.harness_generated !== true && Array.isArray(item.blocks)) {
-      blocks(item.blocks, `history:${i}`, item.thinking_run_durations, timestamp);
+      const calls = item.blocks.filter(block => block?.type === "tool_use").map(block => block.name);
+      batch = point && calls.length ? { ...point, batch: calls.join(", ") } : undefined;
+      blocks(item.blocks, `history:${i}`, item.thinking_run_durations, timestamp, point);
     } else if (item.type === "turn_outcome_v1" && item.outcome !== "completed") {
       for (const tool of tools.values()) tool.status = "Interrupted";
       tools.clear();

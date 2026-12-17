@@ -8,17 +8,23 @@ use serde_json::{Value, json};
 
 use crate::Daemon;
 
-/// Discard the selected prompt and later session state, leaving files untouched.
-pub async fn rewind(daemon: &Daemon, prompt_id: &str) -> Result<()> {
-    daemon
-        .configure(
-            "/rewind",
-            json!({
-                "to_prompt_id": prompt_id,
-                "domains": ["conversation", "todos", "flags"]
-            }),
-        )
-        .await?;
+pub enum RewindTarget<'a> {
+    Prompt(&'a str),
+    Boundary(u64),
+    Question { index: u64, call_id: &'a str },
+}
+
+pub async fn rewind(daemon: &Daemon, target: RewindTarget<'_>) -> Result<()> {
+    let mut body = json!({"domains": ["conversation", "todos", "flags"]});
+    match target {
+        RewindTarget::Prompt(id) => body["to_prompt_id"] = json!(id),
+        RewindTarget::Boundary(index) => body["to_message_index"] = json!(index),
+        RewindTarget::Question { index, call_id } => {
+            body["to_message_index"] = json!(index);
+            body["reask_question"] = json!({"call_id": call_id});
+        }
+    }
+    daemon.configure("/rewind", body).await?;
     Ok(())
 }
 

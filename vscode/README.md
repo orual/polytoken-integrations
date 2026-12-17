@@ -216,12 +216,19 @@ the agent to read them. The sidebar and editors work independently of Chat.
 
 ### Rewind conversation
 
-Click the rewind icon beside one of your prompts, or type `/rewind` to
-choose a prompt. Once you confirm, Polytoken restores the conversation,
-todos, and flags to just before that prompt for all attached clients.
-**Files on disk stay unchanged.** The prompt returns to the composer for
-editing without being sent. Use **Restore draft** to recover any text you
-had already typed. Wait for the current turn to finish before rewinding.
+When the session is idle, type `/rewind` or hover over a prompt, compaction,
+context clear, facet switch, or `ask_user_question` call and click the rewind
+icon. After confirmation, Polytoken discards that step and later history for
+all attached clients. If the step falls inside a tool batch, the confirmation
+lists the calls that will be discarded together. Polytoken restores the
+conversation, todos, and flags.
+**Files on disk stay unchanged.**
+
+Rewinding a prompt puts its text in the composer without sending it. Use
+**Restore draft** to recover text you had already typed. Other rewind points
+leave the draft alone. **Rewind and Re-ask** asks the model to repeat the
+original question. When the model calls the tool again, you can answer it
+in the conversation.
 
 ### Slash commands
 

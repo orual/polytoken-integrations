@@ -143,14 +143,16 @@ test('replies before and after a model switch retain the model that wrote them',
 test('history keeps compactions and facet switches in order without exposing private prompt fields', () => {
   const entries = transcript([
     { type: 'user', content: 'first' },
-    { type: 'compaction_fencepost', compaction_id: 'first', summary: 'Summary', continuation_prompt: 'private' },
-    { type: 'facet_switch', from_facet: 'plan', to_facet: 'execute' },
+    { type: 'compaction_fencepost', item_id: 'raw:2', compaction_id: 'first', summary: 'Summary', continuation_prompt: 'private' },
+    { type: 'facet_switch', item_id: 'raw:3', from_facet: 'plan', to_facet: 'execute' },
     { type: 'model_switch_v2', selection: { from_model: 'same', to_model: 'same' }, facet_from: 'plan', facet_to: 'execute' },
-    { type: 'native_compaction_boundary_v1', boundary: { compaction_id: 'second', carriers: ['private'] } },
+    { type: 'native_compaction_boundary_v1', item_id: 'raw:6', boundary: { compaction_id: 'second', carriers: ['private'] } },
+    { type: 'subagent_compaction_notice', item_id: 'raw:7', subagent_handle: 'child', compaction_id: 'child' },
     { type: 'user', content: 'next' },
   ]);
   assert.deepEqual(entries.map(e => e.text ?? e.summary ?? e.id),
-    ['first', 'Summary', 'Facet: plan → execute', 'compaction:second', 'next']);
+    ['first', 'Summary', 'Facet: plan → execute', 'compaction:second', 'compaction:child', 'next']);
+  assert.deepEqual(entries.flatMap(entry => entry.rewind ? [entry.rewind.itemId] : []), ['raw:2', 'raw:3', 'raw:6']);
   assert.ok(!JSON.stringify(entries).includes('private'));
 });
 

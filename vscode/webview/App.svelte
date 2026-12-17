@@ -231,7 +231,7 @@
         childStream = [];
         sending = cancelling = false;
         submittedDraft = "";
-        editDraft(message.text);
+        if (message.text !== undefined) editDraft(message.text);
         return;
       }
       if (message.type === "avatar") {
@@ -392,8 +392,10 @@
           {:else if firstMessage}
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
+            {@const revision = session.historyRevision}
             <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages}
-              rewind={session.status === "idle" && !sending ? promptId => vscode.postMessage({ type: "rewind", promptId }) : undefined}
+              rewind={session.status === "idle" && revision && !sending
+                ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
             {#if compaction?.text}
               <div class="notice" role="status">{compaction.text}</div>
@@ -465,8 +467,12 @@
             openPlan={() => vscode.postMessage({ type: "openPlan", requestId: id })}
             onanswer={answer => {
               if (answering.includes(id)) return;
-              answering = [...answering, id];
-              vscode.postMessage({ type: "answer", id, answer });
+              try {
+                vscode.postMessage({ type: "answer", id, answer: $state.snapshot(answer) });
+                answering = [...answering, id];
+              } catch (reason) {
+                error = `Could not send answer: ${reason}`;
+              }
             }} />
         {/each}
         {#each pending.permissions as permission (permission.id)}
