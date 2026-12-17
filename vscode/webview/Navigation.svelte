@@ -2,15 +2,15 @@
   import { tick, untrack } from "svelte";
   import { findRanges, revealMatch } from "./transcriptFind";
 
-  let { viewport, away, pause, bottom }: {
+  let { viewport, away, pause, bottom, visible = $bindable(false) }: {
     viewport: HTMLElement;
+    visible: boolean;
     away: boolean;
     pause: () => void;
     bottom: () => void;
   } = $props();
 
   let input = $state<HTMLInputElement>();
-  let visible = $state(false);
   let query = $state("");
   let matches = $state.raw<Range[]>([]);
   let current = $state(0);

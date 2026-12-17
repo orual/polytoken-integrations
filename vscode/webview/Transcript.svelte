@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { AutoHideThoughts, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
+  import { SvelteSet } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
   import { visible } from "./highlight";
   import { toolText } from "./toolText";
@@ -9,7 +10,8 @@
   import UserAvatar from "./UserAvatar.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, autoHideThoughts, promptImages,
-    previews, previewAttachment, openAttachment }: {
+    previews, previewAttachment, openAttachment, searching = false }: {
+    searching?: boolean;
     previews?: Record<string, string>;
     previewAttachment?: (path: string) => void;
     openAttachment?: (path: string) => void;
@@ -25,6 +27,7 @@
     openFile: (file: ToolLocation) => void;
   } = $props();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
+  const expanded = new SvelteSet<string>();
   const avatarRows = $derived.by(() => {
     const rows = new Set<number>();
     let previous: number | undefined;
@@ -119,7 +122,12 @@
         <Terminal run={message} />
       </div>
     {:else if message.kind === "tool"}
-      <details class="tool" open={!!message.diff} class:failed={message.status === "Failed"}>
+      {@const hasDiff = !!message.diff}
+      <details class="tool" open={hasDiff} class:failed={message.status === "Failed"}
+        ontoggle={event => {
+          if (!hasDiff && event.currentTarget.open) expanded.add(message.id);
+          else expanded.delete(message.id);
+        }}>
         <summary title={timestamp} class:opening={avatarRows.has(index)}>
           {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
           <span class="tool-title">{message.title}</span>
@@ -135,20 +143,20 @@
         </summary>
         {#if message.diff}
           <Diff diff={message.diff} {openFile} />
-        {:else}
-        <div class="tool-detail">
-          {#each message.input as field}
-            <div class="field"><span>{field.label}</span><pre>{field.value}</pre></div>
-          {/each}
-          {#each message.locations as file}
-            <button class="location" onclick={() => openFile(file)}>
-              {file.path}{file.line ? `:${file.line}` : ""}
-            </button>
-          {/each}
-          {#if message.text}
-            <div class="result"><pre>{toolText(message.title, message.text)}</pre></div>
-          {/if}
-        </div>
+        {:else if expanded.has(message.id) || searching}
+          <div class="tool-detail">
+            {#each message.input as field}
+              <div class="field"><span>{field.label}</span><pre>{field.value}</pre></div>
+            {/each}
+            {#each message.locations as file}
+              <button class="location" onclick={() => openFile(file)}>
+                {file.path}{file.line ? `:${file.line}` : ""}
+              </button>
+            {/each}
+            {#if message.text}
+              <div class="result"><pre>{toolText(message.title, message.text)}</pre></div>
+            {/if}
+          </div>
         {/if}
       </details>
     {:else if message.kind === "compaction"}

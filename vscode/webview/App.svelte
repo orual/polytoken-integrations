@@ -98,6 +98,7 @@
   let answering = $state<string[]>([]);
   let pending = $state<Pending>({ permissions: [], decisions: [], needsTui: false });
   let transcript: HTMLElement = $state()!;
+  let searching = $state(false);
   let follow = $state(true);
   let viewportHeight = $state(0);
   let contentHeight = $state(0);
@@ -502,7 +503,7 @@
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
             {@const revision = session.historyRevision}
-            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages}
+            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages} {searching}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               rewind={session.status === "idle" && revision && !sending
@@ -534,7 +535,7 @@
           </div>
         </div>
         {#if session && !firstMessage && transcript}
-          <Navigation viewport={transcript} away={!follow && overflow > 0} pause={() => follow = false}
+          <Navigation viewport={transcript} bind:visible={searching} away={!follow && overflow > 0} pause={() => follow = false}
             bottom={() => { follow = true; transcript.scrollTop = transcript.scrollHeight; }} />
         {/if}
         {#if session && session.messages.length && overflow > 0 && ticks >= 2}
