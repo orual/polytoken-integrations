@@ -220,7 +220,18 @@
           {/if}</div>
         {:else}
           {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{:else}<span></span>{/if}
-          <Markdown text={message.text} />
+          {#if message.replyTo}
+            {@const reply = message.replyTo}
+            <div>
+              <button class="reply-link" title="Go to comment" onclick={event =>
+                event.currentTarget.closest(".messages")?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`)?.scrollIntoView({ block: "center" })}>
+                ↩ {reply.quote}
+              </button>
+              <Markdown text={message.text} />
+            </div>
+          {:else}
+            <Markdown text={message.text} />
+          {/if}
         {/if}
         {#if copy && text}
           <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(text)}>

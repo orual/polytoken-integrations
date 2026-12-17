@@ -1,0 +1,23 @@
+{
+  "name": "comment",
+  "version": "0.1.0",
+  "description": "Connect conversation replies to comments on code, diffs and messages.",
+  "capabilities": [],
+  "tools": [
+    {
+      "name": "reply",
+      "description": "Reply to one submitted comment on code, a diff or a message. Copy its comment_id exactly. The message is the user-visible reply; do not repeat it in the final answer. This does not resolve the comment.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "comment_id": { "type": "string", "description": "Identifier from the submitted comment." },
+          "message": { "type": "string", "description": "Reply in Markdown, up to 4096 characters." }
+        },
+        "required": ["comment_id", "message"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "config_schema": { "type": "object", "properties": {}, "additionalProperties": false },
+  "lifecycle": { "persist_across_clear": false }
+}

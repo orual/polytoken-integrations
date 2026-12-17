@@ -195,3 +195,13 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground, #999); 
 @media (max-width: 420px) {
   .topbar { gap: 4px; }
 }
+.reply-link {
+  background: transparent;
+  border: none;
+  color: var(--vscode-textLink-foreground);
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-left: 2px solid currentColor;
+  padding: 2px 8px;
+  margin-bottom: 5px;
+}

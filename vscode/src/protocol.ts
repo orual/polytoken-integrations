@@ -60,7 +60,7 @@ export type TranscriptEntry =
   | ShellEntry
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string; model?: string }
-  | { id: string; kind: "user" | "assistant"; text: string; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: string; rawIndex?: number; rewind?: RewindPoint }
+  | { id: string; kind: "user" | "assistant"; text: string; replyTo?: { id: string; quote: string; row: string }; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: string; rawIndex?: number; rewind?: RewindPoint }
   | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string; rewind?: RewindPoint }
   | ToolEntry
   | Notice;
@@ -317,6 +317,9 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
 function readable(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }
+
+export const commentTool = "plugin__comment__reply";
+export const commentPreamble = `Use ${commentTool} to respond to individual comments.\n\n`;
 
 function toolEntry(id: string, name: string, value: unknown, timestamp?: string): ToolEntry {
   const input = record(value) ? value : value == null ? {} : { value };
@@ -622,7 +625,30 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       else result(item);
     }
   });
-  return messages.map(message => message.kind === "tool" && message.title === "shell_exec" ? agentShellEntry(message) : message);
+  const comments = new Map<string, { id: string; quote: string; row: string }>();
+  return messages.map(message => {
+    if (message.kind === "user" && message.text.startsWith(commentPreamble)) {
+      for (const [, id, quote] of message.text.matchAll(/^Comment (c_[0-9a-f]{16}): (.+)$/gm)) {
+        comments.set(id, { id, quote, row: message.id });
+      }
+    }
+    if (message.kind !== "tool") return message;
+    if (message.title === "shell_exec") return agentShellEntry(message);
+    if (message.title === commentTool && message.status === "Completed") {
+      const id = message.input.find(field => field.label === "comment id")?.value;
+      const body = message.input.find(field => field.label === "message")?.value;
+      const replyTo = id && comments.get(id);
+      if (replyTo && body?.trim()) {
+        let receipt: unknown;
+        try { receipt = JSON.parse(message.text ?? ""); } catch { return message; }
+        if (record(receipt) && receipt.comment_id === id) {
+          return { kind: "assistant", id: message.id, text: body, replyTo,
+            model: message.model, timestamp: message.timestamp };
+        }
+      }
+    }
+    return message;
+  });
 }
 
 // Polytoken 0.10.3 can retain drained IDs in /sync across later turns. Live

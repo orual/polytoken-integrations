@@ -232,6 +232,13 @@ run **Polytoken: Submit File Review** from the Command Palette.
 Busy agents queue feedback. Plan comments stay with
 the plan and use the [plan review workflow](#questions-and-plan-review).
 
+If the destination tab is open and its active facet exposes
+`plugin__comment__reply`, the preview includes a comment ID for each note.
+The agent can use the optional `comment` plugin to reply beside the selection.
+Click the quote above a reply in the conversation to revisit the original
+message. The conversation retains replies across reloads. Editor comments
+last until you remove them or the extension host restarts.
+
 The picker prioritizes the last focused session for the file's workspace
 folder. Each reference includes the file path, range, and selected editor
 text, including unsaved changes. Check the destination before sending.

@@ -166,7 +166,7 @@
         { "command": "polytoken.addNote", "when": "commentController == polytoken.review", "group": "inline" }
       ],
       "comments/commentThread/title": [
-        { "command": "polytoken.removeFileNote", "when": "commentThread == polytoken.fileNote", "group": "inline" },
+        { "command": "polytoken.removeFileNote", "when": "commentThread == polytoken.fileNote || commentThread == polytoken.sentComment", "group": "inline" },
         { "command": "polytoken.removeNote", "when": "commentThread == polytoken.planNote", "group": "inline" }
       ],
       "view/title": [

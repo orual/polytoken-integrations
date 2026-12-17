@@ -59,7 +59,7 @@ function panel(t, session) {
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const conversation = new Conversation({}, { webview, visible: false, onDidChangeViewState: noop },
     '/project', session, noop, {}, { onDidChangeNotes: noop },
-    { onDidChangeTreeData: noop, statusFor: () => ({ count: 0, submitting: false }) },
+    { onDidChangeTreeData: noop, syncReplies: noop, statusFor: () => ({ count: 0, submitting: false }) },
     { directory: noop, activity: { update: noop } }, draft);
   t.after(async () => {
     conversation.dispose();

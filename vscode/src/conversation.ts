@@ -11,7 +11,7 @@ import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
 import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
@@ -373,6 +373,12 @@ export class Conversation {
     this.draft.attach(part);
     await this.saveDraft();
     this.sendContext();
+  }
+
+  async supportsCommentReplies() {
+    const { plan } = JSON.parse(await this.session.inspect("tools"));
+    return [plan?.full_schema, plan?.deferred_catalog].some(list =>
+      Array.isArray(list) && list.some(tool => tool?.name === commentTool));
   }
 
   async sendFeedback(content: string) {
@@ -1217,6 +1223,7 @@ export class Conversation {
 
   private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
     if (history !== null) {
+      this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages);
       this.historyTotal = history.length;
       const last = history.findLast((row: { type: string }) => row.type === "turn_outcome_v1" || row.type === "user");
       this.lastOutcome = turnIndicator(last?.superseded_by ? undefined : last?.outcome);

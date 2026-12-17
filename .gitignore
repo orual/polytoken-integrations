@@ -32,3 +32,4 @@ rustc-ice-*.txt
 /vscode/native/
 /vscode/*.vsix
 /vscode/LICENSE
+/plugins/comment/dist/

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
 import test from 'node:test';
 import { formatExcerpt } from '../dist/selection.js';
+import { transcript } from '../dist/protocol.js';
 
 const require = createRequire(import.meta.url);
 const commands = new Map();
@@ -17,6 +18,7 @@ const vscode = {
   },
   TreeItem: class { constructor(label) { this.label = label; } },
   CommentMode: { Preview: 0 },
+  MarkdownString: class { constructor(value) { this.value = value; } },
   CommentThreadCollapsibleState: { Collapsed: 0 },
   commands: { registerCommand(id, handler) { commands.set(id, handler); return disposable(); } },
   window: {
@@ -156,6 +158,44 @@ test('Send notes targets the current chat without picking a session and keeps no
   assert.deepEqual(deliveries.map(d => d.ref), [other]);
   assert.deepEqual(queue.status, { count: 0, submitting: false });
   queue.dispose();
+});
+
+test('comment plugin links successful replies to the submitted selection across replay and rewind', async () => {
+  let payload;
+  const queue = new ReviewQueue(async () => target, async (_, content) => {
+    payload = content;
+    return false;
+  }, async () => true);
+  const a = thread('/one/a.ts'), b = thread('/one/b.ts');
+  queue.add(a, excerpt('a.ts', '/one'), 'First question');
+  queue.add(b, excerpt('b.ts', '/one'), 'Second question');
+  confirm = async (_, options, action) => action;
+  await queue.submit(target);
+  assert.equal(queue.status.count, 0);
+  const [first, second] = payload.match(/c_[0-9a-f]{16}/g);
+  assert.notEqual(first, second);
+  const user = { type: 'user', content: payload };
+  const call = { type: 'assistant', blocks: [{ type: 'tool_use', id: 'call', name: 'plugin__comment__reply',
+    input: { comment_id: second, message: 'The **second** one.' } }] };
+  const result = { type: 'tool_result', call_id: 'call', content: { text: JSON.stringify({ comment_id: second }) }, is_error: false };
+  const rows = transcript([user, call, result]);
+  assert.equal(rows[1].replyTo.quote, 'Second question');
+  assert.equal(rows[1].replyTo.row, rows[0].id);
+  assert.equal(transcript([call, result])[0].kind, 'tool');
+  assert.equal(transcript([user, call, { ...result, is_error: true }])[1].kind, 'tool');
+  assert.equal(transcript([user, call, { ...result, content: { text: JSON.stringify({ comment_id: first }) } }])[1].kind, 'tool');
+  queue.syncReplies({ ...target, sessionId: 'other' }, rows);
+  assert.equal(b.comments.length, 1);
+  queue.syncReplies(target, rows);
+  queue.syncReplies(target, rows);
+  assert.equal(a.comments.length, 1);
+  assert.equal(b.comments.length, 2);
+  assert.equal(b.comments[1].body.value, 'The **second** one.');
+  queue.syncReplies(target, [rows[0]]);
+  assert.equal(b.comments.length, 1);
+  queue.remove(b);
+  queue.dispose();
+  assert.equal(b.disposed, 1);
 });
 
 test('immediate delivery clears the submitted notes', async () => {
