@@ -45,7 +45,7 @@ in
         root = ./.;
         fileset = ./package-lock.json;
       };
-      hash = "sha256-h8qZhwC4M3v2roCcI+Xn42VkwsTljF+81/w8/gtCelA=";
+      hash = "sha256-vSaX4i64GWJviuxUK4SOQXbe0ZIbn7yAwtJitUktgJQ=";
     };
     buildPhase = ''
       runHook preBuild

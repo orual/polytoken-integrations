@@ -1,5 +1,11 @@
 # Polytoken for VS Code
 
+## 0.1.5
+
+- Open sessions now notify you when an agent needs input or a turn fails. Configure these alerts separately from successful completions. All three default to `background`.
+- Failed jobs move into **Finished** after a minute. Expand it to see the failure details.
+- Read the release history in the extension’s **Changelog** tab.
+
 ## 0.1.4
 
 - Linux builds now support glibc 2.28 on x64 and ARM64. Alpine Linux gets separate musl builds for both architectures.

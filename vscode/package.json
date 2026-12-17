@@ -3,7 +3,7 @@
   "displayName": "Polytoken",
   "description": "Work with Polytoken sessions directly in VS Code.",
   "publisher": "orual",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "Apache-2.0",
   "repository": "https://github.com/orual/polytoken-integrations",
   "bugs": { "url": "https://github.com/orual/polytoken-integrations/issues" },
