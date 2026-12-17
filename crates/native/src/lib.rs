@@ -81,6 +81,15 @@ pub async fn attach_session(project_path: String, session_id: String) -> Result<
 }
 
 #[napi]
+pub async fn reconnect_session(project_path: String, session_id: String) -> Result<Session> {
+    // Retrying a dropped stream must never restart a stopped daemon.
+    let daemon = Daemon::attach(&session_id, Path::new(&project_path))
+        .await
+        .map_err(js_error)?;
+    subscribe(session_id, daemon).await
+}
+
+#[napi]
 pub async fn stop_session(project_path: String, session_id: String) -> Result<()> {
     // Launch::connect would restart a session that stopped after the picker opened.
     let daemon = Daemon::attach(&session_id, Path::new(&project_path))
@@ -94,6 +103,10 @@ async fn open_session(project_path: String, requested: Option<String>) -> Result
         .connect(Path::new(&project_path), requested.as_deref())
         .await
         .map_err(js_error)?;
+    subscribe(id, daemon).await
+}
+
+async fn subscribe(id: String, daemon: Daemon) -> Result<Session> {
     let response = daemon.events().await.map_err(js_error)?;
     let (events_tx, events_rx) = mpsc::channel(64);
     let (detached, mut closed) = watch::channel(false);

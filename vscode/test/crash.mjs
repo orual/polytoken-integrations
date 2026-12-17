@@ -545,11 +545,13 @@ if (process.argv[2] === '--host') {
       const listed = async () => (await native.listSessions(ref.projectPath)).find(row => row.id === other.id);
       await sessions.stop(ref, () => assert.fail('dismissed stop closed a tab'));
       assert.equal((await listed()).isLive, true);
+      await assert.rejects(native.reconnectSession(path.join(ref.projectPath, 'nested'), other.id), /roots must match/);
       await assert.rejects(native.stopSession(path.join(ref.projectPath, 'nested'), other.id), /roots must match/);
       confirm = true;
       const closed = [];
       await sessions.stop(ref, id => closed.push(id));
       assert.deepEqual(closed, [other.id]);
+      await assert.rejects(native.reconnectSession(ref.projectPath, other.id), /not running/);
       await assert.rejects(native.stopSession(ref.projectPath, other.id), /not running/);
       await sessions.exportHtml(ref);
       const html = await readFile(outputPath, 'utf8');
@@ -559,7 +561,7 @@ if (process.argv[2] === '--host') {
       sessions.dispose();
       process.send({ kind: 'independent' });
     } else {
-      const session = await native.attachSession(process.argv[4], process.argv[5]);
+      const session = await native.reconnectSession(process.argv[4], process.argv[5]);
       const snapshot = JSON.parse(await session.snapshot());
       process.send({ kind: 'attached', id: session.id, snapshot });
       await once(process, 'message');
