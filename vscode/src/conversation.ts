@@ -207,7 +207,7 @@ export class Conversation {
   }
 
   private async reconnect(attempts: number, resume = false) {
-    const delays = resume ? [0] : [0, 500, 1000, 2000, 4000, 8000];
+    const delays = resume ? [0] : [0, 500, 1000, 2000, 4000, 8000, 16_000, 30_000];
     this.connection = "reconnecting";
     this.tree.activity.update(this.sessionId, "reconnecting");
     this.send({ type: "disconnected", retrying: true });

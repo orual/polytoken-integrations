@@ -517,11 +517,16 @@ test('retries stop, manual retry is single-flight and closing the tab releases a
   native.reconnectSession = async () => { attempts++; throw Error('not running'); };
   old.stream.resolve(null);
   await tick();
-  for (let i = 0; i < 10; i++) {
-    t.mock.timers.tick(60_000);
+  assert.equal(attempts, 1);
+  for (const delay of [500, 1000, 2000, 4000, 8000, 16_000, 30_000]) {
+    const before = attempts;
+    t.mock.timers.tick(delay - 1);
     await tick();
+    assert.equal(attempts, before);
+    t.mock.timers.tick(1);
+    await tick();
+    assert.equal(attempts, before + 1);
   }
-  assert.ok(attempts > 1 && attempts < 10);
   assert.deepEqual(messages.at(-1), { type: 'disconnected', retrying: false });
   const late = Promise.withResolvers();
   let manual = 0;
