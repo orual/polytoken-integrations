@@ -345,6 +345,57 @@ impl Session {
     }
 
     #[napi]
+    pub async fn model_options(&self) -> Result<String> {
+        self.ensure_attached()?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        let options = &state["model_options"];
+        let observed = &options["last_observed"];
+        serde_json::to_string(&json!({
+            "model": state["active_model"],
+            "declarations": options["declarations"],
+            "assignments": options["assignments"],
+            "defaults": options["defaults"],
+            "effective": options["effective"],
+            "quarantined": options["quarantined"],
+            "lastModel": observed["selection"]["model"],
+            "lastStatus": observed["status"],
+            "interpretation": observed["normalized_interpretation"],
+        }))
+        .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn set_model_option(
+        &self,
+        model: String,
+        key: String,
+        value: Option<Either<bool, String>>,
+    ) -> Result<()> {
+        self.ensure_attached()?;
+        let state = self.daemon.get("/state").await.map_err(js_error)?;
+        if state["active_model"] != model {
+            return Err(Error::from_reason(
+                "Model changed. Select the option again.",
+            ));
+        }
+        let value = match value {
+            Some(Either::A(boolean)) => json!(boolean),
+            Some(Either::B(name)) => json!(name),
+            None => Value::Null,
+        };
+        let body = if value.is_null() {
+            json!({"type": "inherit", "key": key})
+        } else {
+            json!({"type": "set", "key": key, "value": value})
+        };
+        self.daemon
+            .configure("/model/options", body)
+            .await
+            .map_err(js_error)?;
+        Ok(())
+    }
+
+    #[napi]
     pub async fn settings(&self) -> Result<String> {
         self.ensure_attached()?;
         let settings = polytoken_core::settings::get(&self.daemon)
@@ -366,6 +417,37 @@ impl Session {
         self.ensure_attached()?;
         let jobs = self.daemon.jobs().await.map_err(js_error)?;
         serde_json::to_string(&jobs).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn local_shell(&self, command: String, shared: bool) -> Result<String> {
+        self.ensure_attached()?;
+        let output = self
+            .daemon
+            .local_shell(&command, shared)
+            .await
+            .map_err(js_error)?;
+        serde_json::to_string(&output).map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn delete_todo(&self, id: f64) -> Result<()> {
+        self.ensure_attached()?;
+        self.daemon
+            .delete_todo(safe_integer(id)?)
+            .await
+            .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn cancel_compaction(&self, id: String) -> Result<()> {
+        self.ensure_attached()?;
+        let id = uuid::Uuid::parse_str(&id).map_err(js_error)?;
+        self.daemon
+            .configure(&format!("/compact/{id}/cancel"), Value::Null)
+            .await
+            .map_err(js_error)?;
+        Ok(())
     }
 
     #[napi]
@@ -702,17 +784,14 @@ fn rewind_target<'a>(item: &'a Value, call_id: Option<&'a str>) -> Result<Rewind
 }
 
 fn page_number(value: Option<f64>) -> Result<Option<u64>> {
-    value
-        .map(|number| {
-            if !number.is_finite()
-                || number.fract() != 0.0
-                || !(0.0..=9_007_199_254_740_991.0).contains(&number)
-            {
-                return Err(Error::from_reason("Expected a non-negative safe integer"));
-            }
-            Ok(number as u64)
-        })
-        .transpose()
+    value.map(safe_integer).transpose()
+}
+
+fn safe_integer(number: f64) -> Result<u64> {
+    if number.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&number) {
+        return Err(Error::from_reason("Expected a non-negative safe integer"));
+    }
+    Ok(number as u64)
 }
 
 fn array_or_empty(value: &Value) -> Value {

@@ -3,6 +3,8 @@ import test from 'node:test';
 import { compactionEvent, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
 import { ChildHistory, projectJobs } from '../dist/activity.js';
 import { parseCommand } from '../dist/commands.js';
+import { promptHistory } from '../dist/promptHistory.js';
+import { modelOptions, optionValue } from '../dist/modelOptions.js';
 import { Approvals, pendingRequests } from '../dist/permissions.js';
 import { providerNotice } from '../dist/provider.js';
 import { ThreadDiagnostics, inspectionReport, providerReport } from '../dist/diagnostics.js';
@@ -69,7 +71,65 @@ test('provider failures stay on the affected turn; cancellation and retries are 
   assert.doesNotMatch(retry.text, /secret/);
 });
 
+test('model overrides distinguish inherited, false, aliased and quarantined choices', () => {
+  const data = modelOptions(JSON.stringify({
+    model: 'example', declarations: [
+      { key: 'enabled', value_kind: 'boolean' },
+      { key: 'service_tier', value_kind: 'enum', accepted_values: ['priority'], value_aliases: { fast: 'priority' } },
+    ], defaults: { enabled: true }, assignments: { enabled: false, retired: 'old' },
+    effective: { enabled: false }, quarantined: ['retired'],
+    lastModel: 'previous', lastStatus: 'completed', interpretation: 'downgraded',
+  }));
+  const [enabled, tier, retired] = data.options;
+  assert.equal(enabled.explicit, false);
+  assert.equal(enabled.defaultValue, true);
+  assert.equal(optionValue(enabled, 'false'), false);
+  assert.equal(optionValue(tier, 'fast'), 'priority');
+  assert.throws(() => optionValue(tier, 'unknown'));
+  assert.throws(() => optionValue(retired, 'old'));
+  assert.equal(optionValue(retired, 'unset'), undefined);
+  assert.match(data.report, /previous.*downgraded/);
+  assert.equal(parseCommand('/model-options status').name, 'model-option');
+});
+
+test('history recalls distinct human prompts newest first and keeps literal commands inert', () => {
+  const messages = transcript([
+    { type: 'user', content: 'first\nline', emitted_at: 'old' },
+    { type: 'assistant', blocks: [{ type: 'text', text: 'assistant text' }] },
+    { type: 'user', kind: 'reiterated', content: 'synthetic' },
+    { type: 'user', content: '  /clear' },
+    { type: 'user', content: 'first\nline', emitted_at: 'new' },
+    { type: 'user', content: '' },
+  ]);
+  const prompts = promptHistory(messages);
+  assert.deepEqual(prompts.map(item => item.text), ['first\nline', '  //clear']);
+  assert.equal(prompts[0].timestamp, 'new');
+  assert.equal(parseCommand(prompts[1].text), null);
+  assert.equal(parseCommand('/history').name, 'history');
+});
+
+test('shell cards separate failed command output from log paths and preserve unrecognised output', () => {
+  const command = { type: 'assistant', emitted_at: '2026-01-01T00:00:00.000Z', blocks: [
+    { type: 'tool_use', name: 'shell_exec', id: 'a', input: { command: 'run tests', timeout: 10 } },
+  ] };
+  const result = { type: 'tool_result', emitted_at: '2026-01-01T00:00:00.250Z', call_id: 'a', is_error: true,
+    content: { text: 'exit_code=1\nfull_output:\n  stdout_log: /tmp/out\n  stderr_log: /tmp/err\nstdout:\nfirst\nsecond\nstderr:\nerror' } };
+  const [entry] = transcript([command, result]);
+  assert.equal(entry.command, 'run tests');
+  assert.equal(entry.durationMs, 250);
+  assert.equal(entry.exitCode, 1);
+  assert.equal(entry.stdout, 'first\nsecond');
+  assert.equal(entry.stderr, 'error');
+  assert.match(entry.details, /timeout: 10/);
+  assert.match(entry.details, /stdout_log: \/tmp\/out/);
+  const raw = 'exit_code=1\ninterrupted';
+  assert.equal(transcript([command, { ...result, content: raw }])[0].stdout, raw);
+});
+
 test('standalone slash commands stay local and destructive aliases use the same confirmation path', () => {
+  assert.deepEqual(parseCommand('/todos delete 12'), { name: 'todo', args: 'delete 12' });
+  assert.throws(() => parseCommand('/todo delete ../1'));
+  assert.equal(parseCommand('!!echo literal'), null);
   assert.deepEqual(parseCommand('/new'), { name: 'clear', args: '' });
   assert.deepEqual(parseCommand('/permission standard'), { name: 'permissions', args: 'standard' });
   assert.deepEqual(parseCommand('/goal set check tests\nand docs'), { name: 'goal', args: 'set check tests\nand docs' });

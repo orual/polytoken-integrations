@@ -2,6 +2,7 @@
   import { running, type Activity, type MonitorJob } from "../src/monitor";
   import type { AutoHideThoughts, StreamPart, ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
+  import Terminal from "./Terminal.svelte";
   import Changes from "./Changes.svelte";
   import { tick } from "svelte";
 
@@ -125,9 +126,11 @@
         {:else if activeDetail.state === "error"}
           <div class="error" role="alert">{activeDetail.message}</div>
         {:else if activeDetail.state === "output"}
-          {#if activeDetail.stdout}<div class="channel"><span>stdout</span><pre use:followTail>{activeDetail.stdout}</pre></div>{/if}
-          {#if activeDetail.stderr}<div class="channel"><span>stderr</span><pre use:followTail>{activeDetail.stderr}</pre></div>{/if}
-          {#if !activeDetail.stdout && !activeDetail.stderr}<div class="job-meta">{running(selected) ? "Waiting for output…" : "No output"}</div>{/if}
+          {#if !activeDetail.stdout && !activeDetail.stderr && running(selected)}
+            <div class="job-meta">Waiting for output…</div>
+          {:else}
+            <Terminal stdout={activeDetail.stdout} stderr={activeDetail.stderr} follow={followTail} />
+          {/if}
         {:else}
           <Changes changes={activeDetail.changes} {openFile} />
           <div class="child-log" use:followTail>
@@ -251,9 +254,5 @@
   .stop-job { flex: none; margin-left: auto; padding: 1px 4px; font-size: 11px; color: var(--vscode-descriptionForeground); background: transparent; border: 0; border-radius: 3px; }
   .stop-job:hover:not(:disabled) { color: var(--vscode-errorForeground); background: var(--vscode-toolbar-hoverBackground); }
   .stop-job:disabled { cursor: default; }
-  .channel + .channel { margin-top: 6px; }
-  .channel { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 6px; line-height: 1.45; }
-  .channel > span { color: var(--vscode-descriptionForeground); }
-  .channel pre { font: inherit; max-height: 16vh; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; overflow: auto; }
   .error { color: var(--vscode-errorForeground); margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

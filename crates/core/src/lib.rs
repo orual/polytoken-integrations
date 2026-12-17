@@ -409,6 +409,33 @@ impl Daemon {
         self.get("/jobs").await
     }
 
+    pub async fn local_shell(&self, command: &str, shared_with_agent: bool) -> Result<Value> {
+        ensure!(!command.trim().is_empty(), "Empty shell command");
+        // The response arrives when the foreground command exits, not on admission.
+        let response = self
+            .request(Method::POST, "/local-shell")
+            .json(&json!({ "command": command, "shared_with_agent": shared_with_agent }))
+            .send()
+            .await
+            .context("Lost the shell response. Check the command's effects before retrying")?;
+        match response.status() {
+            reqwest::StatusCode::OK => Ok(response.json().await?),
+            reqwest::StatusCode::CONFLICT => {
+                bail!("Wait for the current turn before sharing output")
+            }
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
+                bail!("Shell mode requires a foreground command without a trailing &")
+            }
+            status => bail!("Shell request failed ({status}). Check before retrying"),
+        }
+    }
+
+    pub async fn delete_todo(&self, id: u64) -> Result<()> {
+        self.control(Method::DELETE, &format!("/todos/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
     pub async fn cancel_job(&self, handle: &str) -> Result<()> {
         validate_handle(handle)?;
         self.control(Method::POST, &format!("/job/{handle}/cancel"), None)

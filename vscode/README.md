@@ -104,6 +104,31 @@ Right-click a session in the sidebar or use the Command Palette:
 The editor supports one-time tool permissions. Review the proposed input
 before granting access.
 
+## Run a shell command
+
+With an empty composer, type `!` for a private command or `!!` to share
+the command and its output with the agent on its next turn. **Enter runs
+the command immediately** without a confirmation dialog. Neither mode starts
+an agent turn. Click the command in the thread to collapse its output.
+Press **Escape** to discard the command. A third `!` before the command
+returns to prompt mode. Pasting text does not activate shell mode.
+
+Commands run in the daemon’s shell on the workspace host. Private output
+appears only in the current tab. Both modes can change files and shell state.
+Shared commands require an idle session. Polytoken returns up to the last
+4 KiB of stdout and stderr each and rejects background commands.
+
+## Recall a prompt
+
+Press **Ctrl+R** in the composer or type `/history` to search this session’s
+previous prompts. Select a result to edit its text without sending it. Use
+**Restore draft** to bring back what you were typing. History uses the saved
+conversation and does not reattach images.
+
+With an empty composer, press **Up** to recall the latest prompt. Use **Up**
+and **Down** to browse, or **Escape** to return to the empty composer.
+Once you edit the prompt, the arrow keys move the cursor as usual.
+
 ## Attach files
 
 Click the paperclip to browse files. In a remote window, choose **This device**
@@ -234,9 +259,14 @@ in the conversation.
 
 ### Slash commands
 
-`/compact` shows progress in the thread. Expand **Context compacted** to
-read the summary when the daemon provides one. Compactions, model and
+`/compact` shows progress in the thread. Once compaction starts, use
+**Cancel compaction** beside the progress message to stop it. Expand
+**Context compacted** to read the summary when available. Compactions, model and
 facet switches, and context clears appear where they occurred in history.
+
+Use `/todo` to list IDs, `/todo ID` to inspect an item, and `/todo delete ID`
+to remove it. You can also hover over a todo and click **×**. Deletion
+requires confirmation, an idle session, and no dependent todos.
 
 In the conversation editor, type `/` to see commands. Use the arrow keys
 and Tab to complete a command or argument, Escape to dismiss the list, and
@@ -248,6 +278,13 @@ bottom bar, or use `/model`, `/facet`, `/reasoning`, or `/permissions`.
 Options come from the attached daemon. Reasoning levels appear only for
 models that offer them. Permission changes require confirmation and affect
 all clients of this session.
+
+Choose **Model options** in `/inspect` or run `/model-option` to change one
+request option. The picker shows the active model’s supported values. Choose
+**Inherit** to remove an override. You can also type `/model-option speed fast`
+or `/model-option speed unset` on models that support `speed`.
+`/model-option status` shows effective values, explicit overrides, and the
+last provider comparison when available. `/model-options` is an alias.
 
 Click **Ready** or **Working** in the bottom bar, or use `/inspect`, to
 inspect the session without changing your draft. Reports appear in the thread.

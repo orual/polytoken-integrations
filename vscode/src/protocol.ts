@@ -1,5 +1,6 @@
 import type { Activity } from "./monitor";
 import type { Diagnostic } from "./diagnostics";
+import { agentShellEntry, localShellEntry, type ShellEntry } from "./shell";
 import { providerNotice, type ProviderNotice } from "./provider";
 import type { Pending } from "./permissions";
 import type { Excerpt } from "./selection";
@@ -32,6 +33,7 @@ export interface ToolEntry {
   input: { label: string; value: string }[];
   text?: string;
   status: "Running" | "Completed" | "Failed" | "Interrupted";
+  durationMs?: number;
   timestamp?: string;
   summary?: string;
   locations: ToolLocation[];
@@ -40,6 +42,7 @@ export interface ToolEntry {
 
 export type TranscriptEntry =
   | Diagnostic
+  | ShellEntry
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string }
   | { id: string; kind: "user" | "assistant"; text: string; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
@@ -85,10 +88,12 @@ export interface StreamPart { kind: "thought" | "text"; text: string }
 export type AutoHideThoughts = "always" | "whenDone" | "never";
 
 export type HostMessage =
+  | { type: "shellFinished" }
   | { type: "fileMatches"; matches: FileMatches }
   | { type: "promptImages"; images: Record<string, string[]> }
   | { type: "attachments"; files: AttachmentInfo[] }
   | { type: "withdrawn"; content: string }
+  | { type: "recalled"; text?: string }
   | { type: "sent"; queued: boolean }
   | { type: "provider"; notice?: ProviderNotice }
   | { type: "thoughtSettings"; mode: AutoHideThoughts }
@@ -109,6 +114,10 @@ export type HostMessage =
   | { type: "error"; message: string; disconnected?: boolean; action?: string };
 
 export type WebviewMessage =
+  | { type: "shell"; command: string; shared: boolean }
+  | { type: "deleteTodo"; id: number }
+  | { type: "cancelCompaction"; id: string }
+  | { type: "promptHistory" }
   | { type: "inspectSession" }
   | { type: "searchFiles"; query: string }
   | { type: "rewind"; messageId: string; revision: string }
@@ -139,6 +148,8 @@ const optionalString = (value: unknown): boolean => value === undefined || typeo
 
 function entry(value: unknown): value is TranscriptEntry {
   if (!record(value) || typeof value.id !== "string" || !optionalString(value.timestamp)) return false;
+  if (value.kind === "shell") return typeof value.command === "string" && typeof value.stdout === "string" &&
+    typeof value.stderr === "string" && ["Agent", "Private", "Shared"].includes(String(value.source));
   if (value.kind === "diagnostic") return typeof value.text === "string" && ["info", "warning", "error"].includes(String(value.level));
   if (value.kind === "thought") return typeof value.text === "string" &&
     (value.durationMs === undefined || Number.isSafeInteger(value.durationMs));
@@ -153,6 +164,7 @@ function entry(value: unknown): value is TranscriptEntry {
 
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
   if (!record(value)) return null;
+  if (value.type === "shellFinished") return { type: "shellFinished" };
   if (value.type === "fileMatches" && record(value.matches)) {
     const { query, files, building, truncated, failed } = value.matches;
     if (typeof query !== "string" || !Array.isArray(files) || !files.every(file => typeof file === "string")) return null;
@@ -163,6 +175,7 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
   }
   if (value.type === "sent" && typeof value.queued === "boolean") return { type: "sent", queued: value.queued };
   if (value.type === "withdrawn" && typeof value.content === "string") return { type: "withdrawn", content: value.content };
+  if (value.type === "recalled" && optionalString(value.text)) return { type: "recalled", text: value.text as string | undefined };
   if (value.type === "attachments" && Array.isArray(value.files)) return { type: "attachments", files: value.files };
   if (value.type === "provider") {
     const notice = value.notice;
@@ -375,6 +388,10 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
     const tool = tools.get(id);
     if (tool) {
       tool.status = item.is_error === true ? "Failed" : "Completed";
+      if (tool.title === "shell_exec" && tool.timestamp && typeof item.emitted_at === "string") {
+        const elapsed = Date.parse(item.emitted_at) - Date.parse(tool.timestamp);
+        if (elapsed >= 0) tool.durationMs = elapsed;
+      }
       const content = item.content_full ?? item.live_display ?? item.content;
       tool.text = text(content) || (record(content) && content.image ? "Image result" : readable(content ?? ""));
       if (tool.title === "subagent" && !item.is_error && spawns.size) {
@@ -445,6 +462,8 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         summary: typeof data.summary === "string" ? data.summary : undefined,
         agent: typeof data.subagent_handle === "string" ? data.subagent_handle : undefined,
       });
+    } else if (item.type === "local_command" && item.shared_with_agent === true) {
+      messages.push(localShellEntry(`history:${i}`, item));
     } else if (item.type === "facet_switch") {
       transition("Facet", item.from_facet, item.to_facet, boundary);
     } else if (item.type === "rewind_reask_disclosure_v1") {
@@ -491,7 +510,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       else result(item);
     }
   });
-  return messages;
+  return messages.map(message => message.kind === "tool" && message.title === "shell_exec" ? agentShellEntry(message) : message);
 }
 
 function inputQueue(sync: Record<string, unknown>): InputQueue | undefined {

@@ -52,6 +52,8 @@
   let matches = $state<FileMatches>();
   const saved = vscode.getState();
   let draft = $state(typeof saved === "object" && saved && "draft" in saved && typeof saved.draft === "string" ? saved.draft : "");
+  let shell = $state<"private" | "shared">();
+  let runningShell = $state(false);
   let savedDrafts = $state<string[]>(saved && typeof saved === "object" && "savedDrafts" in saved && Array.isArray(saved.savedDrafts)
     ? saved.savedDrafts.filter(text => typeof text === "string") : []);
   let excerpts = $state<(Excerpt & { id: number })[]>([]);
@@ -62,7 +64,7 @@
   let composer: Composer;
   let fileNotes = $state({ count: 0, submitting: false });
   $effect(() => {
-    if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id, draft, savedDrafts: [...savedDrafts] });
+    if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id, draft: shell ? "" : draft, savedDrafts: [...savedDrafts] });
   });
   let sending = $state(false);
   let submittedDraft = "";
@@ -101,11 +103,13 @@
   const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   const todoLabels = { pending: "To do", in_progress: "In progress", done: "Done", blocked: "Blocked" };
   let slashCommand = $derived(/^\/(?:[\w-]+(?:\s|$)|$)/.test(draft.trim()));
-  let canSend = $derived(!sending && !uploading && !withdrawing && (!!draft.trim() || !!files.length || !!excerpts.length) &&
-    (session?.status === "idle" || (session?.status === "busy" && (session.canQueue || slashCommand))));
+  let canSend = $derived(!runningShell && !sending && !uploading && !withdrawing && (shell
+    ? !!draft.trim() && (session?.status === "idle" || (session?.status === "busy" && shell === "private"))
+    : (!!draft.trim() || !!files.length || !!excerpts.length) &&
+      (session?.status === "idle" || (session?.status === "busy" && (session.canQueue || slashCommand)))));
 
   async function addFiles(incoming: File[]) {
-    if (uploading || sending || withdrawing || !incoming.length) return;
+    if (shell || uploading || sending || withdrawing || !incoming.length) return;
     uploading = true;
     try {
       if (incoming.length + files.length > maxAttachments ||
@@ -121,6 +125,10 @@
   }
 
   function editDraft(text: string) {
+    if (shell) {
+      shell = undefined;
+      draft = "";
+    }
     if (draft && draft !== text) savedDrafts = [...savedDrafts, draft];
     draft = text;
     follow = true;
@@ -129,6 +137,13 @@
 
   function send() {
     if (!canSend) return;
+    if (shell) {
+      vscode.postMessage({ type: "shell", command: draft, shared: shell === "shared" });
+      runningShell = true;
+      error = "";
+      follow = true;
+      return;
+    }
     vscode.postMessage({ type: "send", content: draft, context: excerpts.map(part => part.id), files: composer.fileIds() });
     submittedDraft = draft;
     if (!compaction?.active) compaction = undefined;
@@ -184,6 +199,13 @@
       if (receiveHighlightResult(event.data)) return;
       const message = parseHostMessage(event.data);
       if (!message) return;
+      if (message.type === "shellFinished") {
+        runningShell = false;
+        draft = "";
+        shell = undefined;
+        void tick().then(() => composer.focusEnd());
+        return;
+      }
       if (message.type === "fileMatches") {
         matches = message.matches;
         return;
@@ -200,6 +222,11 @@
       if (message.type === "withdrawn") {
         withdrawing = false;
         editDraft(message.content);
+        return;
+      }
+      if (message.type === "recalled") {
+        if (message.text !== undefined) editDraft(message.text);
+        else composer.focusEnd();
         return;
       }
       if (message.type === "sent") {
@@ -286,6 +313,7 @@
       }
       if (message.type === "error") {
         error = message.message;
+        if (message.action === "shell" || message.disconnected) runningShell = false;
         if (message.action === "attachFiles" || message.action === "pickFiles") uploading = false;
         if (message.action === "withdraw") withdrawing = false;
         if (message.disconnected && session) {
@@ -398,7 +426,12 @@
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
             {#if compaction?.text}
-              <div class="notice" role="status">{compaction.text}</div>
+              <div class="notice" role="status">{compaction.text}
+                {#if compaction.active && compaction.id}
+                  {@const id = compaction.id}
+                  <button class="terminal-button" onclick={() => vscode.postMessage({ type: "cancelCompaction", id })}>Cancel compaction</button>
+                {/if}
+              </div>
             {/if}
           {/if}
           {#if provider}
@@ -407,12 +440,14 @@
               <button class="icon-button" aria-label="Dismiss provider notice" onclick={() => provider = undefined}>×</button>
             </div>
           {/if}
-          <Composer bind:this={composer} bind:draft {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
+          <Composer bind:this={composer} bind:draft bind:shell {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
+            allowShell={!sending && !uploading && !files.length && !excerpts.length}
+            messages={session?.messages ?? []} searchHistory={() => vscode.postMessage({ type: "promptHistory" })}
             {matches} catalogue={session ?? undefined}
             searchFiles={query => vscode.postMessage({ type: "searchFiles", query })}
             {files} sessionId={session?.id} {addFiles}
             removeFile={id => vscode.postMessage({ type: "removeFile", id })}
-            disabled={!session || session.status === "disconnected" || withdrawing} />
+            disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
           </div>
         </div>
         {#if session && session.messages.length && overflow > 0 && ticks >= 2}
@@ -434,7 +469,7 @@
           <section class="queue" aria-label="Queued messages">
             <div class="section-heading">
               <h2>Queued · {queue.items.length}</h2>
-              <button class="terminal-button" disabled={!queue.canWithdraw || sending || uploading || withdrawing || !!files.length || !!excerpts.length}
+              <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || uploading || withdrawing || !!files.length || !!excerpts.length}
                 title="Return the newest queued message to the composer"
                 onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision }); }}>
                 Withdraw newest
@@ -577,7 +612,7 @@
             {/each}
           </div>
           <button class="attach" title="Attach files" aria-label="Attach files"
-            disabled={!session || session.status === "disconnected" || sending || uploading || withdrawing}
+            disabled={!!shell || !session || session.status === "disconnected" || sending || uploading || withdrawing}
             popovertarget={remote ? "file-sources" : undefined}
             onclick={remote ? undefined : () => vscode.postMessage({ type: "pickFiles" })}></button>
           {#if remote}
@@ -594,7 +629,7 @@
           {#if session?.status === "busy"}
             <button class="cancel" onclick={cancel} disabled={cancelling || !session.promptId}>{cancelling ? "Stopping…" : "■ Stop"}</button>
           {/if}
-          <button class="send-prompt" onclick={send} disabled={!canSend}>{session?.status === "busy" && !slashCommand ? "Queue" : "Send"} ↑</button>
+          <button class="send-prompt" onclick={send} disabled={!canSend}>{runningShell ? "Running…" : shell === "shared" ? "Run and share" : shell ? "Run privately" : session?.status === "busy" && !slashCommand ? "Queue" : "Send"} ↑</button>
   </footer>
 </div>
 
@@ -638,6 +673,14 @@
                     <p>{todo.description}</p>
                   </details>
                 {:else}<span class="todo-title">{todo.title}</span>{/if}
+                {#if session.status === "idle"}
+                  <button class="icon-button delete-todo" title="Delete todo" aria-label={`Delete todo: ${todo.title}`}
+                    onclick={() => vscode.postMessage({ type: "deleteTodo", id: todo.id })}>
+                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-linecap="round">
+                      <path d="M3 3l6 6M9 3L3 9" />
+                    </svg>
+                  </button>
+                {/if}
               </li>
             {/each}
           </ul>

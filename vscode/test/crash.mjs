@@ -108,6 +108,21 @@ if (process.argv[2] === '--host') {
       }
       const before = JSON.parse(await other.snapshot());
       assert.equal(before.turnInFlight, false);
+      const local = JSON.parse(await other.localShell('printf private-marker', false));
+      assert.equal(local.stdout, 'private-marker');
+      assert.equal(local.shared_with_agent, false);
+      await assert.rejects(other.localShell('  ', false));
+      const shared = JSON.parse(await other.localShell('printf shared-marker; printf failure >&2; false', true));
+      assert.equal(shared.exit_code, 1);
+      const shellSnapshot = JSON.parse(await other.snapshot());
+      assert.equal(shellSnapshot.turnInFlight, false);
+      assert.ok(!JSON.stringify(shellSnapshot.history).includes('private-marker'));
+      const { transcript } = createRequire(import.meta.url)('../dist/protocol.js');
+      const outputEntry = transcript(shellSnapshot.history).find(entry => entry.kind === 'shell');
+      assert.equal(outputEntry.source, 'Shared');
+      assert.equal(outputEntry.exitCode, 1);
+      assert.equal(outputEntry.stdout, 'shared-marker');
+      assert.equal(outputEntry.stderr, 'failure');
       assert.ok(before.state.available_subagents.includes('critic'));
       assert.ok(before.state.model_groups.includes('reviewers'));
       assert.ok(before.state.available_models.some(model => model.label.includes('mocktest')));
@@ -126,6 +141,14 @@ if (process.argv[2] === '--host') {
       assert.notEqual(other.id, process.argv[5]);
       const settings = JSON.parse(await other.settings());
       assert.equal(settings.model.value, 'mocktest');
+      const { modelOptions } = createRequire(import.meta.url)('../dist/modelOptions.js');
+      const options = async () => modelOptions(await other.modelOptions());
+      assert.ok((await options()).options.some(item => item.key === 'speed' && item.values.includes('fast')));
+      await assert.rejects(other.setModelOption('second', 'speed', 'fast'), /Model changed/);
+      await other.setModelOption('mocktest', 'speed', 'fast');
+      assert.equal((await options()).options.find(item => item.key === 'speed').explicit, 'fast');
+      await other.setModelOption('mocktest', 'speed');
+      assert.equal((await options()).options.find(item => item.key === 'speed').explicit, undefined);
       assert.ok(settings.facet.options.some(facet => facet.value === settings.facet.value));
       assert.ok(settings.permission.options.some(mode => mode.value === 'standard'));
       await other.setSetting('model', 'second');
@@ -274,7 +297,12 @@ if (process.argv[2] === '--host') {
       const view = sessionFromNative(snapshot, { id: other.id, projectPath: process.argv[4] });
       assert.equal(path.resolve(process.argv[4], view.cwd), path.join(process.argv[4], 'nested'));
       const tool = name => view.messages.find(m => m.kind === 'tool' && m.title === name);
-      assert.equal(tool('shell_exec').brief, 'printf monitor-ok');
+      const command = view.messages.find(m => m.kind === 'shell' && m.command === 'printf monitor-ok');
+      assert.equal(command.source, 'Agent');
+      assert.match(command.stdout, /backgrounded/);
+      const foreground = view.messages.find(m => m.kind === 'shell' && m.command === 'printf foreground');
+      assert.equal(foreground.stdout, 'foreground');
+      assert.equal(foreground.exitCode, 0);
       assert.equal(tool('subagent').input.find(field => field.label === 'prompt').value, 'Review the fixture');
       assert.equal(tool('glob').summary, '1 file');
       assert.deepEqual(tool('glob').locations, [{ path: 'monitor.txt' }]);
@@ -323,6 +351,11 @@ if (process.argv[2] === '--host') {
         assert.ok(next);
       }
       const point = target.rewind;
+      const todo = JSON.parse(await other.snapshot()).state.todos.find(item => item.title === 'Temporary task');
+      assert.ok(todo);
+      await assert.rejects(other.deleteTodo(-1));
+      await other.deleteTodo(todo.id);
+      assert.ok(!JSON.parse(await other.snapshot()).state.todos.some(item => item.id === todo.id));
       await assert.rejects(other.rewind(point, before.historyRevision), /history changed/);
       await other.setSetting('model', 'second');
       assert.equal(JSON.parse(await other.settings()).model.value, 'second');
@@ -336,6 +369,20 @@ if (process.argv[2] === '--host') {
       assert.ok(!rewound.history.some(item => item.prompt_id === id));
       assert.ok(rewound.history.some(item => item.type === 'user' && item.prompt_id === planning));
       assert.equal(await readFile(path.resolve(process.argv[4], '../approval.txt'), 'utf8'), 'approved\n');
+      await other.command('compact', 'hold-for-cancellation');
+      let cancellingId;
+      for (;;) {
+        const { event } = JSON.parse(await other.nextEvent());
+        if (event.subagent_handle || !event.type.startsWith('compaction_')) continue;
+        if (event.type === 'compaction_started') {
+          cancellingId = event.compaction_id;
+          await other.cancelCompaction(cancellingId);
+        } else if (event.type === 'compaction_cancelled') {
+          assert.ok(cancellingId);
+          assert.equal(event.compaction_id, cancellingId);
+          break;
+        } else assert.equal(event.type, 'compaction_queued');
+      }
       await other.command('compact', '');
       let compactId;
       for (;;) {
@@ -541,8 +588,10 @@ if (process.argv[2] === '--host') {
     ];
     const calls = [
       { name: 'glob', input: { pattern: '*.txt' } },
+      { name: 'todo_create', input: { title: 'Temporary task', description: 'Exercise deletion' } },
       { name: 'file_write', input: { path: path.join(root, 'approval.txt'), content: 'approved\n' } },
       { name: 'pushd', input: { path: 'nested' } },
+      { name: 'shell_exec', id: 'foreground', input: { command: 'printf foreground' } },
       { name: 'shell_exec', input: { command: 'printf monitor-ok', background: true, name: 'monitor' } },
       { name: 'shell_exec', id: 'cancellable_shell', input: { command: 'sleep 60', background: true, name: 'cancellable' } },
       { name: 'subagent', input: { subagent_type: 'critic', name: 'review', prompt: 'Review the fixture' } },
@@ -554,6 +603,7 @@ if (process.argv[2] === '--host') {
       let body = '';
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body);
+      if (body.includes('hold-for-cancellation')) return;
       const tools = payload.tools ?? [];
       const directive = payload.messages.at(-1)?.content?.[0]?.text;
       if (directive?.includes('Re-ask that exact question') && tools.some(tool => tool.name === 'ask_user_question')) {

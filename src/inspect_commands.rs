@@ -22,10 +22,7 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
             TodoAction::List => Ok(render_todos(&daemon.get("/state").await?, None)),
             TodoAction::Show(id) => Ok(render_todos(&daemon.get("/state").await?, Some(id))),
             TodoAction::Delete(id) => {
-                let (status, _) = daemon
-                    .control(reqwest::Method::DELETE, &format!("/todos/{id}"), None)
-                    .await?;
-                ensure!(status.is_success(), "Todo deletion failed (HTTP {status})");
+                daemon.delete_todo(id).await?;
                 Ok(format!("Deleted todo #{id}."))
             }
         },

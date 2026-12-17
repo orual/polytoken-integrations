@@ -4,6 +4,7 @@
   import { toolText } from "./toolText";
   import Markdown from "./Markdown.svelte";
   import Diff from "./Diff.svelte";
+  import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, autoHideThoughts, promptImages }: {
@@ -71,6 +72,8 @@
       ? clock.format(Date.parse(message.timestamp)) : undefined}
     {#if message.kind === "thought"}
       {@render thought(message.text, false, message.durationMs)}
+    {:else if message.kind === "shell"}
+      <Terminal run={message} />
     {:else if message.kind === "tool"}
       <details class="tool" open={!!message.diff} class:failed={message.status === "Failed"}>
         <summary title={timestamp}>

@@ -7,7 +7,9 @@ export type Settings = Partial<Record<Setting, {
 
 const catalogue = {
   help: "List commands",
+  history: "Search previous prompts in this session (Ctrl+R)",
   model: "Choose a model",
+  "model-option": "Inspect or change request options for the active model",
   facet: "Switch agent facet",
   reasoning: "Set reasoning effort",
   permissions: "Change the approval policy",
@@ -22,7 +24,7 @@ const catalogue = {
   tools: "List tools available to the active facet",
   pins: "Show flagged files",
   plan: "Open the active plan beside the conversation",
-  todo: "Show todos",
+  todo: "List todos, inspect an ID, or delete an item",
   fyi: "Show the latest status",
   title: "Set a title or remove the override",
   "star-session": "Toggle session retention",
@@ -37,7 +39,7 @@ const catalogue = {
   tui: "Open the terminal interface",
   detach: "Close this tab and leave the daemon running",
 };
-const aliases = new Map([["models", "model"], ["permission", "permissions"], ["todos", "todo"],
+const aliases = new Map([["models", "model"], ["model-options", "model-option"], ["permission", "permissions"], ["todos", "todo"],
   ["job", "jobs"], ["reload", "daemon-reload"], ["new", "clear"]]);
 
 export const commands = Object.entries(catalogue).map(([name, description]) => ({ name, description }));
@@ -55,7 +57,8 @@ export function parseCommand(text: string) {
     throw new Error("Use /goal, /goal set TEXT, /goal pause, /goal resume or /goal clear.");
   }
   if (name === "lsp" && args && args !== "status") throw new Error("Use /lsp or /lsp status.");
-  if (args && ["inspect", "plugins", "providers", "pins", "plan", "todo", "fyi", "refresh", "tui", "detach"].includes(name)) {
+  if (name === "todo" && args && !/^(?:delete\s+)?\d+$/.test(args)) throw new Error("Use /todo [ID | delete ID].");
+  if (args && ["history", "inspect", "plugins", "providers", "pins", "plan", "fyi", "refresh", "tui", "detach"].includes(name)) {
     throw new Error(`/${name} takes no arguments.`);
   }
   return { name: name as keyof typeof catalogue, args };

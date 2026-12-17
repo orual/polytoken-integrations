@@ -8,6 +8,7 @@ import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
 import { compactionEvent, maxAttachmentBytes, maxAttachments, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
 import { diffTotals, editTools } from "./changes";
@@ -16,6 +17,8 @@ import type { Activity } from "./monitor";
 import type { WorkspaceFocus } from "./focus";
 import type { SessionTree } from "./sessionTree";
 import { providerNotice } from "./provider";
+import { promptDraft, promptHistory } from "./promptHistory";
+import { modelOptions, optionValue } from "./modelOptions";
 import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sessionReport, type Diagnostics } from "./diagnostics";
 
 export class Conversation {
@@ -37,6 +40,7 @@ export class Conversation {
   private searchRevision = 0;
   private changingSetting = false;
   private rewinding = false;
+  private shellRunning = false;
   private cwd?: string;
   private promptId?: string;
   private readonly files = new Set<string>();
@@ -334,7 +338,7 @@ export class Conversation {
         description: message.timestamp ? new Date(message.timestamp).toLocaleString() : undefined,
         messageId: message.id, point: message.rewind,
         promptId: message.kind === "user" ? message.promptId : undefined,
-        text: message.kind === "user" ? message.text : undefined,
+        text: message.kind === "user" ? promptDraft(message.text) : undefined,
       }];
     }).reverse();
     if (!choices.length) throw new Error("Nothing to rewind to.");
@@ -427,10 +431,52 @@ export class Conversation {
     return `MCP ${server}: ${action} requested`;
   }
 
+  private async changeModelOption(args: string) {
+    const state = modelOptions(await this.session.modelOptions());
+    if (args === "status" || (!args && !state.options.length)) return state.report;
+    const [key, input, extra] = args.split(/\s+/);
+    if (extra) throw new Error("Use /model-option KEY VALUE or /model-option KEY inherit.");
+    let option = state.options.find(item => item.key === key || item.declaration?.key_aliases.includes(key));
+    if (!key) {
+      const items = state.options.map(item => ({ label: item.key, description: item.description, option: item }));
+      const choice = await vscode.window.showQuickPick([...items, { label: "Show status in thread" }], {
+        title: `Model options · ${state.model}`, placeHolder: "Choose a request option",
+      });
+      if (!choice) return "";
+      if (!("option" in choice)) return state.report;
+      option = choice.option;
+    }
+    if (!option) throw new Error(`Unknown option for ${state.model}. Use /model-option status to see the available options.`);
+    let value: string | boolean | undefined;
+    if (input) {
+      value = optionValue(option, input);
+    } else {
+      const choices = option.values.map(value => ({
+        label: String(value), description: value === option.explicit ? "Current override" : "", value,
+      }));
+      const selected = await vscode.window.showQuickPick([...choices, {
+        label: "Inherit", description: String(option.defaultValue ?? "Provider default"), value: undefined,
+      }], { title: `${state.model} · ${option.key}`, placeHolder: option.description });
+      if (!selected) return "";
+      value = selected.value;
+    }
+    if (this.closed || this.disconnected) return "";
+    if (value === option.explicit) return `${option.key}: ${option.description}`;
+    if (this.changingSetting) throw new Error("Wait for the current setting change to finish.");
+    this.changingSetting = true;
+    try {
+      await this.session.setModelOption(state.model, option.key, value);
+      return modelOptions(await this.session.modelOptions()).report;
+    } finally {
+      this.changingSetting = false;
+    }
+  }
+
   private async inspectSession() {
     if (!this.snapshot || this.closed || this.disconnected) return;
     const items = [
       { label: "Session details", name: "session", description: this.session.id },
+      { label: "Model options", name: "model-option", description: this.snapshot.model },
       { label: "Providers", name: "providers", description: this.snapshot.model },
       { label: "MCP servers", name: "mcp", description: "Status and connection controls" },
       { label: "Effective tools", name: "tools", description: this.snapshot.facet },
@@ -447,13 +493,34 @@ export class Conversation {
     }
   }
 
+  private async searchPrompts() {
+    if (!this.snapshot || this.closed || this.disconnected) return;
+    const entries = promptHistory(this.snapshot.messages);
+    if (!entries.length) {
+      void vscode.window.showInformationMessage("No previous text prompts in this session.");
+      return;
+    }
+    const selected = await vscode.window.showQuickPick(entries.map(entry => ({
+      label: entry.text.replace(/\s+/g, " ").trim().replaceAll("$(", "\\$("),
+      description: entry.timestamp ? new Date(entry.timestamp).toLocaleString() : undefined,
+      text: entry.text,
+    })), {
+      title: "Polytoken · Prompt history",
+      placeHolder: "Search this session · Enter restores the text without sending it",
+    });
+    if (!this.closed) this.send({ type: "recalled", text: selected?.text });
+  }
+
   private async runCommand({ name, args }: NonNullable<ReturnType<typeof parseCommand>>): Promise<string> {
     switch (name) {
+      case "history": await this.searchPrompts(); return "";
       case "inspect": await this.inspectSession(); return "";
-      case "plugins": case "lsp": case "tools": case "mcp": case "providers": {
+      case "model-option": case "plugins": case "lsp": case "tools": case "mcp": case "providers": {
         try {
           let text: string;
-          if (name === "mcp" || name === "providers") {
+          if (name === "model-option") {
+            text = await this.changeModelOption(args);
+          } else if (name === "mcp" || name === "providers") {
             const data = await this.refreshDiagnostics();
             text = name === "mcp" ? await this.manageServer(data, args) : providerReport(data);
           } else {
@@ -479,7 +546,15 @@ export class Conversation {
       case "pins": return this.snapshot?.flags.map(file => `${file.mode}: ${file.path}`).join("\n") || "No flagged files.";
       case "plan": await this.showPlan(); return "";
       case "rewind": await this.rewind(args || undefined); return "";
-      case "todo": return this.snapshot?.todos.map(todo => `${todo.id} · ${todo.status} · ${todo.title}`).join("\n") || "No todos.";
+      case "todo": {
+        const todos = this.snapshot?.todos ?? [];
+        if (!args) return todos.map(todo => `${todo.id} · ${todo.status} · ${todo.title}`).join("\n") || "No todos.";
+        const todo = todos.find(item => item.id === Number(args.split(/\s+/).at(-1)));
+        if (!todo) throw new Error("Unknown todo. Use /todo to list the current IDs.");
+        if (!args.startsWith("delete")) return `${todo.title} · ${todo.status}\n${todo.description}`;
+        await this.deleteTodo(todo.id);
+        return "";
+      }
       case "fyi": return this.snapshot?.updates.at(-1)?.text ?? "No status updates.";
       case "jobs": case "subagents": {
         const jobs = this.activity?.jobs.filter(job => name === "jobs" || job.subagentHandle) ?? [];
@@ -537,8 +612,56 @@ export class Conversation {
     return queued ? "Review queued for the agent." : "Review sent to the agent.";
   }
 
+  private async deleteTodo(id: number) {
+    const todo = this.snapshot?.todos.find(item => item.id === id);
+    if (!todo || !Number.isSafeInteger(id) || id < 0) throw new Error("This todo is no longer available.");
+    if (this.snapshot?.status !== "idle") throw new Error("Wait for the turn to finish before deleting a todo.");
+    const choice = await vscode.window.showWarningMessage(`Delete todo #${id}?`, {
+      modal: true, detail: todo.title,
+    }, "Delete");
+    if (choice !== "Delete" || this.closed || this.disconnected) return;
+    if (!this.snapshot.todos.some(item => item.id === id && item.title === todo.title)) {
+      throw new Error("The todo changed. Select it again.");
+    }
+    await this.session.deleteTodo(id);
+    await this.reload();
+  }
+
+  private async runShell(command: string, shared: boolean) {
+    if (this.closed || this.disconnected) throw new Error("Reconnect before running a command.");
+    if (this.shellRunning) throw new Error("A shell command is already pending.");
+    if (typeof command !== "string" || !command.trim() || typeof shared !== "boolean") throw new Error("Invalid shell command.");
+    if (shared && this.snapshot?.status !== "idle") throw new Error("Wait for the turn to finish before sharing output.");
+    this.shellRunning = true;
+    try {
+      const started = performance.now();
+      const result = JSON.parse(await this.session.localShell(command, shared));
+      if (!shared) {
+        const entry = localShellEntry(`private:${started}`, result, Math.round(performance.now() - started));
+        this.diagnostics.append(this.snapshot?.messages.at(-1)?.id, entry);
+        this.publishSnapshot();
+      }
+      this.send({ type: "shellFinished" });
+      this.refreshTotals();
+      void this.reload().catch(error => this.failed(error));
+    } finally {
+      this.shellRunning = false;
+    }
+  }
+
   private async receive(message: WebviewMessage) {
     switch (message?.type) {
+      case "shell":
+        return this.runShell(message.command, message.shared);
+      case "deleteTodo":
+        return this.deleteTodo(message.id);
+      case "cancelCompaction":
+        if (this.compaction?.active && this.compaction.id && message.id === this.compaction.id) {
+          await this.session.cancelCompaction(message.id);
+        }
+        return;
+      case "promptHistory":
+        return this.searchPrompts();
       case "inspectSession":
         return this.inspectSession();
       case "searchFiles": {
@@ -639,7 +762,7 @@ export class Conversation {
           const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
           this.attachments.restoreImages(item.images ?? []);
           this.sendFiles();
-          this.send({ type: "withdrawn", content: item.content });
+          this.send({ type: "withdrawn", content: promptDraft(item.content) });
         } finally {
           void this.reload().catch(error => this.failed(error));
         }
@@ -661,7 +784,7 @@ export class Conversation {
             if (!part) throw new Error("Selection context changed. Check the attachments before sending.");
             return formatExcerpt(part);
           });
-          const prompt = message.content.replace(/^\/\//, "/");
+          const prompt = message.content.replace(/^(\s*)\/\//, "$1/");
           const { images, paths } = await this.attachments.prepare(message.files, this.sessionDirectory);
           const references = paths.map(path => `Attached file on the session host: ${JSON.stringify(path)}`);
           const content = [prompt, ...parts, ...references].filter(Boolean).join("\n\n");

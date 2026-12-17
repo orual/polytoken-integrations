@@ -152,8 +152,14 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground, #999); 
 .file:hover { background: var(--vscode-list-hoverBackground, #5555); }
 .file-path { flex: 1; min-width: 0; direction: rtl; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
 .file-mode { color: var(--vscode-descriptionForeground, #999); font-size: 10px; }
-.todo { display: flex; align-items: flex-start; gap: 6px; padding: 4px 0; }
+.todo { position: relative; display: flex; align-items: flex-start; gap: 6px; padding: 4px 0; }
 .todo details { min-width: 0; flex: 1; }
+.todo > .todo-title { flex: 1; min-width: 0; }
+.todo .delete-todo { position: absolute; right: 0; top: 3px; display: grid; place-items: center; width: 16px; height: 16px; opacity: 0; padding: 0; color: var(--vscode-descriptionForeground); }
+.todo details + .delete-todo { right: 18px; }
+.todo:has(.delete-todo) > .todo-title { padding-right: 18px; }
+.todo:has(.delete-todo) summary { gap: 20px; }
+.todo:hover .delete-todo, .todo .delete-todo:focus-visible { opacity: 1; }
 .todo-indicator { flex: none; width: 14px; height: 14px; color: var(--vscode-descriptionForeground, #999); background: currentColor; mask: url("../media/codicons/circle-large.svg") center / contain no-repeat; }
 .todo-indicator[data-status="done"] { mask-image: url("../media/codicons/pass.svg"); color: color-mix(in srgb, var(--vscode-testing-iconPassed, #73c991) 42%, var(--vscode-descriptionForeground, #999)); }
 .todo-indicator[data-status="in_progress"] { mask-image: url("../media/codicons/session-in-progress.svg"); color: var(--vscode-textLink-foreground, #3794ff); }

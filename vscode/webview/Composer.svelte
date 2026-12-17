@@ -1,15 +1,18 @@
 <script lang="ts">
   import { tick } from "svelte";
   import UserAvatar from "./UserAvatar.svelte";
-  import type { AttachmentInfo, FileMatches } from "../src/protocol";
+  import type { AttachmentInfo, FileMatches, TranscriptEntry } from "../src/protocol";
+  import { promptHistory } from "../src/promptHistory";
   import { referenceAt, references, type Catalogue, type Suggestion } from "./references";
 
   import type { Setting as SettingName, Settings } from "../src/commands";
 
   let {
-    draft = $bindable(""), disabled, send, commands, settings, githubId, inline,
-    files, sessionId, addFiles, removeFile, matches, catalogue, searchFiles
+    draft = $bindable(""), shell = $bindable(), allowShell, disabled, send, commands, settings, githubId, inline,
+    files, sessionId, addFiles, removeFile, matches, catalogue, searchFiles, messages, searchHistory
   }: {
+    messages: TranscriptEntry[];
+    searchHistory: () => void;
     matches?: FileMatches;
     catalogue?: Catalogue;
     searchFiles: (query: string) => void;
@@ -20,6 +23,8 @@
     githubId?: string;
     inline: boolean;
     draft: string;
+    shell?: "private" | "shared";
+    allowShell: boolean;
     disabled: boolean;
     send: () => void;
     commands: { name: string; description: string }[];
@@ -35,6 +40,7 @@
   let dismissed = $state(false);
   let selected = $state(0);
   let adjustment = $state<{ value: string; level: string }>();
+  let browsing: { prompts: string[]; index: number } | undefined;
 
   function chips() {
     return Array.from(editor.querySelectorAll<HTMLElement>("[data-attachment]"));
@@ -116,13 +122,14 @@
   });
 
   function input() {
+    browsing = undefined;
     draft = editor.textContent ?? "";
     const ids = fileIds();
     for (const file of files) if (!ids.includes(file.id)) removeFile(file.id);
     updateCaret();
   }
 
-  let reference = $derived(focused && !disabled && !dismissed && collapsed
+  let reference = $derived(!shell && focused && !disabled && !dismissed && collapsed
     ? referenceAt(draft.slice(0, caret)) : undefined);
   let fileQuery = $derived(reference && !reference.kind && reference.query.length <= 1024 ? reference.query : undefined);
   let results = $derived(fileQuery !== undefined && matches?.query === fileQuery ? matches : undefined);
@@ -140,7 +147,7 @@
   });
 
   let completion = $derived.by(() => {
-    if (!focused || disabled || dismissed || !collapsed) return null;
+    if (shell || !focused || disabled || dismissed || !collapsed) return null;
     if (reference) return {
       start: reference.start,
       items: references(reference, results?.files ?? [], catalogue, settings.model?.options ?? []),
@@ -242,8 +249,57 @@
     }
   }
 
+  function browseHistory(event: KeyboardEvent) {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || files.length || disabled) return false;
+    if (browsing && draft !== browsing.prompts[browsing.index]) browsing = undefined;
+    if (!browsing) {
+      // Leave Up/Down to the editor whenever there is a draft to navigate.
+      if (event.key !== "ArrowUp" || draft || open) return false;
+      const prompts = promptHistory(messages).map(entry => entry.text);
+      if (!prompts.length) return false;
+      browsing = { prompts, index: -1 };
+    }
+    if (event.key === "ArrowUp") browsing.index = Math.min(browsing.index + 1, browsing.prompts.length - 1);
+    else if (event.key === "ArrowDown") browsing.index--;
+    else if (event.key === "Escape") browsing.index = -1;
+    else return false;
+    event.preventDefault();
+    event.stopPropagation();
+    draft = browsing.prompts[browsing.index] ?? "";
+    dismissed = true;
+    if (browsing.index < 0) browsing = undefined;
+    void tick().then(focusEnd);
+    return true;
+  }
+
   function onKeydown(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (event.isComposing || disabled) return;
+    if (event.key === "!" && !event.ctrlKey && !event.altKey && !event.metaKey && !draft && allowShell) {
+      event.preventDefault();
+      if (!event.repeat) shell = !shell ? "private" : shell === "private" ? "shared" : undefined;
+      return;
+    }
+    if (shell) {
+      if (event.key === "Escape" || (event.key === "Backspace" && !draft)) {
+        event.preventDefault();
+        event.stopPropagation();
+        draft = "";
+        shell = undefined;
+      } else if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        send();
+      }
+      return;
+    }
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "r") {
+      event.preventDefault();
+      event.stopPropagation();
+      browsing = undefined;
+      searchHistory();
+      return;
+    }
+    if (browseHistory(event)) return;
+    browsing = undefined;
     const levels = highlighted?.model?.levels;
     if (levels && levels.length > 1 && !event.ctrlKey && !event.metaKey && !event.altKey &&
         (event.key === "[" || event.key === "]")) {
@@ -289,11 +345,13 @@
 </script>
 
 <div class="composer">
-  {#if inline}
+  {#if shell}
+    <div class="shell-label" role="status">{shell === "private" ? "! Private shell" : "!! Share with agent"} · Esc to exit</div>
+  {:else if inline}
     <button class="prompt-avatar" tabindex="-1" aria-label="Focus reply" onclick={focusEnd}><UserAvatar {githubId} /></button>
   {/if}
   <div class="prompt-editor" id="{id}-prompt" bind:this={editor} role="textbox" aria-multiline="true" tabindex={disabled ? -1 : 0}
-    aria-label="Message Polytoken" contenteditable={disabled ? "false" : "plaintext-only"}
+    aria-label={shell ? "Shell command" : "Message Polytoken"} contenteditable={disabled ? "false" : "plaintext-only"}
     onpaste={event => {
       if (event.clipboardData?.files.length) {
         event.preventDefault();
@@ -301,7 +359,7 @@
         addFiles(Array.from(event.clipboardData.files));
       }
     }}
-    oninput={input} onclick={updateCaret} onkeyup={event => {
+    oninput={input} onclick={() => { browsing = undefined; updateCaret(); }} onkeyup={event => {
       if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) updateCaret();
     }} onfocus={() => { focused = true; updateCaret(); }} onblur={() => { focused = false; }}
     onkeydown={onKeydown}
@@ -329,6 +387,7 @@
 </div>
 
 <style>
+  .shell-label { color: var(--vscode-descriptionForeground, #aaa); font-size: 11px; margin-bottom: 4px; }
   .suggestions {
     max-height: min(240px, 40vh);
     overflow-y: auto;
