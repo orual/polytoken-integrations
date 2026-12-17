@@ -106,6 +106,7 @@ export type AutoHideThoughts = "always" | "whenDone" | "never";
 export type ReportAction = "copy" | "upstream";
 
 export type HostMessage =
+  | { type: "draftRecovery"; key?: string }
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
   | { type: "reportResult"; message: string }
   | { type: "shellFinished" }
@@ -190,6 +191,9 @@ function entry(value: unknown): value is TranscriptEntry {
 
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
   if (!record(value)) return null;
+  if (value.type === "draftRecovery" && optionalString(value.key)) {
+    return { type: "draftRecovery", key: value.key as string | undefined };
+  }
   if (value.type === "report" && typeof value.diagnostics === "string" && typeof value.draft === "string") {
     return { type: "report", diagnostics: value.diagnostics, draft: value.draft, diagnosticsOnly: value.diagnosticsOnly === true };
   }

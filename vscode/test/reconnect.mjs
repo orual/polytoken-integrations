@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Draft } from '../dist/draft.js';
 
 const noop = () => {};
 const vscode = {
@@ -42,14 +46,48 @@ function source(title) {
 
 function panel(t, session) {
   const messages = [];
+  const dir = mkdtempSync(join(tmpdir(), 'polytoken-tab-'));
+  const draft = new Draft(dir, '/project', session.id);
   const webview = { asWebviewUri: noop, postMessage: message => messages.push(message),
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const conversation = new Conversation({}, { webview, visible: false, onDidChangeViewState: noop },
     '/project', session, noop, {}, { onDidChangeNotes: noop },
-    { onDidChangeTreeData: noop, statusFor: () => ({ count: 0, submitting: false }) }, { directory: noop });
-  t.after(() => conversation.dispose());
-  return { messages, webview, conversation };
+    { onDidChangeTreeData: noop, statusFor: () => ({ count: 0, submitting: false }) }, { directory: noop }, draft);
+  t.after(async () => {
+    conversation.dispose();
+    await draft.clear();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { messages, webview, conversation, draft, dir };
 }
+
+test('selection recovery survives a rejected prompt and clears after delivery', async t => {
+  const session = source('test');
+  const { conversation, webview, messages, draft, dir } = panel(t, session);
+  await conversation.attach({ path: '/project/file', text: 'not on disk', dirty: true,
+    startLine: 1, startColumn: 1, endLine: 1, endColumn: 12, language: 'text' });
+  const key = messages.find(m => m.type === 'draftRecovery').key;
+  const request = { type: 'send', content: 'test', context: [1], files: [] };
+  session.sendMessage = async () => { throw Error('rejected'); };
+  webview.receive(request);
+  await tick();
+  assert.ok(messages.some(m => m.type === 'error' && m.action === 'send'));
+  const restored = new Draft(dir, '/project', session.id, key);
+  await restored.restore();
+  assert.equal(restored.excerpts.get(1).text, 'not on disk');
+  const sent = Promise.withResolvers();
+  const post = webview.postMessage;
+  webview.postMessage = message => {
+    post(message);
+    if (message.type === 'sent') sent.resolve();
+    if (message.type === 'error') sent.reject(Error(message.message));
+  };
+  session.sendMessage = async () => false;
+  webview.receive(request);
+  await sent.promise;
+  assert.equal(draft.recoveryKey, undefined);
+  await assert.rejects(new Draft(dir, '/project', session.id, key).restore(), { code: 'ENOENT' });
+});
 
 test('a stream gap replaces stale history, refreshes approvals and keeps draft files', async t => {
   const old = source('stale');

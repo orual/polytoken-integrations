@@ -1,11 +1,45 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Attachments } from '../dist/attachments.js';
+import { Draft } from '../dist/draft.js';
 import { attachmentPreview, checkedAttachment, presentAttachments } from '../dist/stagedFiles.js';
 import { maxAttachments, maxFileImageBytes } from '../dist/protocol.js';
+
+test('draft recovery is scoped to the restored tab and keeps unsaved bytes outside the session', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'polytoken-drafts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const draft = new Draft(dir, '/project', 'session');
+  const excerpt = { path: '/project/file.ts', dirty: true, text: 'unsaved selection', language: 'ts',
+    startLine: 1, startColumn: 2, endLine: 3, endColumn: 4 };
+  draft.attach(excerpt);
+  const bytes = new TextEncoder().encode('private attachment').buffer;
+  draft.attachments.add([{ name: 'private.pdf', bytes }]);
+  await draft.save();
+  const key = draft.recoveryKey;
+  const [backup] = await readdir(dir);
+  const encrypted = await readFile(path.join(dir, backup));
+  assert.equal((await stat(path.join(dir, backup))).mode & 0o077, 0);
+  for (const value of [key, excerpt.text, 'private.pdf', 'private attachment']) assert.ok(!encrypted.includes(value));
+  await assert.rejects(new Draft(dir, '/project', 'session').restore());
+  await assert.rejects(new Draft(dir, '/project', 'other', key).restore());
+  await assert.rejects(new Draft(dir, '/elsewhere', 'session', key).restore());
+  const restored = new Draft(dir, '/project', 'session', key);
+  await restored.restore();
+  assert.deepEqual([...restored.excerpts.values()], [excerpt]);
+  assert.deepEqual(restored.attachments.draftFiles(), [{ name: 'private.pdf', bytes: Buffer.from(bytes) }]);
+  encrypted[encrypted.length - 1] ^= 1;
+  await writeFile(path.join(dir, backup), encrypted);
+  await assert.rejects(new Draft(dir, '/project', 'session', key).restore());
+  restored.excerpts.clear();
+  const earlier = restored.save();
+  restored.attachments.remove(restored.attachments.list()[0].id);
+  await Promise.all([earlier, restored.save()]);
+  assert.equal(restored.recoveryKey, undefined);
+  assert.deepEqual(await readdir(dir), []);
+});
 
 test('private file copies stay inside the session and cancelled attachments never reach disk', async t => {
   const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'polytoken-attachments-'));

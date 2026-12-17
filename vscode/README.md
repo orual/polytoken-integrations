@@ -94,6 +94,12 @@ still targets the current turn. Use **Withdraw newest** to bring the most
 recent queued message and its images back for editing. If another client
 changes the queue first, check the refreshed list before trying again.
 Closing the tab detaches without stopping the daemon.
+
+When VS Code restores an open tab after a window reload, it restores the
+draft text, inline files and editor selections. Opening the same session
+in a new tab or on another device does not import that draft. Shell commands
+are never saved as drafts.
+
 If the event stream drops, the tab retries the same live session with
 increasing delays. Drafts and attachments stay in the tab. After reconnecting,
 the extension reloads history and pending approvals without resending prompts
@@ -162,7 +168,11 @@ when you send. The prompt asks the agent to read those paths. You may need
 to approve access. The model must support image tool results to see staged
 images, and reading PDFs may require a PDF reader such as `pdftotext` on
 the host. Staged copies remain with the session, including after withdrawal.
-Unsent attachments stay in memory until you close the tab.
+For reload recovery, the extension stores an encrypted copy of unsent
+attachments and selected code (including unsaved edits) in VS Code's
+extension storage on the workspace host. The recovery key stays with the
+tab's saved state. Sending, removing the last item or closing the tab
+deletes the backup. Drafts aren't sent to the daemon until you submit them.
 
 In the transcript, click an image to enlarge it or a filename to open
 the file beside the conversation. Staged images load as you scroll, including

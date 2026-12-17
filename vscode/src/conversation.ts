@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { Attachments } from "./attachments";
+import type { Draft } from "./draft";
 import { attachmentPreview, checkedAttachment, presentAttachments } from "./stagedFiles";
 import { realpath } from "node:fs/promises";
 import type { Session } from "../native";
@@ -52,12 +52,11 @@ export class Conversation {
   private cwd?: string;
   private promptId?: string;
   private readonly files = new Set<string>();
-  private readonly excerpts = new Map<number, Excerpt>();
-  private readonly attachments = new Attachments();
+  private get excerpts() { return this.draft.excerpts; }
+  private get attachments() { return this.draft.attachments; }
   private sessionDirectory?: string;
   private stagedPaths = new Set<string>();
   private imageKey?: string;
-  private nextExcerpt = 0;
   private approvals: Approvals;
   private readonly reviewListener: vscode.Disposable;
   private pending?: Pending;
@@ -72,6 +71,7 @@ export class Conversation {
     private readonly plans: Plans,
     private readonly review: ReviewQueue,
     private readonly tree: SessionTree,
+    private readonly draft: Draft,
   ) {
     this.approvals = this.createApprovals(session);
     this.monitor = this.createMonitor(session);
@@ -285,6 +285,17 @@ export class Conversation {
     this.send({ type: "attachments", files: this.attachments.list() });
   }
 
+  private async saveDraft() {
+    if (this.closed) return;
+    try {
+      await this.draft.save();
+      this.send({ type: "draftRecovery", key: this.draft.recoveryKey });
+    } catch {
+      this.send({ type: "draftRecovery" });
+      this.failed("Could not save draft attachments. They may be lost on reload.");
+    }
+  }
+
   private async sendPromptImages(history: { type: string; prompt_id?: string; item_id?: string }[]) {
     const refs = history.filter(item => item.type === "image_reference");
     const key = JSON.stringify(refs.map(item => [item.prompt_id, item.item_id]));
@@ -304,8 +315,9 @@ export class Conversation {
     }
   }
 
-  removeFile(id: number) {
+  async removeFile(id: number) {
     this.attachments.remove(id);
+    await this.saveDraft();
     this.sendFiles();
   }
 
@@ -328,12 +340,14 @@ export class Conversation {
       files.push({ name: basename(uri.fsPath), bytes: bytes.buffer });
     }
     this.attachments.add(files);
+    await this.saveDraft();
     this.sendFiles();
   }
 
-  attach(part: Excerpt) {
+  async attach(part: Excerpt) {
     if (this.closed || this.disconnected) throw new Error("Reopen this session before attaching a selection.");
-    this.excerpts.set(++this.nextExcerpt, part);
+    this.draft.attach(part);
+    await this.saveDraft();
     this.sendContext();
   }
 
@@ -868,6 +882,7 @@ export class Conversation {
         this.sendThoughtSettings();
         void this.sendAvatar();
         this.sendNotesStatus();
+        this.send({ type: "draftRecovery", key: this.draft.recoveryKey });
         this.sendContext();
         this.sendFiles();
         if (this.disconnected) {
@@ -909,12 +924,14 @@ export class Conversation {
       }
       case "removeContext":
         this.excerpts.delete(message.id);
+        await this.saveDraft();
         this.sendContext();
         return;
       case "pickFiles":
         return this.pickFiles();
       case "attachFiles":
         this.attachments.add(message.files);
+        await this.saveDraft();
         return this.sendFiles();
       case "removeFile":
         return this.removeFile(message.id);
@@ -928,6 +945,7 @@ export class Conversation {
         try {
           const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
           this.attachments.restoreImages(item.images ?? []);
+          if (this.attachments.size) await this.saveDraft();
           this.sendFiles();
           this.send({ type: "withdrawn", content: promptDraft(item.content) });
         } finally {
@@ -959,8 +977,9 @@ export class Conversation {
           const queued = await source.sendMessage(content, JSON.stringify(images));
           this.refreshTotals();
           for (const id of ids) this.excerpts.delete(id);
-          if (ids.size) this.sendContext();
           for (const id of message.files) this.attachments.remove(id);
+          if (ids.size || message.files.length) await this.saveDraft();
+          if (ids.size) this.sendContext();
           if (message.files.length) this.sendFiles();
           this.send({ type: "sent", queued });
         }

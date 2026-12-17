@@ -9,7 +9,8 @@
 
   let {
     draft = $bindable(""), shell = $bindable(), allowShell, disabled, send, commands, settings, githubId, inline,
-    files, sessionId, addFiles, removeFile, matches, catalogue, searchFiles, messages, searchHistory
+    files, sessionId, addFiles, removeFile, matches, catalogue, searchFiles, messages, searchHistory,
+    restoredLayout, saveLayout
   }: {
     messages: TranscriptEntry[];
     searchHistory: () => void;
@@ -17,6 +18,8 @@
     catalogue?: Catalogue;
     searchFiles: (query: string) => void;
     files: AttachmentInfo[];
+    restoredLayout: { index: number; offset: number }[];
+    saveLayout: (positions: { index: number; offset: number }[]) => void;
     sessionId?: string;
     addFiles: (files: File[]) => void;
     removeFile: (id: number) => void;
@@ -48,6 +51,17 @@
 
   export function fileIds() {
     return chips().map(node => Number(node.dataset.attachment));
+  }
+
+  // IDs are allocated by the current host. Persist the file's position in
+  // attachment order, plus its UTF-16 offset in the plain-text draft.
+  function rememberChips() {
+    const prefix = document.createRange();
+    prefix.selectNodeContents(editor);
+    saveLayout(chips().map(node => {
+      prefix.setEndBefore(node);
+      return { index: files.findIndex(file => file.id === Number(node.dataset.attachment)), offset: prefix.toString().length };
+    }));
   }
 
   function place(range: Range) {
@@ -94,18 +108,35 @@
     return node;
   }
 
+  let initial = true;
   $effect(() => {
     if (!editor || !sessionId) return;
+    if (initial && files.length && restoredLayout.length === files.length) {
+      let offset = 0;
+      editor.replaceChildren();
+      for (const position of restoredLayout) {
+        const file = files[position.index];
+        if (!file || position.offset < offset || position.offset > draft.length) continue;
+        editor.append(draft.slice(offset, position.offset), chip(file));
+        offset = position.offset;
+      }
+      editor.append(draft.slice(offset));
+    }
+    initial = false;
     const changed = editor.textContent !== draft;
     if (changed) {
       editor.replaceChildren(document.createTextNode(draft));
       insertion = undefined;
     }
     const pending = new Map(files.map(file => [file.id, file]));
-    for (const node of chips()) {
+    const existing = chips();
+    for (const node of existing) {
       if (!pending.delete(Number(node.dataset.attachment))) node.remove();
     }
-    if (!pending.size) return;
+    if (!pending.size) {
+      if (existing.length !== files.length) rememberChips();
+      return;
+    }
     const range = insertion?.cloneRange() ?? document.createRange();
     if (!editor.contains(range.startContainer)) range.selectNodeContents(editor);
     range.collapse(false);
@@ -115,6 +146,7 @@
       range.setStartAfter(node);
       range.collapse(true);
     }
+    rememberChips();
     if (!changed && !disabled) {
       editor.focus();
       place(range);
@@ -125,6 +157,7 @@
     browsing = undefined;
     draft = editor.textContent ?? "";
     const ids = fileIds();
+    if (ids.length) rememberChips();
     for (const file of files) if (!ids.includes(file.id)) removeFile(file.id);
     updateCaret();
   }

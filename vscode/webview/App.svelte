@@ -3,7 +3,8 @@
   declare function acquireVsCodeApi(): {
     postMessage(message: WebviewMessage): void;
     getState(): unknown;
-    setState(state: { projectPath: string; sessionId: string; draft: string; savedDrafts: string[] }): void;
+    setState(state: { projectPath: string; sessionId: string; draft: string; savedDrafts: string[];
+      recoveryKey?: string; layout: { index: number; offset: number }[] }): void;
   };
 </script>
 
@@ -57,6 +58,11 @@
   let settings = $state<Settings>({});
   let matches = $state<FileMatches>();
   const saved = vscode.getState();
+  const restoredLayout = saved && typeof saved === "object" && "layout" in saved && Array.isArray(saved.layout)
+    ? saved.layout.filter(item => Number.isInteger(item?.index) && Number.isInteger(item?.offset)) : [];
+  let layout = $state.raw<{ index: number; offset: number }[]>(restoredLayout);
+  let recoveryKey = $state(typeof saved === "object" && saved && "recoveryKey" in saved &&
+    typeof saved.recoveryKey === "string" ? saved.recoveryKey : undefined);
   let draft = $state(typeof saved === "object" && saved && "draft" in saved && typeof saved.draft === "string" ? saved.draft : "");
   let shell = $state<"private" | "shared">();
   let runningShell = $state(false);
@@ -78,7 +84,8 @@
   let composer: Composer;
   let fileNotes = $state({ count: 0, submitting: false });
   $effect(() => {
-    if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id, draft: shell ? "" : draft, savedDrafts: [...savedDrafts] });
+    if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id,
+      draft: shell ? "" : draft, savedDrafts: [...savedDrafts], recoveryKey, layout });
   });
   let sending = $state(false);
   let submittedDraft = "";
@@ -230,6 +237,10 @@
       if (receiveHighlightResult(event.data)) return;
       const message = parseHostMessage(event.data);
       if (!message) return;
+      if (message.type === "draftRecovery") {
+        recoveryKey = message.key;
+        return;
+      }
       if (message.type === "report") {
         reportResult = "";
         report = message;
@@ -510,7 +521,7 @@
             messages={session?.messages ?? []} searchHistory={() => vscode.postMessage({ type: "promptHistory" })}
             {matches} catalogue={session ?? undefined}
             searchFiles={query => vscode.postMessage({ type: "searchFiles", query })}
-            {files} sessionId={session?.id} {addFiles}
+            {files} sessionId={session?.id} {addFiles} {restoredLayout} saveLayout={positions => layout = positions}
             removeFile={id => vscode.postMessage({ type: "removeFile", id })}
             disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
           </div>

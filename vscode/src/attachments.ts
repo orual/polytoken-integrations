@@ -24,6 +24,11 @@ export class Attachments {
 
   get size() { return this.parts.size; }
 
+  draftFiles() {
+    // Staged paths are delivery state, not part of the original attachment.
+    return Array.from(this.parts.values(), ({ name, bytes }) => ({ name, bytes }));
+  }
+
   list(): AttachmentInfo[] {
     return Array.from(this.parts, ([id, part]) => ({
       id, name: part.name, size: part.bytes.length,

@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { join } from "node:path";
+import { Draft } from "./draft";
 import { chooseProject, native, openTui, Sessions, type SessionRef } from "./sessions";
 import { participant } from "./chat";
 import { Conversation } from "./conversation";
@@ -18,8 +20,11 @@ export function activate(context: vscode.ExtensionContext) {
   const focus = new WorkspaceFocus(() => tree.visible);
   const plans = new Plans(review);
   const viewType = "polytoken.session";
+  const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
+  let shuttingDown = false;
 
-  function display(projectPath: string, session: Session, restored?: vscode.WebviewPanel) {
+  function display(projectPath: string, session: Session, restored?: vscode.WebviewPanel,
+    draft = new Draft(storage, projectPath, session.id)) {
     const existing = panels.get(session.id);
     if (existing) {
       restored?.dispose();
@@ -30,7 +35,7 @@ export function activate(context: vscode.ExtensionContext) {
     const panel = restored ?? vscode.window.createWebviewPanel(
       viewType, `Polytoken · ${session.id}`, vscode.ViewColumn.Active,
     );
-    const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree);
+    const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree, draft);
     panels.set(session.id, { panel, conversation });
     const trackFocus = () => {
       if (!panel.active) return;
@@ -44,12 +49,15 @@ export function activate(context: vscode.ExtensionContext) {
       panels.delete(session.id);
       if (![...panels.values()].some(other => other.panel.active)) focus.clear();
       conversation.dispose();
+      if (!shuttingDown) {
+        void draft.clear().catch(error => console.warn("Polytoken: could not clear draft", error));
+      }
     });
     refresh();
     return conversation;
   }
 
-  async function open(arg?: SessionRef, restored?: vscode.WebviewPanel) {
+  async function open(arg?: SessionRef, restored?: vscode.WebviewPanel, recoveryKey?: string) {
     const ref = await sessions.pick(arg);
     if (!ref) {
       restored?.dispose();
@@ -61,8 +69,17 @@ export function activate(context: vscode.ExtensionContext) {
       existing.panel.reveal();
       return existing.conversation;
     }
+    let draft = new Draft(storage, ref.projectPath, ref.sessionId, recoveryKey);
+    if (recoveryKey) {
+      try {
+        await draft.restore();
+      } catch {
+        draft = new Draft(storage, ref.projectPath, ref.sessionId);
+        void vscode.window.showWarningMessage("Polytoken could not restore draft attachments. Check your draft before sending.");
+      }
+    }
     const session = await native.attachSession(ref.projectPath, ref.sessionId);
-    return display(ref.projectPath, session, restored);
+    return display(ref.projectPath, session, restored, draft);
   }
 
   async function deliver(target: SessionRef, content: string): Promise<boolean> {
@@ -80,7 +97,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (!target) return;
     if (action === "attach") {
       const conversation = await open(target);
-      conversation?.attach(selected);
+      await conversation?.attach(selected);
       return;
     }
     const feedback = await vscode.window.showInputBox({
@@ -102,7 +119,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("polytoken.addContext", () => selectionAction("attach")),
     vscode.commands.registerCommand("polytoken.removeAttachment", (item?: { sessionId: string; attachmentId: number }) => {
       if (!item || !Number.isSafeInteger(item.attachmentId)) return;
-      panels.get(item.sessionId)?.conversation.removeFile(item.attachmentId);
+      return panels.get(item.sessionId)?.conversation.removeFile(item.attachmentId);
     }),
     vscode.commands.registerCommand("polytoken.commentSelection", () => plans.annotate()),
     vscode.commands.registerCommand("polytoken.submitReview", (uri?: vscode.Uri) => plans.submit(uri)),
@@ -142,14 +159,18 @@ export function activate(context: vscode.ExtensionContext) {
               !("sessionId" in state) || typeof state.sessionId !== "string") {
             throw new Error("Select the session in the Polytoken sidebar.");
           }
-          await open({ projectPath: state.projectPath, sessionId: state.sessionId }, panel);
+          const key = "recoveryKey" in state && typeof state.recoveryKey === "string" ? state.recoveryKey : undefined;
+          await open({ projectPath: state.projectPath, sessionId: state.sessionId }, panel, key);
         } catch (error) {
           panel.dispose();
           void vscode.window.showErrorMessage(`Polytoken: ${error}`);
         }
       },
     }),
-    { dispose: () => { for (const { panel } of panels.values()) panel.dispose(); } },
+    { dispose: () => {
+      shuttingDown = true;
+      for (const { panel } of panels.values()) panel.dispose();
+    } },
   );
   context.subscriptions.push(participant(refresh));
 }
