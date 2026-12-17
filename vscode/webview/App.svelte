@@ -61,7 +61,15 @@
   let excerpts = $state<(Excerpt & { id: number })[]>([]);
   let files = $state<AttachmentInfo[]>([]);
   let promptImages = $state<Record<string, string[]>>({});
-  let uploading = $state(false);
+  let previews = $state<Record<string, string>>({});
+  let uploading = $state("");
+  let preparing = $state("");
+
+  function previewAttachment(path: string) {
+    if (path in previews) return;
+    previews[path] = "";
+    vscode.postMessage({ type: "previewAttachment", path });
+  }
   let withdrawing = $state(false);
   let composer: Composer;
   let fileNotes = $state({ count: 0, submitting: false });
@@ -112,17 +120,21 @@
 
   async function addFiles(incoming: File[]) {
     if (shell || uploading || sending || withdrawing || !incoming.length) return;
-    uploading = true;
+    uploading = "Preparing files…";
     try {
       if (incoming.length + files.length > maxAttachments ||
           [...incoming, ...files].reduce((sum, file) => sum + file.size, 0) > maxAttachmentBytes) {
         throw new Error(`Attach up to ${maxAttachments} files totalling at most 20 MiB.`);
       }
       const parts = [];
-      for (const file of incoming) parts.push(await clientFile(file));
+      for (const file of incoming) {
+        uploading = `Preparing ${parts.length + 1}/${incoming.length} · ${file.name}`;
+        parts.push(await clientFile(file, () => uploading = `Resizing ${file.name}…`));
+      }
+      uploading = `Uploading ${parts.length} ${parts.length === 1 ? "file" : "files"}…`;
       vscode.postMessage({ type: "attachFiles", files: parts });
     } catch (reason) {
-      uploading = false;
+      uploading = "";
       error = String(reason);
     }
   }
@@ -157,7 +169,9 @@
     follow = true;
     result = "";
     try {
-      const resized = await resizeHostImages(files.filter(file => ids.includes(file.id)));
+      const resized = await resizeHostImages(files.filter(file => ids.includes(file.id)),
+        name => preparing = `Resizing ${name}…`);
+      if (ids.length && sending) preparing = "Sending attachments…";
       if (sending) vscode.postMessage({ type: "send", content: submittedDraft, context, files: ids, resized });
     } catch (reason) {
       editDraft(submittedDraft);
@@ -167,6 +181,7 @@
   }
 
   function submittingDone() {
+    preparing = "";
     sending = false;
     submittedDraft = "";
   }
@@ -226,9 +241,13 @@
         promptImages = message.images;
         return;
       }
+      if (message.type === "attachmentPreview") {
+        previews[message.path] = message.preview ?? "";
+        return;
+      }
       if (message.type === "attachments") {
         files = message.files;
-        uploading = false;
+        uploading = "";
         return;
       }
       if (message.type === "withdrawn") {
@@ -268,8 +287,8 @@
         error = result = "";
         streaming = [];
         childStream = [];
-        sending = cancelling = false;
-        submittedDraft = "";
+        cancelling = false;
+        submittingDone();
         if (message.text !== undefined) editDraft(message.text);
         return;
       }
@@ -326,7 +345,7 @@
       if (message.type === "error") {
         error = message.message;
         if (message.action === "shell" || message.disconnected) runningShell = false;
-        if (message.action === "attachFiles" || message.action === "pickFiles") uploading = false;
+        if (message.action === "attachFiles" || message.action === "pickFiles") uploading = "";
         if (message.action === "withdraw") withdrawing = false;
         if (message.disconnected && session) {
           session.status = "disconnected";
@@ -434,6 +453,7 @@
           {:else}
             {@const revision = session.historyRevision}
             <Transcript messages={session.messages} {streaming} {openFile} {githubId} {autoHideThoughts} {promptImages}
+              {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
@@ -486,7 +506,7 @@
           <section class="queue" aria-label="Queued messages">
             <div class="section-heading">
               <h2>Queued · {queue.items.length}</h2>
-              <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || uploading || withdrawing || !!files.length || !!excerpts.length}
+              <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || !!uploading || withdrawing || !!files.length || !!excerpts.length}
                 title="Return the newest queued message to the composer"
                 onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision }); }}>
                 Withdraw newest
@@ -509,6 +529,7 @@
             {/each}
           </div>
         {/if}
+        {#if uploading || preparing}<div class="transfer" role="status"><progress></progress>{uploading || preparing}</div>{/if}
         {#if result}<div class="command-result" role="status"><span>{result}</span><button class="icon-button" aria-label="Dismiss result" onclick={() => result = ""}>×</button></div>{/if}
         {#if pending.needsTui}<p role="alert">Polytoken needs your input. Open the TUI to respond.</p>{/if}
         {#if error}<div class="error" role="alert"><span>{error}</span><button class="icon-button" aria-label="Dismiss error" onclick={() => error = ""}>×</button></div>{/if}
@@ -635,7 +656,7 @@
             {/each}
           </div>
           <button class="attach" title="Attach files" aria-label="Attach files"
-            disabled={!!shell || !session || session.status === "disconnected" || sending || uploading || withdrawing}
+            disabled={!!shell || !session || session.status === "disconnected" || sending || !!uploading || withdrawing}
             popovertarget={remote ? "file-sources" : undefined}
             onclick={remote ? undefined : () => vscode.postMessage({ type: "pickFiles" })}></button>
           {#if remote}
@@ -718,6 +739,8 @@
   .queued-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block: 2px; }
   .attach { background: currentColor; color: inherit; width: 18px; height: 20px; border: 0; mask: url("../media/codicons/attach.svg") center / 16px no-repeat; }
   .attach:hover { color: var(--vscode-foreground); }
+  .transfer { font-size: 12px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; padding: 4px; }
+  .transfer progress { width: 48px; height: 5px; margin-right: 8px; vertical-align: middle; accent-color: var(--vscode-progressBar-background); }
   #file-sources { margin: 0; inset: auto 12px 36px auto; padding: 4px; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, #555)); border-radius: 5px; color: var(--vscode-menu-foreground, inherit); background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526)); box-shadow: 0 3px 12px var(--vscode-widget-shadow, #0005); }
   #file-sources button { display: block; width: 100%; border: none; border-radius: 3px; padding: 5px 12px; text-align: left; color: inherit; background: transparent; font-size: 12px; }
   #file-sources button:is(:hover, :focus-visible) { color: var(--vscode-menu-selectionForeground, white); background: var(--vscode-menu-selectionBackground, #094771); }

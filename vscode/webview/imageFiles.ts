@@ -25,10 +25,11 @@ async function resize(source: ImageBitmap | HTMLImageElement, type: string) {
   }
 }
 
-export async function clientFile(file: File) {
+export async function clientFile(file: File, resizing: () => void) {
   if (file.size > maxFileImageBytes) {
     const type = imageType(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
     if (type) {
+      resizing();
       const bitmap = await createImageBitmap(file);
       try {
         const blob = await resize(bitmap, type);
@@ -44,10 +45,11 @@ export async function clientFile(file: File) {
 
 // Workspace-host files already have previews in the webview. Only send back
 // replacements for images that exceed file_read's limit.
-export async function resizeHostImages(files: AttachmentInfo[]) {
+export async function resizeHostImages(files: AttachmentInfo[], resizing: (name: string) => void) {
   const resized = [];
   for (const file of files) {
     if (!file.preview || file.size <= maxFileImageBytes) continue;
+    resizing(file.name);
     const image = new Image();
     image.src = file.preview;
     await image.decode();

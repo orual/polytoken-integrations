@@ -74,7 +74,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (viewport.closest("[inert]") || event.isComposing || event.defaultPrevented) return;
+    if (viewport.closest("[inert]") || viewport.querySelector("dialog[open]") || event.isComposing || event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
       if (!visible) previousFocus = document.activeElement as HTMLElement | null;
       const selection = window.getSelection();

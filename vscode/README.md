@@ -95,7 +95,8 @@ recent queued message and its images back for editing. If another client
 changes the queue first, check the refreshed list before trying again.
 Closing the tab detaches without stopping the daemon.
 Use **Open TUI** to attach to the same session in a terminal for controls
-outside the editor.
+outside the editor. Only one TUI can attach at a time. If VS Code warns
+that another TUI is attached, detach it in the other terminal and retry.
 
 Right-click a session in the sidebar or use the Command Palette:
 
@@ -156,6 +157,11 @@ to approve access. The model must support image tool results to see staged
 images, and reading PDFs may require a PDF reader such as `pdftotext` on
 the host. Staged copies remain with the session, including after withdrawal.
 Unsent attachments stay in memory until you close the tab.
+
+In the transcript, click an image to enlarge it or a filename to open
+the file beside the conversation. Staged images load as you scroll, including
+when you reopen the session. **Copy message** copies your caption without
+the file instructions. Expand the agent's tool call to see the full path.
 
 ## Send a selection or review several files
 

@@ -237,6 +237,13 @@ if (process.argv[2] === '--host') {
       const imageSnapshot = JSON.parse(await other.snapshot());
       const imagePrompt = imageSnapshot.history.find(item => item.type === 'user' && item.content === caption);
       assert.ok(imagePrompt);
+      const { presentAttachments, attachmentPreview } = createRequire(import.meta.url)('../dist/stagedFiles.js');
+      const rows = transcript(imageSnapshot.history);
+      const staged = presentAttachments(rows, imageSnapshot.state.session_dir);
+      const rendered = rows.find(row => row.kind === 'user' && row.promptId === imagePrompt.prompt_id);
+      assert.equal(rendered.staged.caption, 'Inspect this image.');
+      assert.deepEqual(rendered.staged.files.map(file => file.path), prepared.paths);
+      assert.equal(await attachmentPreview(prepared.paths[1], staged), `data:image/png;base64,${Buffer.from(large).toString('base64')}`);
       const recovered = JSON.parse(await other.promptImages());
       assert.equal(recovered[imagePrompt.prompt_id][0].data, images[0].data);
       const planning = await other.prompt('exercise interactive planning');

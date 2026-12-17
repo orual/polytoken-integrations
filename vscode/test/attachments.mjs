@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Attachments } from '../dist/attachments.js';
+import { attachmentPreview, checkedAttachment, presentAttachments } from '../dist/stagedFiles.js';
 import { maxAttachments, maxFileImageBytes } from '../dist/protocol.js';
 
 test('private file copies stay inside the session and cancelled attachments never reach disk', async t => {
@@ -68,6 +69,35 @@ test('inline images share the JSON limit with the escaped prompt; PDFs and overf
   assert.deepEqual(await readFile(paths[0]), Buffer.from(jpeg));
   assert.equal(path.extname(paths[1]), '.pdf');
   assert.deepEqual(await readFile(paths[1]), Buffer.from(pdf));
+  const user = { kind: 'user', text: content };
+  const tool = { kind: 'tool', brief: paths[0], locations: [{ path: paths[0] }] };
+  const allowed = presentAttachments([user, tool], await realpath(dir));
+  assert.equal(user.text, content);
+  assert.equal(user.staged.caption, prompt);
+  assert.deepEqual(user.staged.files.map(file => file.image), [true, false]);
+  assert.equal(tool.brief, 'cat.jpeg');
+  assert.equal(tool.locations[0].path, paths[0]);
+  assert.equal(await attachmentPreview(paths[0], allowed), `data:image/jpeg;base64,${Buffer.from(jpeg).toString('base64')}`);
+  assert.equal((await checkedAttachment(paths[1], allowed)).size, pdf.length);
+  await rm(paths[0]);
+  await symlink(paths[1], paths[0]);
+  await assert.rejects(attachmentPreview(paths[0], allowed));
+  await assert.rejects(checkedAttachment(paths[0], allowed));
+});
+
+test('only complete attachment suffixes for the current session become clickable', () => {
+  const directory = path.resolve('session');
+  const file = path.join(directory, 'attachment-xAaB32', 'report.pdf');
+  const text = `Attached file on the session host: ${JSON.stringify(file)}`;
+  const legacy = { kind: 'user', text };
+  assert.deepEqual([...presentAttachments([legacy], directory)], [file]);
+  assert.equal(legacy.staged.caption, '');
+  const foreign = `Attached file on the session host: ${JSON.stringify(path.join(directory + '-other', 'attachment-xAaB32', 'report.pdf'))}`;
+  for (const value of [`quote: ${text}`, `${text}\nextra text`, foreign, text.replace('report.pdf', '..')]) {
+    const user = { kind: 'user', text: value };
+    assert.equal(presentAttachments([user], directory).size, 0);
+    assert.equal(user.staged, undefined);
+  }
 });
 
 test('oversized host images require a matching resized copy before staging', async t => {

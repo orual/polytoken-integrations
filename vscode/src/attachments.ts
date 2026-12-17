@@ -2,6 +2,7 @@ import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { maxAttachmentBytes, maxAttachments, maxFileImageBytes, type AttachmentInfo } from "./protocol";
 import { imageType } from "./imageType";
+import { attachmentHeading } from "./stagedFiles";
 
 interface FilePart {
   name: string;
@@ -96,7 +97,7 @@ export class Attachments {
       paths.push(part.staged);
     }
     const references = paths.map(path => JSON.stringify(path)).join("\n");
-    const content = [prompt, references && `Read the attached files on the session host:\n${references}`]
+    const content = [prompt, references && attachmentHeading + references]
       .filter(Boolean).join("\n\n");
     return { images, paths, content };
   }

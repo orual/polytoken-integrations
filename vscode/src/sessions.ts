@@ -25,7 +25,14 @@ export async function chooseProject() {
   return folders.length === 1 ? folders[0] : vscode.window.showWorkspaceFolderPick();
 }
 
-export function openTui(ref: SessionRef) {
+export async function openTui(ref: SessionRef) {
+  // The live registry reports TUI attachments; `sessions --all` omits them.
+  const { stdout } = await promisify(execFile)("polytoken", ["sessions", "--format", "json"]);
+  const live: { session_id: string; attachment_state: string }[] = JSON.parse(stdout);
+  if (live.some(row => row.session_id === ref.sessionId && row.attachment_state === "attached")) {
+    void vscode.window.showWarningMessage("A TUI is already attached to this session. Detach it in the other terminal, then try again.");
+    return;
+  }
   vscode.window.createTerminal({
     name: `Polytoken · ${ref.sessionId}`,
     cwd: vscode.Uri.file(ref.projectPath),

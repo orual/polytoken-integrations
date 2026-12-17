@@ -1,13 +1,18 @@
 <script lang="ts">
   import type { AutoHideThoughts, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
   import { modelIcons } from "./modelIcons";
+  import { visible } from "./highlight";
   import { toolText } from "./toolText";
   import Markdown from "./Markdown.svelte";
   import Diff from "./Diff.svelte";
   import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
 
-  let { messages, streaming, openFile, githubId, model, models, rewind, copy, autoHideThoughts, promptImages }: {
+  let { messages, streaming, openFile, githubId, model, models, rewind, copy, autoHideThoughts, promptImages,
+    previews, previewAttachment, openAttachment }: {
+    previews?: Record<string, string>;
+    previewAttachment?: (path: string) => void;
+    openAttachment?: (path: string) => void;
     copy?: (text: string) => void;
     promptImages?: Record<string, string[]>;
     autoHideThoughts: AutoHideThoughts;
@@ -38,7 +43,18 @@
     return rows;
   });
   const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  let viewer: HTMLDialogElement;
+  let selected = $state<{ src: string; name: string }>();
+  function showImage(src: string, name: string) {
+    selected = { src, name };
+    viewer.showModal();
+  }
 </script>
+
+<dialog bind:this={viewer} aria-label="Image preview" onclose={() => selected = undefined}>
+  <button class="close" aria-label="Close preview" onclick={() => viewer.close()}>×</button>
+  {#if selected}<img src={selected.src} alt={selected.name} />{/if}
+</dialog>
 
 {#snippet agentAvatar(source?: string)}
   {@const label = source ? labels.get(source) ?? source : "Polytoken"}
@@ -168,19 +184,38 @@
         </div>
       {/if}
     {:else}
+      {@const text = message.staged?.caption ?? message.text}
       <article class="message" class:user={message.kind === "user"} aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
         {#if message.kind === "user"}
           <UserAvatar {githubId} />
           {@const images = message.promptId ? promptImages?.[message.promptId] : undefined}
-          <div class="prompt-text">{message.text}{#each images ?? [] as image, index}
-            {#if image}<img class="prompt-image" src={image} loading="lazy" alt={`Attachment ${index + 1}`} />{:else}[Image unavailable]{/if}
-          {/each}</div>
+          <div class="prompt-text">{text}{#if images?.length || message.staged}
+            <div class="attachments">
+              {#each images ?? [] as image, index}
+                {@const name = `Attachment ${index + 1}`}
+                {#if image}
+                  <button class="thumbnail" onclick={() => showImage(image, name)}>
+                    <img class="prompt-image" src={image} loading="lazy" alt={name} />
+                  </button>
+                {:else}[Image unavailable]{/if}
+              {/each}
+              {#each message.staged?.files ?? [] as file, position (`${position}:${file.path}`)}
+                {@const preview = previews?.[file.path]}
+                <button class:thumbnail={!!preview} title={file.name}
+                  use:visible={() => { if (file.image) previewAttachment?.(file.path); }}
+                  onclick={() => preview ? showImage(preview, file.name) : openAttachment?.(file.path)}>
+                  {#if preview}<img class="prompt-image" src={preview} alt={file.name} />
+                  {:else}<span>{file.name}</span>{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}</div>
         {:else}
           {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{:else}<span></span>{/if}
           <Markdown text={message.text} />
         {/if}
-        {#if copy && message.text}
-          <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(message.text)}>
+        {#if copy && text}
+          <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(text)}>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
               <rect x="5.5" y="5.5" width="9" height="9" rx="1" /><path d="M10.5 4V2.5q0-1-1-1h-7q-1 0-1 1v7q0 1 1 1H4" />
             </svg>
@@ -245,6 +280,15 @@
   .provider[data-provider="fireworks"] { mask-image: url("../media/fireworks.svg"); }
   .provider[data-provider="together"] { mask-image: url("../media/together.svg"); }
   .prompt-text { white-space: pre-wrap; }
+  .attachments { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; white-space: normal; }
+  .attachments button, .close { border: 1px solid var(--vscode-panel-border, #8885); border-radius: 5px; background: var(--vscode-editorWidget-background, #8882); color: inherit; padding: 3px 7px; max-width: 100%; font-size: 12px; overflow-wrap: anywhere; }
+  .attachments button:hover { border-color: var(--vscode-focusBorder); }
+  .attachments .thumbnail { padding: 0; cursor: zoom-in; }
+  .thumbnail img { margin: 0; }
+  dialog { border: 0; padding: 0; background: transparent; }
+  dialog::backdrop { background: #000b; }
+  dialog img { display: block; max-width: 90vw; max-height: 90vh; }
+  .close { position: absolute; right: 5px; top: 5px; background: #000b; color: white; font-size: 18px; }
   :is(.message, .notice, summary):has(> :is(.copy, .rewind)) { position: relative; padding-right: 26px; }
   .message:has(> .copy + .rewind) { padding-right: 48px; }
   .message:has(> .rewind) > .copy { right: 22px; }

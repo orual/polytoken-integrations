@@ -14,6 +14,7 @@ export const maxAttachmentBytes = 20 * 1024 * 1024;
 export const maxFileImageBytes = 5_000_000;
 export const maxAttachments = 16;
 export interface AttachmentInfo { id: number; name: string; size: number; preview?: string }
+export interface StagedPrompt { caption: string; files: { name: string; path: string; image: boolean }[] }
 export interface FileMatches { query: string; files: string[]; building: boolean; truncated: boolean; failed?: boolean }
 export interface InputQueue {
   revision: string;
@@ -59,7 +60,7 @@ export type TranscriptEntry =
   | ShellEntry
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string; model?: string }
-  | { id: string; kind: "user" | "assistant"; text: string; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
+  | { id: string; kind: "user" | "assistant"; text: string; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
   | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string; rewind?: RewindPoint }
   | ToolEntry
   | Notice;
@@ -107,6 +108,7 @@ export type HostMessage =
   | { type: "shellFinished" }
   | { type: "fileMatches"; matches: FileMatches }
   | { type: "promptImages"; images: Record<string, string[]> }
+  | { type: "attachmentPreview"; path: string; preview?: string }
   | { type: "attachments"; files: AttachmentInfo[] }
   | { type: "withdrawn"; content: string }
   | { type: "recalled"; text?: string }
@@ -145,6 +147,7 @@ export type WebviewMessage =
   | { type: "send"; content: string; context: number[]; files: number[]; resized?: { id: number; bytes: ArrayBuffer }[] }
   | { type: "withdraw"; revision: string }
   | { type: "pickFiles" }
+  | { type: "previewAttachment" | "openAttachment"; path: string }
   | { type: "attachFiles"; files: { name: string; bytes: ArrayBuffer }[] }
   | { type: "removeFile"; id: number }
   | { type: "removeContext"; id: number }
@@ -186,6 +189,9 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
     const { query, files, building, truncated, failed } = value.matches;
     if (typeof query !== "string" || !Array.isArray(files) || !files.every(file => typeof file === "string")) return null;
     return { type: "fileMatches", matches: { query, files, building: building === true, truncated: truncated === true, failed: failed === true } };
+  }
+  if (value.type === "attachmentPreview" && typeof value.path === "string" && optionalString(value.preview)) {
+    return { type: "attachmentPreview", path: value.path, preview: value.preview as string | undefined };
   }
   if (value.type === "promptImages" && record(value.images)) {
     return { type: "promptImages", images: value.images as Record<string, string[]> };

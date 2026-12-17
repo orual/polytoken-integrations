@@ -132,7 +132,7 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand("polytoken.openTui", async (arg?: SessionRef) => {
       const ref = await sessions.pick(arg);
-      if (ref) openTui(ref);
+      if (ref) await openTui(ref);
     }),
     vscode.window.registerWebviewPanelSerializer(viewType, {
       async deserializeWebviewPanel(panel, state) {

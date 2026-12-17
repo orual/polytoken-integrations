@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { Attachments } from "./attachments";
+import { attachmentPreview, checkedAttachment, presentAttachments } from "./stagedFiles";
+import { realpath } from "node:fs/promises";
 import type { Session } from "../native";
 import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
@@ -47,6 +49,7 @@ export class Conversation {
   private readonly excerpts = new Map<number, Excerpt>();
   private readonly attachments = new Attachments();
   private sessionDirectory?: string;
+  private stagedPaths = new Set<string>();
   private imageKey?: string;
   private nextExcerpt = 0;
   private readonly approvals: Approvals;
@@ -589,7 +592,7 @@ export class Conversation {
         await this.changeSetting(name === "permissions" ? "permission" : name, args);
         return "";
       case "detach": this.panel.dispose(); return "";
-      case "tui": openTui({ projectPath: this.projectPath, sessionId: this.session.id }); return "";
+      case "tui": await openTui({ projectPath: this.projectPath, sessionId: this.session.id }); return "";
       case "refresh": this.refresh(); this.refreshTotals(); await Promise.all([this.approvals.refresh(), this.loadSettings(), this.refreshDiagnostics()]); return "";
       case "pins": return this.snapshot?.flags.map(file => `${file.mode}: ${file.path}`).join("\n") || "No flagged files.";
       case "plan": await this.showPlan(); return "";
@@ -879,6 +882,14 @@ export class Conversation {
         return openTui({ projectPath: this.projectPath, sessionId: this.session.id });
       case "openPlan":
         return this.showPlan(message.requestId);
+      case "previewAttachment": {
+        const preview = await attachmentPreview(message.path, this.stagedPaths).catch(() => undefined);
+        return this.send({ type: "attachmentPreview", path: message.path, preview });
+      }
+      case "openAttachment":
+        await checkedAttachment(message.path, this.stagedPaths);
+        await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(message.path), vscode.ViewColumn.Beside);
+        return;
       case "openFile": {
         const detail = this.activity?.detail;
         const childLink = detail?.state === "transcript" && detail.messages.some(entry =>
@@ -1012,7 +1023,12 @@ export class Conversation {
         if (this.closed || this.disconnected) return;
         if (this.dirty) continue;
         const session = sessionFromNative(snapshot, { id: this.session.id, projectPath: this.projectPath }, this.failures);
-        this.sessionDirectory = typeof snapshot.state.session_dir === "string" ? snapshot.state.session_dir : undefined;
+        const directory = snapshot.state.session_dir;
+        if (typeof directory === "string" && directory !== this.sessionDirectory) {
+          this.sessionDirectory = await realpath(directory).catch(() => directory);
+          if (this.closed || this.disconnected) return;
+        }
+        this.stagedPaths = this.sessionDirectory ? presentAttachments(session.messages, this.sessionDirectory) : new Set();
         session.cwd = resolve(this.projectPath, session.cwd ?? ".");
         const changed = session.cwd !== this.cwd || session.sourceControl?.kind !== this.snapshot?.sourceControl?.kind;
         this.snapshot = session;
