@@ -17,9 +17,10 @@ under the first project that lists it unless it has its own heading.
 
 Hover over a session and click the star to keep it in **Starred**. These
 are Polytoken's own stars (`/star-session`), so starred sessions also survive
-normal session cleanup. With project grouping enabled, each project has
-its own **Starred** section. Expand **Older sessions** to see unstarred,
-inactive conversations last updated more than a week ago.
+normal session cleanup. With project grouping enabled, **Starred** stays
+above the project folders and shows each session’s project. Expand
+**Older sessions** to see unstarred, inactive conversations last updated
+more than a week ago.
 
 Right-click a session and choose **Rename Session…**. Leave the title blank
 to restore the automatic title. You can also star, unstar and rename sessions

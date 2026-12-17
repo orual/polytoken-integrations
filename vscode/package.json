@@ -53,7 +53,7 @@
         "polytoken.groupSessionsByProject": {
           "type": "boolean",
           "default": false,
-          "description": "Group sessions by their project folder in the Polytoken sidebar."
+          "description": "Group sessions by project folder below a shared Starred section in the Polytoken sidebar."
         },
         "polytoken.diffBase": {
           "type": "string",

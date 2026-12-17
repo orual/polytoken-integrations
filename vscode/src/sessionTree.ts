@@ -119,16 +119,13 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
   private sessionRows(rows: Iterable<Row>, parent?: Project): Node[] {
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const older: Section = { kind: "older", parent, sessions: [] };
-    const starred: Section = { kind: "starred", parent, sessions: [] };
     const visible: Node[] = [];
     for (const row of rows) {
       const hidden = !row.live && row.sessionId !== this.active && Date.parse(row.updatedAt) < cutoff;
-      row.parent = row.starred ? starred : hidden ? older : parent;
-      if (row.starred) starred.sessions.push(row);
-      else if (hidden) older.sessions.push(row);
+      row.parent = hidden ? older : parent;
+      if (hidden) older.sessions.push(row);
       else visible.push(row);
     }
-    if (starred.sessions.length) visible.unshift(starred);
     if (older.sessions.length) visible.push(older);
     return visible;
   }
@@ -138,19 +135,23 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       const entries = await this.sessions.getChildren();
       this.grouped = vscode.workspace.getConfiguration("polytoken").get<boolean>("groupSessionsByProject", false);
       const projects = (vscode.workspace.workspaceFolders ?? []).map<Project>(folder => ({ kind: "project", folder, sessions: [], explorers: [] }));
+      const starred: Section = { kind: "starred", sessions: [] };
+      const ungrouped: Row[] = [];
       this.rows.clear();
       for (const entry of entries) {
-        let parent = this.grouped ? projects.find(p => p.folder.uri.fsPath === entry.projectPath) : undefined;
-        if (this.grouped && !parent) {
+        let parent: Project | Section | undefined = entry.starred ? starred :
+          this.grouped ? projects.find(p => p.folder.uri.fsPath === entry.projectPath) : undefined;
+        if (!parent && this.grouped) {
           parent = { kind: "project", folder: { name: basename(entry.projectPath), uri: vscode.Uri.file(entry.projectPath) }, sessions: [], explorers: [] };
           projects.push(parent);
         }
         const row: Row = { ...entry, kind: "session", parent };
-        parent?.sessions.push(row);
+        (parent?.sessions ?? ungrouped).push(row);
         this.rows.set(row.sessionId, row);
       }
       this.activity.show(this.visible, entries.filter(row => row.live && this.sessions.canBrowse(row)));
-      if (!this.grouped) return this.sessionRows(this.rows.values());
+      const first = starred.sessions.length ? [starred] : [];
+      if (!this.grouped) return [...first, ...this.sessionRows(ungrouped)];
       const paths = await Promise.all(projects.map(async parent => {
         const project = parent.folder.uri.fsPath;
         if (!this.sessions.inWorkspace(project) && !parent.sessions.some(row => this.sessions.canBrowse(row))) return;
@@ -169,7 +170,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
           parent.explorers.push({ kind: "explorer", parent, path: linked, linked: true });
         }
       });
-      return projects;
+      return [...first, ...projects];
     }
     if (!("kind" in node)) return [];
     if (node.kind === "project") return [...node.explorers, ...this.sessionRows(node.sessions, node)];
@@ -234,7 +235,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       item.id = `${active ? "active" : "session"}:${node.sessionId}`;
       item.contextValue = node.live ? "polytoken.liveSession" : "polytoken.session";
       if (node.starred) item.contextValue += ".starred";
-      const project = !this.grouped && (this.sessions.showAll || (vscode.workspace.workspaceFolders?.length ?? 0) > 1)
+      const project = (this.grouped ? node.starred : this.sessions.showAll || (vscode.workspace.workspaceFolders?.length ?? 0) > 1)
         ? basename(node.projectPath) : undefined;
       const { state, unread } = this.activity.get(node.sessionId);
       const label = state && indicators[state][0];
