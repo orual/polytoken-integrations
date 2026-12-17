@@ -621,6 +621,10 @@ if (process.argv[2] === '--host') {
       assert.match(html, /<html/i);
       assert.ok(html.includes(other.id));
       assert.equal((await listed()).isLive, false);
+      const resumed = await native.attachSession(ref.projectPath, other.id);
+      assert.equal(resumed.id, other.id);
+      assert.equal(JSON.parse(await resumed.snapshot()).state.session_title, 'Sidebar title');
+      resumed.detach();
       sessions.dispose();
       process.send({ kind: 'independent' });
     } else {

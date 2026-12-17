@@ -29,31 +29,32 @@ export function activate(context: vscode.ExtensionContext) {
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
   let shuttingDown = false;
 
-  function display(projectPath: string, session: Session, restored?: vscode.WebviewPanel,
-    draft = new Draft(storage, projectPath, session.id)) {
-    const existing = panels.get(session.id);
+  function display(projectPath: string, session: Session | string, restored?: vscode.WebviewPanel, savedDraft?: Draft) {
+    const sessionId = typeof session === "string" ? session : session.id;
+    const existing = panels.get(sessionId);
     if (existing) {
       restored?.dispose();
       existing.panel.reveal();
-      session.detach();
+      if (typeof session !== "string") session.detach();
       return existing.conversation;
     }
     const panel = restored ?? vscode.window.createWebviewPanel(
-      viewType, `Polytoken · ${session.id}`, vscode.ViewColumn.Active,
+      viewType, `Polytoken · ${sessionId}`, vscode.ViewColumn.Active,
     );
+    const draft = savedDraft ?? new Draft(storage, projectPath, sessionId);
     const conversation = new Conversation(context.extensionUri, panel, projectPath, session, refresh, focus, plans, review, tree, draft, attribution);
-    tree.activity.track(session.id, panel);
-    panels.set(session.id, { panel, conversation });
+    tree.activity.track(sessionId, panel);
+    panels.set(sessionId, { panel, conversation });
     const trackFocus = () => {
       if (!panel.active) return;
-      const ref = { projectPath, sessionId: session.id };
+      const ref = { projectPath, sessionId };
       sessions.focused(ref);
       tree.focus(ref);
     };
     trackFocus();
     panel.onDidChangeViewState(trackFocus);
     panel.onDidDispose(() => {
-      panels.delete(session.id);
+      panels.delete(sessionId);
       if (![...panels.values()].some(other => other.panel.active)) focus.clear();
       conversation.dispose();
       if (!shuttingDown) {
@@ -85,7 +86,8 @@ export function activate(context: vscode.ExtensionContext) {
         void vscode.window.showWarningMessage("Polytoken could not restore draft attachments. Check your draft before sending.");
       }
     }
-    const session = await native.attachSession(ref.projectPath, ref.sessionId);
+    // Restoration must neither depend on a live daemon nor run project startup hooks.
+    const session = restored ? ref.sessionId : await native.attachSession(ref.projectPath, ref.sessionId);
     return display(ref.projectPath, session, restored, draft);
   }
 

@@ -4,7 +4,7 @@
     postMessage(message: WebviewMessage): void;
     getState(): unknown;
     setState(state: { projectPath: string; sessionId: string; draft: string; savedDrafts: string[];
-      recoveryKey?: string; layout: { index: number; offset: number }[] }): void;
+      recoveryKey?: string; pendingDraft?: string; layout: { index: number; offset: number }[] }): void;
   };
 </script>
 
@@ -61,6 +61,11 @@
   let settings = $state<Settings>({});
   let matches = $state<FileMatches>();
   const saved = vscode.getState();
+  const restored = saved && typeof saved === "object" && "projectPath" in saved && typeof saved.projectPath === "string"
+    && "sessionId" in saved && typeof saved.sessionId === "string"
+    ? { projectPath: saved.projectPath, id: saved.sessionId } : undefined;
+  const interrupted = saved && typeof saved === "object" && "pendingDraft" in saved && typeof saved.pendingDraft === "string"
+    ? saved.pendingDraft : undefined;
   const restoredLayout = saved && typeof saved === "object" && "layout" in saved && Array.isArray(saved.layout)
     ? saved.layout.filter(item => Number.isInteger(item?.index) && Number.isInteger(item?.offset)) : [];
   let layout = $state.raw<{ index: number; offset: number }[]>(restoredLayout);
@@ -69,8 +74,13 @@
   let draft = $state(typeof saved === "object" && saved && "draft" in saved && typeof saved.draft === "string" ? saved.draft : "");
   let shell = $state<"private" | "shared">();
   let runningShell = $state(false);
-  let savedDrafts = $state<string[]>(saved && typeof saved === "object" && "savedDrafts" in saved && Array.isArray(saved.savedDrafts)
-    ? saved.savedDrafts.filter(text => typeof text === "string") : []);
+  const previousDrafts = saved && typeof saved === "object" && "savedDrafts" in saved && Array.isArray(saved.savedDrafts)
+    ? saved.savedDrafts.filter(text => typeof text === "string") : [];
+  if (interrupted !== undefined) {
+    error = "Delivery unknown. Check the transcript and queue before resending.";
+    if (interrupted) previousDrafts.push(interrupted);
+  }
+  let savedDrafts = $state<string[]>(previousDrafts);
   let excerpts = $state<(Excerpt & { id: number })[]>([]);
   let files = $state<AttachmentInfo[]>([]);
   let promptImages = $state<Record<string, string[]>>({});
@@ -87,8 +97,10 @@
   let composer: Composer;
   let fileNotes = $state({ count: 0, submitting: false });
   $effect(() => {
-    if (session?.projectPath) vscode.setState({ projectPath: session.projectPath, sessionId: session.id,
-      draft: shell ? "" : draft, savedDrafts: [...savedDrafts], recoveryKey, layout });
+    const identity = session ?? restored;
+    if (identity?.projectPath) vscode.setState({ projectPath: identity.projectPath, sessionId: identity.id,
+      draft: shell ? "" : draft, savedDrafts: [...savedDrafts], recoveryKey, layout,
+      pendingDraft: sending ? submittedDraft : undefined });
   });
   let sending = $state(false);
   let submittedDraft = "";
@@ -281,6 +293,7 @@
         return;
       }
       if (message.type === "shellFinished") {
+        if (!runningShell) return;
         runningShell = false;
         draft = "";
         shell = undefined;
@@ -617,8 +630,9 @@
         <div class="notices">
         {#if connectionLost === "offline"}
           <div class="error" role="alert">
-            <span>Couldn’t reconnect. Check that the session is running.</span>
+            <span>Disconnected. Resume starts the daemon if it stopped.</span>
             <button class="terminal-button" onclick={() => vscode.postMessage({ type: "reconnect" })}>Retry</button>
+            <button class="terminal-button" onclick={() => vscode.postMessage({ type: "resume" })}>Resume session</button>
           </div>
         {/if}
         {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}

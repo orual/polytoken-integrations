@@ -49,7 +49,9 @@ A few controls and shortcuts are tailored to the editor:
 - Click the paperclip, drag and drop files, or paste images to attach up to 16 files (20 MiB total). Images that fit travel inline; larger images, PDFs, and other files are staged privately in the session directory on the workspace host.
 - Hover over a prompt, compaction, context clear, facet switch, or question (or run `/rewind`) to rewind an idle session's history, todos, and flags without modifying files on disk.
 
-Draft text, attachments, and selected code are preserved across VS Code window reloads for open tabs. If the daemon event stream drops, the tab reconnects automatically and reloads history and pending approvals without resending prompts.
+Open tabs keep draft text, attachments, and selected code across window reloads. If the daemon stops responding, the tab tries to reconnect and reloads history and pending approvals. **Retry** looks for a running daemon. **Resume session** can also start a stopped daemon and run the project's startup hooks.
+
+The extension never resends a prompt automatically. If you see **Delivery unknown**, check the transcript and queue before sending the recovered draft again.
 
 ## Reviewing code and plans
 

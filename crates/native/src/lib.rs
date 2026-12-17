@@ -647,12 +647,16 @@ impl Session {
 
     #[napi]
     pub async fn local_shell(&self, command: String, shared: bool) -> Result<String> {
+        let mut detached = self.detached.subscribe();
         self.ensure_attached()?;
-        let output = self
-            .daemon
-            .local_shell(&command, shared)
-            .await
-            .map_err(js_error)?;
+        // Dropping the HTTP request stops waiting, not the remote command.
+        let output = tokio::select! {
+            biased;
+            _ = detached.changed() => return Err(Error::from_reason(
+                "Lost the shell connection. The command may still be running. Check before retrying.",
+            )),
+            result = self.daemon.local_shell(&command, shared) => result.map_err(js_error)?,
+        };
         serde_json::to_string(&output).map_err(js_error)
     }
 

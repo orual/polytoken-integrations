@@ -3,10 +3,10 @@ import type { Session } from "../native";
 import type { Diagnostics } from "./diagnostics";
 import type { ReportAction, SessionSnapshot } from "./protocol";
 
-export async function diagnosticSummary(session: Session, snapshot?: SessionSnapshot) {
+export async function diagnosticSummary(session: Session | undefined, snapshot?: SessionSnapshot) {
   const [version, data] = await Promise.all([
-    session.inspect("version").then(raw => JSON.parse(raw).version).catch(() => undefined),
-    session.diagnostics().then((raw): Diagnostics => JSON.parse(raw)).catch(() => undefined),
+    session?.inspect("version").then(raw => JSON.parse(raw).version).catch(() => undefined),
+    session?.diagnostics().then((raw): Diagnostics => JSON.parse(raw)).catch(() => undefined),
   ]);
   const extension = vscode.extensions.getExtension("orual.polytoken")?.packageJSON.version;
   const remote = vscode.env.remoteName;
@@ -30,13 +30,14 @@ export async function diagnosticSummary(session: Session, snapshot?: SessionSnap
   return lines.join("\n");
 }
 
-export async function shareReport(session: Session, action: ReportAction, text: string) {
+export async function shareReport(session: Session | undefined, action: ReportAction, text: string) {
   if (typeof text !== "string" || !text.trim()) return "Enter a report first.";
   if (action === "copy") {
     await vscode.env.clipboard.writeText(text);
     return "Copied.";
   }
   if (action !== "upstream") return "Unknown feedback destination.";
+  if (!session) return "Reconnect before sending feedback.";
   const send = "Send to Polytoken";
   const choice = await vscode.window.showWarningMessage("Send this report to Polytoken?", {
     modal: true, detail: text,

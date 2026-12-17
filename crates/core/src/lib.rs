@@ -245,11 +245,7 @@ impl LiveSession {
         );
         let mut daemon = Daemon {
             root: cwd.canonicalize()?,
-            client: Client::builder()
-                .no_proxy()
-                .redirect(Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .build()?,
+            client: Daemon::client_builder().build()?,
             port: self.port.context("Missing daemon port")?,
             token: credential(
                 self.credential_file_path
@@ -287,16 +283,32 @@ impl Daemon {
         Self::json(self.request(Method::POST, "/client-context").json(&context)).await
     }
 
+    fn client_builder() -> reqwest::ClientBuilder {
+        Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+    }
+
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        self.client
+        self.request_with(&self.client, method, path)
+    }
+
+    fn request_with(&self, client: &Client, method: Method, path: &str) -> reqwest::RequestBuilder {
+        client
             .request(method, format!("http://127.0.0.1:{}{path}", self.port))
             .bearer_auth(&self.token)
     }
 
     pub async fn events(&self) -> Result<Response> {
+        // The daemon sends SSE comments every 25s. Count bytes before parsing
+        // discards those comments. Foreground shells can be silent indefinitely.
+        let client = Self::client_builder()
+            .read_timeout(Duration::from_secs(75))
+            .build()?;
         let response = tokio::time::timeout(
             Duration::from_secs(10),
-            self.request(Method::GET, "/events")
+            self.request_with(&client, Method::GET, "/events")
                 .header("Accept", "text/event-stream")
                 .send(),
         )
@@ -547,20 +559,27 @@ impl Daemon {
             body["operation_context"] =
                 json!({"daemon_epoch":epoch,"window":token,"operation":operation});
         }
+        let unconfirmed = if path == "/prompt" {
+            "Delivery unknown. Check the transcript and queue before resending"
+        } else {
+            "Daemon response lost. Check Polytoken before retrying"
+        };
         let response = self
             .request(Method::POST, path)
             .json(&body)
             .timeout(Duration::from_secs(15))
             .send()
-            .await?;
+            .await
+            .context(unconfirmed)?;
         let status = response.status();
+        ensure!(!status.is_server_error(), "{unconfirmed} ({status})");
         ensure!(status.is_success(), "Daemon returned {status}");
-        let bytes = response.bytes().await?;
+        let bytes = response.bytes().await.context(unconfirmed)?;
         // Plugin-owned questions can still return an empty 200 with an operation context.
         if path.starts_with("/interrogative/") && status == 200 && bytes.is_empty() {
             return Ok(Value::Null);
         }
-        let reply: Value = serde_json::from_slice(&bytes)?;
+        let reply: Value = serde_json::from_slice(&bytes).context(unconfirmed)?;
         if !window.is_null() {
             let result = &reply["operation_result"];
             ensure!(

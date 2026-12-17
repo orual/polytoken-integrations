@@ -54,7 +54,7 @@ function source(title) {
 function panel(t, session) {
   const messages = [];
   const dir = mkdtempSync(join(tmpdir(), 'polytoken-tab-'));
-  const draft = new Draft(dir, '/project', session.id);
+  const draft = new Draft(dir, '/project', typeof session === 'string' ? session : session.id);
   const webview = { asWebviewUri: noop, postMessage: message => messages.push(message),
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const conversation = new Conversation({}, { webview, visible: false, onDidChangeViewState: noop },
@@ -377,6 +377,52 @@ test('a stream gap replaces stale history, refreshes approvals and keeps draft f
   current.stream.resolve(JSON.stringify({ session_id: current.id, event: { type: 'stream_discontinuity' } }));
   await tick();
   assert.ok(current.detached);
+});
+
+test('a failed initial snapshot recovers even if the event stream stays open', async t => {
+  const old = source('stale');
+  old.snapshot = async () => { throw Error('lost response'); };
+  native.reconnectSession = async () => source('recovered');
+  const { webview, messages } = panel(t, old);
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.ok(old.detached);
+  assert.equal(replay(messages.filter(m => m.type === 'snapshot')).messages[0].text, 'recovered');
+});
+
+test('restoring a stopped session keeps the draft and only resumes on explicit request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [];
+  native.reconnectSession = async () => { throw Error('not running'); };
+  const resumed = source('recovered');
+  native.attachSession = async (...args) => {
+    requests.push(args);
+    if (requests.length === 1) throw Error('startup failed');
+    return resumed;
+  };
+  const { webview, messages, draft } = panel(t, resumed.id);
+  draft.attach({ path: '/project/file', text: 'unsaved selection' });
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.ok(messages.some(m => m.type === 'disconnected' && m.retrying));
+  for (let i = 0; i < 10 && messages.at(-1).retrying; i++) {
+    t.mock.timers.tick(60_000);
+    await tick();
+  }
+  assert.deepEqual(messages.at(-1), { type: 'disconnected', retrying: false });
+  assert.deepEqual(requests, []);
+  webview.receive({ type: 'resume' });
+  webview.receive({ type: 'resume' });
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(messages.at(-1), { type: 'disconnected', retrying: false });
+  webview.receive({ type: 'ready' });
+  assert.equal(messages.filter(m => m.type === 'context').at(-1).excerpts[0].text, 'unsaved selection');
+  webview.receive({ type: 'resume' });
+  await tick();
+  assert.deepEqual(requests[1], ['/project', resumed.id]);
+  assert.equal(replay(messages.filter(m => m.type === 'snapshot')).messages[0].text, 'recovered');
+  assert.ok(messages.some(m => m.type === 'pending'));
 });
 
 test('retries stop, manual retry is single-flight and closing the tab releases a late connection', async t => {

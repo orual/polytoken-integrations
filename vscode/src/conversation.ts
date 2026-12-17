@@ -32,12 +32,23 @@ import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sess
 
 export class Conversation {
   private closed = false;
-  private connection: "online" | "reconnecting" | "offline" = "online";
+  private connection: "reconnecting" | "offline" | {
+    session: Session; monitor: ActivityMonitor; approvals: Approvals;
+  } = "offline";
   private readonly lifetime = new AbortController();
-  private get disconnected() { return this.connection !== "online"; }
+  private get disconnected() { return !this.live; }
   private loading?: Session;
   private dirty = false;
-  private monitor: ActivityMonitor;
+  private readonly sessionId: string;
+  private get live() { return typeof this.connection === "string" ? undefined : this.connection; }
+  private get connected() {
+    const live = this.live;
+    if (!live) throw new Error("Wait for the session to reconnect.");
+    return live;
+  }
+  private get session() { return this.connected.session; }
+  private get monitor() { return this.connected.monitor; }
+  private get approvals() { return this.connected.approvals; }
   private activity?: Activity;
   private snapshot?: SessionSnapshot;
   private published?: SessionSnapshot["messages"];
@@ -67,7 +78,6 @@ export class Conversation {
   private sessionDirectory?: string;
   private stagedPaths = new Set<string>();
   private imageKey?: string;
-  private approvals: Approvals;
   private readonly reviewListener: vscode.Disposable;
   private pending?: Pending;
   private lastOutcome: "completed" | "failed" | "idle" = "idle";
@@ -76,7 +86,7 @@ export class Conversation {
     extension: vscode.Uri,
     private readonly panel: vscode.WebviewPanel,
     private readonly projectPath: string,
-    private session: Session,
+    session: Session | string,
     private readonly refresh: () => void,
     private readonly workspaceFocus: WorkspaceFocus,
     private readonly plans: Plans,
@@ -85,8 +95,7 @@ export class Conversation {
     private readonly draft: Draft,
     private readonly attribution?: Attribution,
   ) {
-    this.approvals = this.createApprovals(session);
-    this.monitor = this.createMonitor(session);
+    this.sessionId = typeof session === "string" ? session : session.id;
     this.reviewListener = vscode.Disposable.from(
       vscode.workspace.onDidSaveTextDocument(document => {
         const folder = vscode.workspace.getWorkspaceFolder(document.uri);
@@ -100,8 +109,8 @@ export class Conversation {
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("polytoken.githubAvatar")) void this.sendAvatar();
         if (event.affectsConfiguration("polytoken.agentAttribution")) {
-          this.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
-          if (this.snapshot) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
+          this.live?.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
+          if (this.snapshot && this.live) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
         }
         if (Object.keys(transcriptDefaults).some(key => event.affectsConfiguration(`polytoken.${key}`))) this.sendTranscriptSettings();
         if (event.affectsConfiguration("polytoken.diffBase") || event.affectsConfiguration("polytoken.diffTrunk")) {
@@ -116,7 +125,7 @@ export class Conversation {
         this.panelReady = false;
         this.published = undefined;
       }
-      this.monitor.show(panel.visible && !this.disconnected);
+      this.live?.monitor.show(panel.visible);
       this.focusDirectory();
     });
     const root = vscode.Uri.joinPath(extension, "dist", "webview");
@@ -136,12 +145,18 @@ export class Conversation {
       </head><body data-remote="${remote}"><div id="app"></div>
         <script type="module" nonce="${nonce}" src="${uri("session.js")}"></script>
       </body></html>`;
-    this.startWatching();
+    if (typeof session === "string") void this.reconnect(0);
+    else this.connect(session);
+  }
+
+  private connect(session: Session, attempts = 0) {
+    this.connection = { session, approvals: this.createApprovals(session), monitor: this.createMonitor(session) };
+    this.startWatching(attempts);
   }
 
   private createApprovals(session: Session) {
     return new Approvals(session, pending => {
-      if (this.closed || session !== this.session || this.disconnected) return;
+      if (this.closed || session !== this.live?.session) return;
       this.pending = pending;
       this.updateIndicator();
       this.sendPending();
@@ -190,12 +205,12 @@ export class Conversation {
     });
   }
 
-  private async reconnect(attempts: number) {
-    const delays = [0, 500, 1000, 2000, 4000, 8000];
+  private async reconnect(attempts: number, resume = false) {
+    const delays = resume ? [0] : [0, 500, 1000, 2000, 4000, 8000];
     this.connection = "reconnecting";
-    this.tree.activity.update(this.session.id, "reconnecting");
+    this.tree.activity.update(this.sessionId, "reconnecting");
     this.send({ type: "disconnected", retrying: true });
-    this.panel.title = `Reconnecting · ${this.session.id}`;
+    this.panel.title = `Reconnecting · ${this.sessionId}`;
     while (attempts < delays.length && !this.closed) {
       const delay = delays[attempts++];
       if (delay) {
@@ -210,30 +225,29 @@ export class Conversation {
       let candidate: Session | undefined;
       let state;
       try {
-        candidate = await native.reconnectSession(this.projectPath, this.session.id);
+        candidate = resume
+          ? await native.attachSession(this.projectPath, this.sessionId)
+          : await native.reconnectSession(this.projectPath, this.sessionId);
         if (this.closed) return candidate.detach();
         // Subscribe before reading history, so events during recovery are buffered.
         state = await this.readSnapshot(candidate);
       } catch (error) {
         candidate?.detach();
+        if (resume) this.failed(error);
         if (attempts === delays.length) console.warn("Polytoken reconnect failed", error);
         continue;
       }
       if (this.closed) return candidate.detach();
-      this.session = candidate;
-      this.approvals = this.createApprovals(candidate);
-      this.monitor = this.createMonitor(candidate);
-      this.connection = "online";
+      this.connect(candidate, attempts);
       this.applySnapshot(state);
-      this.startWatching(attempts);
       this.refreshControls();
       this.refresh();
       return;
     }
     if (this.closed) return;
     this.connection = "offline";
-    this.tree.activity.update(this.session.id, "offline", true);
-    this.panel.title = `Disconnected · ${this.session.id}`;
+    this.tree.activity.update(this.sessionId, "offline", true);
+    this.panel.title = `Disconnected · ${this.sessionId}`;
     this.send({ type: "disconnected", retrying: false });
   }
 
@@ -250,8 +264,8 @@ export class Conversation {
     this.lifetime.abort();
     clearTimeout(this.totalsTimer);
     this.reviewListener.dispose();
-    this.monitor.dispose();
-    void this.session.detach();
+    this.live?.monitor.dispose();
+    this.live?.session.detach();
   }
 
   private refreshTotals(delay = 0) {
@@ -304,7 +318,7 @@ export class Conversation {
   }
 
   private sendNotesStatus() {
-    const status = this.review.statusFor({ projectPath: this.projectPath, sessionId: this.session.id });
+    const status = this.review.statusFor({ projectPath: this.projectPath, sessionId: this.sessionId });
     this.send({ type: "fileNotes", ...status });
   }
 
@@ -387,6 +401,7 @@ export class Conversation {
   }
 
   async supportsCommentReplies() {
+    if (this.closed || this.disconnected) return false;
     const { plan } = JSON.parse(await this.session.inspect("tools"));
     return [plan?.full_schema, plan?.deferred_catalog].some(list =>
       Array.isArray(list) && list.some(tool => tool?.name === commentTool));
@@ -569,7 +584,7 @@ export class Conversation {
   private updateDiagnostics() {
     const source = this.session;
     void this.refreshDiagnostics().catch(error => {
-      if (source !== this.session || this.disconnected) return;
+      if (source !== this.live?.session) return;
       this.diagnostics.add(this.snapshot?.messages.at(-1)?.id, "error", String(error));
       this.publishSnapshot();
     });
@@ -730,7 +745,7 @@ export class Conversation {
 
   private async showReport(diagnosticsOnly: boolean, draft: string) {
     const snapshot = this.disconnected && this.snapshot ? { ...this.snapshot, status: "disconnected" as const } : this.snapshot;
-    const diagnostics = await diagnosticSummary(this.session, snapshot);
+    const diagnostics = await diagnosticSummary(this.live?.session, snapshot);
     this.send({ type: "report", diagnosticsOnly, diagnostics, draft });
   }
 
@@ -899,7 +914,7 @@ export class Conversation {
         if (this.sharingReport) return;
         this.sharingReport = true;
         try {
-          const result = await shareReport(this.session, message.action, message.text);
+          const result = await shareReport(this.live?.session, message.action, message.text);
           this.send({ type: "reportResult", message: result });
         } catch {
           this.send({ type: "reportResult", message: "Could not complete the action. You can still select and copy the text." });
@@ -957,13 +972,13 @@ export class Conversation {
         return;
       }
       case "reconnect":
-        if (this.connection === "offline" && !this.closed) await this.reconnect(0);
+      case "resume":
+        if (this.connection === "offline" && !this.closed) await this.reconnect(0, message.type === "resume");
         return;
       case "resync":
         this.published = undefined;
         return this.publishSnapshot();
       case "ready": {
-        const source = this.session;
         this.panelReady = true;
         this.published = undefined;
         this.imageKey = undefined;
@@ -979,7 +994,16 @@ export class Conversation {
           if (this.snapshot) this.send({ type: "snapshot", session: this.snapshot });
           return this.send({ type: "disconnected", retrying: this.connection === "reconnecting" });
         }
-        await this.reload();
+        const source = this.session;
+        try {
+          await this.reload();
+        } catch (error) {
+          // Without a first snapshot the composer cannot recover even if
+          // the event stream stays open. Detach to trigger normal recovery.
+          if (!this.closed && source === this.live?.session) source.detach();
+          console.warn("Polytoken could not load the session", error);
+          return;
+        }
         if (!this.closed && !this.disconnected && source === this.session) this.refreshControls();
         return;
       }
@@ -997,7 +1021,7 @@ export class Conversation {
         }
         return;
       case "visibleJobs":
-        if (Array.isArray(message.handles)) this.monitor.visibleJobs(message.handles);
+        if (Array.isArray(message.handles)) this.live?.monitor.visibleJobs(message.handles);
         return;
       case "revealAgent": {
         if (this.closed || this.disconnected) return;
@@ -1064,10 +1088,13 @@ export class Conversation {
           const prompt = message.content.replace(/^(\s*)\/\//, "$1/");
           const { images, content } = await this.attachments.prepare(message.files, this.sessionDirectory,
             [prompt, ...parts].filter(Boolean).join("\n\n"), message.resized);
+          if (this.closed || source !== this.live?.session) {
+            throw new Error("Connection changed while preparing your message. Nothing was sent.");
+          }
           const queued = await source.sendMessage(content, JSON.stringify(images));
           // Admission and cancellation are separate daemon operations. A
           // failed stop must never put an already delivered draft back.
-          if (queued && message.interruptPromptId && message.interruptPromptId === this.promptId && source === this.session) {
+          if (queued && message.interruptPromptId && message.interruptPromptId === this.promptId && source === this.live?.session) {
             void source.cancel(message.interruptPromptId).catch(error =>
               this.failed(`Message queued, but could not stop the previous turn: ${error}`, "cancel"));
           }
@@ -1109,7 +1136,7 @@ export class Conversation {
         void this.approvals.refresh().catch(error => this.failed(error));
         return this.reload();
       case "openTui":
-        return openTui({ projectPath: this.projectPath, sessionId: this.session.id });
+        return openTui({ projectPath: this.projectPath, sessionId: this.sessionId });
       case "openPlan":
         return this.showPlan(message.requestId);
       case "previewAttachment": {
@@ -1246,7 +1273,7 @@ export class Conversation {
   }
 
   private async readSnapshot(source: Session) {
-    const previous = source === this.session && this.historyTotal !== undefined ? this.snapshot : undefined;
+    const previous = source === this.live?.session && this.historyTotal !== undefined ? this.snapshot : undefined;
     const raw = JSON.parse(await source.snapshot(previous?.historyRevision, this.historyTotal));
     const unchanged = raw.history === null && previous && raw.historyRevision === previous.historyRevision;
     const session = sessionFromNative(unchanged ? { ...raw, history: [] } : raw,

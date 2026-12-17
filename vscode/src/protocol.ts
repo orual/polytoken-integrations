@@ -167,6 +167,7 @@ export type HostMessage =
 export type WebviewMessage =
   | { type: "resync" }
   | { type: "reconnect" }
+  | { type: "resume" }
   | { type: "shareReport"; action: ReportAction; text: string }
   | { type: "shell"; command: string; shared: boolean }
   | { type: "deleteTodo"; id: number }
