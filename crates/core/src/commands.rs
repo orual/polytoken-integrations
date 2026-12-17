@@ -8,6 +8,30 @@ use serde_json::{Value, json};
 
 use crate::Daemon;
 
+fn feedback_body(text: &str) -> Value {
+    json!({
+        "text": text,
+        "daemon_log_selected": false,
+        "correlation_id": uuid::Uuid::new_v4().to_string(),
+    })
+}
+
+pub async fn report_feedback(daemon: &Daemon, text: &str) -> Result<&'static str> {
+    ensure!(!text.trim().is_empty(), "Feedback cannot be empty");
+    let (_, report) = daemon
+        .control(Method::POST, "/feedback/report", Some(feedback_body(text)))
+        .await?;
+    Ok(feedback_status(&report))
+}
+
+fn feedback_status(report: &Value) -> &'static str {
+    match report["outcome"]["type"].as_str() {
+        Some("submitted") => "Feedback submitted.",
+        Some("not_sent") => "Feedback was not sent.",
+        _ => "Feedback delivery unconfirmed. Check before resubmitting.",
+    }
+}
+
 pub fn safe_segment(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 512
@@ -292,6 +316,31 @@ pub async fn run(daemon: &Daemon, name: &str, args: &str) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_sends_only_reviewed_text_and_a_fresh_identifier() {
+        let mut body = feedback_body("my report");
+        let id = body
+            .as_object_mut()
+            .unwrap()
+            .remove("correlation_id")
+            .unwrap();
+        assert_ne!(id, feedback_body("my report")["correlation_id"]);
+        assert_eq!(
+            body,
+            json!({"text":"my report","daemon_log_selected":false})
+        );
+    }
+
+    #[test]
+    fn only_confirmed_feedback_is_reported_as_submitted() {
+        for reason in ["delivery_unconfirmed", "unknown", "future_outcome"] {
+            let report = json!({"outcome":{"type":reason, "event_id":"example"}});
+            assert!(feedback_status(&report).contains("unconfirmed"));
+        }
+        assert!(feedback_status(&json!({"outcome":{"type":"not_sent"}})).contains("not sent"));
+        assert!(feedback_status(&json!({"outcome":{"type":"submitted"}})).contains("submitted"));
+    }
 
     #[test]
     fn parses_goal_like_tui() {

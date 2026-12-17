@@ -538,16 +538,7 @@ pub async fn execute(session: &crate::Session<'_>, call: &Invocation) -> Result<
         "/rewind" => rewind(session,args).await?,
         "/export-session" => export(daemon,session.id).await?,
         "/feedback" if args.is_empty() => "Use `/feedback TEXT` for a text-only report. For logs or screenshots, use `/feedback` in the Polytoken TUI.".into(),
-        "/feedback" => {
-            let (_,report) = daemon.control(Method::POST,"/feedback/report",Some(json!({
-                "text":args,"daemon_log_selected":false,"correlation_id":uuid::Uuid::new_v4().to_string()
-            }))).await?;
-            match report["outcome"]["type"].as_str() {
-                Some("submitted") => "Feedback submitted.".into(),
-                Some("not_sent") => "Feedback was not sent.".into(),
-                _ => "Feedback delivery unconfirmed. Check before resubmitting.".into(),
-            }
-        }
+        "/feedback" => commands::report_feedback(daemon, args).await?.into(),
         "/license" => "[License agreement](https://docs.polytoken.dev/legal/license-agreement/) · [Privacy policy](https://docs.polytoken.dev/legal/privacy-policy/) · [Open-source licenses](https://docs.polytoken.dev/legal/open-source-licenses/)".into(),
         "/theme" => "Polytoken themes affect the terminal only. Use Zed's theme selector for the editor, or `/theme` in the Polytoken TUI.".into(),
         "/inputdebug" => "The adapter receives submitted prompts, not keystrokes. Run `/inputdebug` in the Polytoken TUI to inspect terminal input.".into(),

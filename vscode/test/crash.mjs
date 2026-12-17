@@ -81,6 +81,8 @@ if (process.argv[2] === '--host') {
       assert.equal(catalogStatus.providers.mock, 2);
       const { inspectionReport } = createRequire(import.meta.url)('../dist/diagnostics.js');
       const report = async section => inspectionReport(section, await other.inspect(section));
+      assert.ok(JSON.parse(await other.inspect('version')).version);
+      await assert.rejects(other.reportFeedback('  '), /empty/);
       assert.match(await report('plugins'), /plugins/i);
       assert.match(await report('lsp'), /Language servers/);
       assert.match(await report('tools'), /ask_user_question/);

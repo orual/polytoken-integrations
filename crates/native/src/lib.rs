@@ -296,6 +296,7 @@ impl Session {
     pub async fn inspect(&self, section: String) -> Result<String> {
         self.ensure_attached()?;
         let path = match section.as_str() {
+            "version" => "/version",
             "plugins" => "/plugins",
             "lsp" => "/lsp/status",
             "tools" => "/tools/effective",
@@ -572,6 +573,15 @@ impl Session {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| Error::from_reason("Missing prompt ID; check Polytoken before retrying"))
+    }
+
+    #[napi]
+    pub async fn report_feedback(&self, text: String) -> Result<String> {
+        self.ensure_attached()?;
+        polytoken_core::commands::report_feedback(&self.daemon, &text)
+            .await
+            .map(String::from)
+            .map_err(js_error)
     }
 
     #[napi]
