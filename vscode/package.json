@@ -36,7 +36,31 @@
             "Notify even when the conversation is active.",
             "Do not show completion notifications."
           ],
-          "description": "Show a notification when the main agent finishes a turn in an open session."
+          "description": "Show a notification when the main agent completes a turn successfully in an open session."
+        },
+        "polytoken.inputNotifications": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["background", "always", "off"],
+          "default": "background",
+          "enumDescriptions": [
+            "Notify when another tab is active or the VS Code window is unfocused.",
+            "Notify even when the conversation is active.",
+            "Do not show input notifications."
+          ],
+          "description": "Show a notification when an open session needs permission, an answer, or another decision."
+        },
+        "polytoken.failureNotifications": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["background", "always", "off"],
+          "default": "background",
+          "enumDescriptions": [
+            "Notify when another tab is active or the VS Code window is unfocused.",
+            "Notify even when the conversation is active.",
+            "Do not show failure notifications."
+          ],
+          "description": "Show a notification when the main agent’s turn fails in an open session."
         },
         "polytoken.autoHideThoughts": {
           "type": "string",

@@ -13,6 +13,8 @@ let focusChanged;
 const vscode = {
   window: {
     state: { focused: true },
+    showInformationMessage: noop,
+    showErrorMessage: noop,
     onDidChangeWindowState: listener => { focusChanged = listener; return { dispose: noop }; },
   },
   Disposable: { from: () => ({ dispose: noop }) },
@@ -58,8 +60,9 @@ function panel(t, session) {
   const draft = new Draft(dir, '/project', typeof session === 'string' ? session : session.id);
   const webview = { asWebviewUri: noop, postMessage: message => messages.push(message),
     onDidReceiveMessage(listener) { this.receive = listener; } };
-  const conversation = new Conversation({}, { webview, visible: false, onDidChangeViewState: noop },
-    '/project', session, noop, {}, { onDidChangeNotes: noop },
+  const tab = { webview, visible: false, active: false, onDidChangeViewState: noop, reveal: noop };
+  const conversation = new Conversation({}, tab,
+    '/project', session, noop, { clear: noop, focus: async () => {} }, { onDidChangeNotes: noop },
     { onDidChangeTreeData: noop, syncReplies: async () => {}, statusFor: () => ({ count: 0, submitting: false }) },
     { directory: noop, activity: { update: noop } }, draft);
   t.after(async () => {
@@ -67,8 +70,92 @@ function panel(t, session) {
     await draft.clear();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { messages, webview, conversation, draft, dir };
+  return { messages, webview, conversation, draft, dir, tab };
 }
+
+test('input notifications follow new pending requests, not refreshes or reconnects', async t => {
+  const session = source('Review');
+  const current = source('Review');
+  const pending = [{ interrogative_type: 'permission', interrogative_id: 'a', question: 'private command' }];
+  session.pendingPermissions = current.pendingPermissions = async () => JSON.stringify(pending);
+  native.reconnectSession = async () => current;
+  const info = t.mock.method(vscode.window, 'showInformationMessage', async (_, action) => action);
+  const { tab, webview } = panel(t, session);
+  const reveal = t.mock.method(tab, 'reveal');
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.equal(info.mock.callCount(), 1);
+  assert.doesNotMatch(info.mock.calls[0].arguments[0], /private command/);
+  assert.equal(reveal.mock.callCount(), 1);
+  session.stream.resolve(null);
+  await tick();
+  assert.equal(info.mock.callCount(), 1);
+  pending.push({ type: 'ask_user_question', interrogative_id: 'b',
+    payload: { questions: [{ id: 'q', mode: 'text', question: 'Which project?' }] } });
+  const next = Promise.withResolvers();
+  current.nextEvent = () => next.promise;
+  current.detach = () => next.resolve(null);
+  current.stream.resolve(JSON.stringify({ session_id: current.id, event: { type: 'ask_user_question' } }));
+  await tick();
+  assert.equal(info.mock.callCount(), 2);
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.equal(info.mock.callCount(), 2);
+  pending.push({ interrogative_type: 'unknown', interrogative_id: 'tui-1' });
+  webview.receive({ type: 'ready' });
+  await tick();
+  pending.push({ interrogative_type: 'unknown', interrogative_id: 'tui-2' });
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.equal(info.mock.callCount(), 4);
+});
+
+test('input, failure and completion notifications respect independent settings and focus', async t => {
+  const modes = { completionNotifications: 'off', failureNotifications: 'always' };
+  t.mock.method(vscode.workspace, 'getConfiguration', () => ({ get: (key, fallback) => modes[key] ?? fallback }));
+  const info = t.mock.method(vscode.window, 'showInformationMessage');
+  const errors = t.mock.method(vscode.window, 'showErrorMessage');
+  t.after(() => { vscode.window.state.focused = true; });
+  const session = source('Test');
+  let pending = [];
+  session.pendingPermissions = async () => JSON.stringify(pending);
+  let next = session.stream;
+  session.nextEvent = () => next.promise;
+  session.detach = () => next.resolve(null);
+  const emit = async event => {
+    next.resolve(JSON.stringify({ session_id: session.id, event }));
+    next = Promise.withResolvers();
+    await tick();
+  };
+  const { tab, webview } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  tab.active = true;
+  const request = async id => {
+    pending = [{ interrogative_type: 'permission', interrogative_id: id, question: 'Allow?' }];
+    await emit({ type: 'interrogative' });
+  };
+  await request('focused');
+  assert.equal(info.mock.callCount(), 0);
+  await emit({ type: 'turn_outcome_v1', outcome: 'errored' });
+  assert.equal(errors.mock.callCount(), 1);
+  vscode.window.state.focused = false;
+  await request('unfocused');
+  assert.equal(info.mock.callCount(), 1);
+  modes.inputNotifications = 'off';
+  await request('muted');
+  await emit({ type: 'turn_outcome_v1', outcome: 'completed' });
+  assert.equal(info.mock.callCount(), 1);
+  modes.completionNotifications = 'background';
+  await emit({ type: 'turn_outcome_v1', outcome: 'completed' });
+  assert.equal(info.mock.callCount(), 2);
+  await emit({ type: 'turn_outcome_v1', outcome: 'errored', subagent_handle: 'child' });
+  await emit({ type: 'turn_outcome_v1', outcome: 'errored', superseded_by: 'retry' });
+  await emit({ type: 'turn_outcome_v1', outcome: 'cancelled' });
+  modes.failureNotifications = 'off';
+  await emit({ type: 'turn_outcome_v1', outcome: 'errored' });
+  assert.equal(errors.mock.callCount(), 1);
+});
 
 test('completion fades without losing unread activity or overriding a newer state', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

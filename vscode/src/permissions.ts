@@ -50,14 +50,18 @@ export class Approvals {
   private readonly answering = new Set<string>();
 
   constructor(private readonly source: Pick<Session, "pendingPermissions" | "answerPermission" | "answerRequest">,
-    private readonly publish: (pending: Pending) => void) {}
+    private readonly publish: (pending: Pending, requestIds?: Set<string>) => void) {}
 
   async refresh() {
     const revision = ++this.revision;
     const response = await this.source.pendingPermissions();
     if (revision !== this.revision) return;
-    this.pending = pendingRequests(JSON.parse(response));
-    this.publish(this.pending);
+    const items = JSON.parse(response);
+    this.pending = pendingRequests(items);
+    // Include requests that only the TUI can render, without forwarding their payloads.
+    const ids = new Set<string>();
+    for (const item of items) ids.add(typeof item?.interrogative_id === "string" ? item.interrogative_id : "unknown");
+    this.publish(this.pending, ids);
   }
 
   plan(id: string) {

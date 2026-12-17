@@ -81,6 +81,8 @@ export class Conversation {
   private imageKey?: string;
   private readonly reviewListener: vscode.Disposable;
   private pending?: Pending;
+  // Keep request identity across stream reconnects, even while the UI is cleared.
+  private pendingIds = new Set<string>();
   private lastOutcome: "completed" | "failed" | "idle" = "idle";
 
   constructor(
@@ -156,11 +158,16 @@ export class Conversation {
   }
 
   private createApprovals(session: Session) {
-    return new Approvals(session, pending => {
+    return new Approvals(session, (pending, ids) => {
       if (this.closed || session !== this.live?.session) return;
       this.pending = pending;
       this.updateIndicator();
       this.sendPending();
+      if (ids) {
+        const newInput = [...ids].some(id => !this.pendingIds.has(id));
+        this.pendingIds = ids;
+        if (newInput) this.notify("input");
+      }
     });
   }
 
@@ -1193,12 +1200,18 @@ export class Conversation {
     }
   }
 
-  private async notifyCompletion() {
-    const mode = vscode.workspace.getConfiguration("polytoken").get<string>("completionNotifications", "background");
+  private notify(kind: "input" | "completion" | "failure") {
+    const mode = vscode.workspace.getConfiguration("polytoken").get<string>(`${kind}Notifications`, "background");
     if (mode === "off" || (mode === "background" && this.panel.active && vscode.window.state.focused)) return;
-    const ref = { projectPath: this.projectPath, sessionId: this.session.id };
-    const choice = await vscode.window.showInformationMessage(`Polytoken finished: ${this.panel.title}`, "Open session");
-    if (choice === "Open session") await vscode.commands.executeCommand("polytoken.openSession", ref);
+    const title = this.panel.title || this.sessionId;
+    const action = "Open session";
+    const notification = kind === "failure"
+      ? vscode.window.showErrorMessage(`Polytoken turn failed: ${title}`, action)
+      : vscode.window.showInformationMessage(
+          kind === "input" ? `Polytoken needs your input: ${title}` : `Polytoken finished: ${title}`, action);
+    void Promise.resolve(notification).then(choice => {
+      if (choice === action && !this.closed) this.panel.reveal();
+    }).catch(error => console.warn("Polytoken notification failed", error));
   }
 
   private async watch() {
@@ -1216,9 +1229,8 @@ export class Conversation {
       if (event.type === "turn_outcome_v1" && !event.subagent_handle && !event.superseded_by) {
         this.lastOutcome = turnIndicator(event.outcome);
         this.tree.activity.update(this.session.id, this.lastOutcome, this.lastOutcome !== "idle");
-        if (this.lastOutcome === "completed") {
-          void this.notifyCompletion().catch(error => vscode.window.showErrorMessage(String(error)));
-        }
+        if (this.lastOutcome === "completed") this.notify("completion");
+        if (this.lastOutcome === "failed") this.notify("failure");
       }
       const notice = providerNotice(event);
       if (notice) {
