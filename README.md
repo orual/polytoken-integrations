@@ -20,6 +20,8 @@ programs.polytoken = {
 
 Desktop and server installation are independent. See the
 [Home Manager module](modules/polytoken/README.md#vs-code) for server setup.
+See [VS Code engineering notes](vscode/ROADMAP.md) for Linux portability
+and the open question of Outpost integration.
 For inline replies, see the [comment plugin](plugins/comment/README.md).
 The current plugin preview is unsigned. Enabling it requires a separate
 opt-in that permits unsigned local plugins across all projects for that user.
