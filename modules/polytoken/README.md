@@ -61,9 +61,12 @@ but leaves the server's copy installed.
 
 Set `programs.polytoken.vscode.commentPlugin.enable = true;` to add
 `polytoken-install-comment` to your path and trust the `comment` plugin
-signed by this repository's VSIX workflow on `main`. Run
-`polytoken-install-comment .` in each project or use **Polytoken: Install
-Comment Plugin…** in VS Code. Polytoken still asks for approval.
+signed by this repository's VSIX workflow on `main`. This alone does
+not allow unsigned plugins. The current preview is unsigned. Setting
+`programs.polytoken.vscode.commentPlugin.allowUnsignedLocal = true;`
+also permits **all unsigned local plugins across all projects** for your
+account on this host. Approval is still required. To undo it, disable the
+option and set `programs.polytoken.settings.plugin_trust.allow_unsigned_local = false;`.
 See [comment plugin setup](../../plugins/comment/README.md) for facet
 configuration and how to revoke trust.
 

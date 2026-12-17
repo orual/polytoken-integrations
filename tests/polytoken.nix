@@ -122,6 +122,13 @@
       vscode.enable = true;
       vscode.commentPlugin.enable = true;
     };
+    unsigned = mkHome {
+      enable = true;
+      vscode.commentPlugin = {
+        enable = true;
+        allowUnsignedLocal = true;
+      };
+    };
     server = mkHome {
       enable = true;
       vscode.server.enable = true;

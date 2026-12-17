@@ -232,10 +232,13 @@ run **Polytoken: Submit File Review** from the Command Palette.
 Busy agents queue feedback. Plan comments stay with
 the plan and use the [plan review workflow](#questions-and-plan-review).
 
-For inline replies, [configure the trusted publisher](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment)
-and run **Polytoken: Install Comment Plugin…**. Choose the project and
-either download the matching release or select a signed package on the
-workspace host. The command leaves trust settings and approvals unchanged.
+Inline replies require an [optional unsigned preview](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment).
+Polytoken rejects unsigned plugins by default. Allowing them applies to
+**all projects for your account on the workspace host**. If you opt in,
+run **Polytoken: Install Comment Plugin…** and select the project. The
+release VSIX checks the whole package against its embedded checksum, not
+a publisher signature. Approve only `comment` with zero host capabilities.
+The command leaves trust settings and approvals unchanged.
 
 If the destination tab is open and its active facet exposes
 `plugin__comment__reply`, the preview includes a comment ID for each note.
@@ -515,9 +518,8 @@ and select a completed run. Download the artifact for the workspace host:
 `linux-arm64` for ARM Linux. The Linux packages target glibc.
 
 Maintainers can select **Run workflow** and choose a branch or tag. Builds
-run only on request. Only runs on `main` sign and verify the optional
-comment plugin. On `main`, check **Create a draft GitHub Release** to collect
-all three VSIXs, `comment.signed.pt-plugin`, and `SHA256SUMS` in a draft. The tag
+run only on request. On `main`, check **Create a draft GitHub Release** to collect
+all three VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` in a draft. The tag
 is `vscode-v<version>` from `vscode/package.json`. Review the draft and
 publish it separately. This workflow never publishes to the Marketplace.
 

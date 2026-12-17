@@ -71,6 +71,10 @@ class PolytokenModuleTest(unittest.TestCase):
         self.assertEqual(publisher["plugin_name"], "comment")
         self.assertEqual(publisher["issuer"], "https://token.actions.githubusercontent.com")
         self.assertTrue(publisher["identity"].endswith("/vsix.yml@refs/heads/main"))
+        self.activate("unsigned")
+        trust = self.read_config()["plugin_trust"]
+        self.assertTrue(trust["allow_unsigned_local"])
+        self.assertEqual(trust["trusted_publishers"], [existing, publisher])
 
     def test_server_install_waits_for_first_connection_and_is_idempotent(self):
         self.activate("server")

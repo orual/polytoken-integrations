@@ -128,25 +128,35 @@ export function activate(context: vscode.ExtensionContext) {
       if (!folder) return;
       const project = folder.uri.fsPath;
       const version = context.extension.packageJSON.version;
+      const { install, unsignedSha256 } = require("./install.cjs");
       const source = await vscode.window.showQuickPick([
-        { label: `Download from GitHub Release vscode-v${version}`, local: false },
-        { label: "Choose a signed package on the workspace host…", local: true },
+        { label: `Download unsigned preview from GitHub Release vscode-v${version}`, local: false, unsigned: true },
+        { label: "Choose an unsigned preview on the workspace host…", local: true, unsigned: true },
+        { label: "Choose a signed package on the workspace host…", local: true, unsigned: false },
       ], { title: `Install Polytoken comment plugin · ${folder.name}` });
       if (!source) return;
       const file = source.local ? (await vscode.window.showOpenDialog({
-        title: "Select signed comment plugin", defaultUri: folder.uri, canSelectMany: false,
+        title: "Select comment plugin", defaultUri: folder.uri, canSelectMany: false,
         filters: { "Polytoken plugin": ["pt-plugin"] },
       }))?.[0] : undefined;
       if (source.local && !file) return;
-      const choice = await vscode.window.showInformationMessage("Install the comment plugin for this project?", {
-        modal: true, detail: `${project}\n\nPolytoken will verify the signature using your existing publisher trust settings. No settings or approvals will change.`,
+      const checksum = source.unsigned ? unsignedSha256 ?? await vscode.window.showInputBox({
+        title: "Unsigned comment plugin", prompt: "Paste the SHA-256 for comment.pt-plugin from a trusted copy of SHA256SUMS.",
+        validateInput: value => /^[0-9a-f]{64}$/.test(value) ? undefined : "Enter 64 lowercase hexadecimal characters.",
+      }) : undefined;
+      if (source.unsigned && !checksum) return;
+      const choice = await vscode.window.showWarningMessage(source.unsigned ?
+        "Install the unsigned comment plugin preview?" : "Install the signed comment plugin?", {
+        modal: true, detail: `${project}\n\n` + (source.unsigned ?
+          "A checksum checks the file, not the publisher. Loading it requires plugin_trust.allow_unsigned_local: true for ALL projects on this host under your account. Approve only the expected comment plugin with zero host capabilities." :
+          "Polytoken will verify the signature using your existing publisher trust settings.") +
+          "\n\nNo settings or approvals will change.",
       }, "Install", "Replace Existing");
       if (!choice) return;
-      const { install } = require("./install.cjs");
       try {
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
           title: "Verifying and installing the Polytoken comment plugin…" },
-        () => install(version, project, file?.fsPath, choice === "Replace Existing"));
+        () => install(version, project, file?.fsPath, choice === "Replace Existing", checksum));
       } catch (error) {
         const help = "Setup instructions";
         if (await vscode.window.showErrorMessage(`Comment plugin: ${error}`, help) === help) {

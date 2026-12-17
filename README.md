@@ -21,8 +21,8 @@ programs.polytoken = {
 Desktop and server installation are independent. See the
 [Home Manager module](modules/polytoken/README.md#vs-code) for server setup.
 For inline replies, see the [comment plugin](plugins/comment/README.md).
-`nix run .#comment-plugin -- /path/to/project` installs a signed release
-on the workspace host.
+The current plugin preview is unsigned. Enabling it requires a separate
+opt-in that permits unsigned local plugins across all projects for that user.
 
 `polytoken-attach-acp` is a Rust ACP v1 adapter for **new and existing local
 Polytoken sessions**. Polytoken owns the conversation, model, tools and permissions. The

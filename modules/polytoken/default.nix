@@ -50,6 +50,12 @@ in {
       the comment plugin installer and trust for the publisher of signed
       comment releases. Installation and approval are per project
     '';
+    vscode.commentPlugin.allowUnsignedLocal = lib.mkEnableOption ''
+      unsigned local Polytoken plugins for this user in ALL projects on this
+      host. This is not limited to the comment plugin. Each plugin still
+      requires approval. Set settings.plugin_trust.allow_unsigned_local to
+      false explicitly to revoke the written setting
+    '';
     enableMcpIntegration = lib.mkEnableOption ''
       importing enabled stdio and HTTP servers from programs.mcp.servers.
       Explicit programs.polytoken.settings.mcp_servers entries win by name
@@ -99,6 +105,8 @@ in {
     })
     (lib.mkIf cfg.vscode.commentPlugin.enable {
       home.packages = [(pkgs.callPackage ../../plugins/comment {})];
+      programs.polytoken.settings.plugin_trust.allow_unsigned_local =
+        lib.mkIf cfg.vscode.commentPlugin.allowUnsignedLocal true;
       programs.polytoken.settings.plugin_trust.trusted_publishers = [
         (builtins.fromJSON (builtins.readFile ../../plugins/comment/publisher.json))
       ];
