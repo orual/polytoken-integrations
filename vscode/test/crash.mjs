@@ -551,9 +551,10 @@ if (process.argv[2] === '--host') {
       const outputPath = path.join(ref.projectPath, 'saved conversation.html');
       let confirm = false;
       const dialogs = {
-        EventEmitter: class { dispose() {} },
+        EventEmitter: class { dispose() {} fire() {} },
         Uri: { file: p => ({ fsPath: p }), joinPath: (base, file) => ({ fsPath: path.join(base.fsPath, file) }) },
         window: {
+          showInputBox: () => 'Sidebar title',
           showWarningMessage: (_message, _options, action) => confirm ? action : undefined,
           showSaveDialog: () => ({ scheme: 'file', fsPath: outputPath }),
           showInformationMessage() {},
@@ -571,6 +572,14 @@ if (process.argv[2] === '--host') {
         Module._load = load;
       }
       const listed = async () => (await native.listSessions(ref.projectPath)).find(row => row.id === other.id);
+      await sessions.edit('rename', ref);
+      assert.equal((await listed()).title, 'Sidebar title');
+      await sessions.edit('star', ref);
+      assert.equal((await listed()).starred, true);
+      await sessions.edit('star', ref);
+      assert.equal((await listed()).starred, true, 'a stale star action must not unstar the session');
+      await sessions.edit('unstar', ref);
+      assert.equal((await listed()).starred, false);
       await sessions.stop(ref, () => assert.fail('dismissed stop closed a tab'));
       assert.equal((await listed()).isLive, true);
       await assert.rejects(native.reconnectSession(path.join(ref.projectPath, 'nested'), other.id), /roots must match/);
@@ -581,6 +590,10 @@ if (process.argv[2] === '--host') {
       assert.deepEqual(closed, [other.id]);
       await assert.rejects(native.reconnectSession(ref.projectPath, other.id), /not running/);
       assert.equal(await activity(), undefined);
+      confirm = false;
+      await sessions.edit('star', ref);
+      assert.equal((await listed()).isLive, false, 'cancelling must leave the session stopped');
+      assert.equal((await listed()).starred, false);
       await assert.rejects(native.stopSession(ref.projectPath, other.id), /not running/);
       await sessions.exportHtml(ref);
       const html = await readFile(outputPath, 'utf8');

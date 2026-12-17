@@ -7,8 +7,8 @@ import type { Note, ReviewQueue } from "./review";
 import { indicators, SidebarActivity } from "./sidebarActivity";
 
 type Project = { kind: "project"; folder: Pick<vscode.WorkspaceFolder, "name" | "uri">; sessions: Row[]; explorers: Explorer[] };
-type Older = { kind: "older"; parent?: Project; sessions: Row[] };
-type Row = Omit<Entry, "kind"> & { kind: "session"; parent?: Project | Older };
+type Section = { kind: "older" | "starred"; parent?: Project; sessions: Row[] };
+type Row = Omit<Entry, "kind"> & { kind: "session"; parent?: Project | Section };
 type Review = { kind: "review"; session: Row; notes: Note[] };
 type Explorer = { kind: "explorer"; parent: Project; path: string; linked: boolean };
 type FileNode = {
@@ -19,7 +19,7 @@ type FileNode = {
   status?: string;
   decorations: Map<string, string>;
 };
-type Node = Project | Older | Row | Review | FileNode | Explorer | Note;
+type Node = Project | Section | Row | Review | FileNode | Explorer | Note;
 
 function age(timestamp: string) {
   const minutes = Math.floor((Date.now() - Date.parse(timestamp)) / 60000);
@@ -118,14 +118,17 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
 
   private sessionRows(rows: Iterable<Row>, parent?: Project): Node[] {
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    const older: Older = { kind: "older", parent, sessions: [] };
+    const older: Section = { kind: "older", parent, sessions: [] };
+    const starred: Section = { kind: "starred", parent, sessions: [] };
     const visible: Node[] = [];
     for (const row of rows) {
       const hidden = !row.live && row.sessionId !== this.active && Date.parse(row.updatedAt) < cutoff;
-      row.parent = hidden ? older : parent;
-      if (hidden) older.sessions.push(row);
+      row.parent = row.starred ? starred : hidden ? older : parent;
+      if (row.starred) starred.sessions.push(row);
+      else if (hidden) older.sessions.push(row);
       else visible.push(row);
     }
+    if (starred.sessions.length) visible.unshift(starred);
     if (older.sessions.length) visible.push(older);
     return visible;
   }
@@ -170,7 +173,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
     }
     if (!("kind" in node)) return [];
     if (node.kind === "project") return [...node.explorers, ...this.sessionRows(node.sessions, node)];
-    if (node.kind === "older") return node.sessions;
+    if ("sessions" in node) return node.sessions;
     if (node.kind === "review") return node.notes;
     if (node.kind === "file") return [];
     const root = "root" in node ? node.root : node;
@@ -208,10 +211,13 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       item.tooltip = node.folder.uri.fsPath;
       return item;
     }
-    if (node.kind === "older") {
-      const item = new vscode.TreeItem(`Older sessions (${node.sessions.length})`, Collapsed);
-      item.id = `older:${node.parent?.folder.uri ?? "flat"}`;
-      item.tooltip = "Inactive sessions last updated more than a week ago";
+    if ("sessions" in node) {
+      const starred = node.kind === "starred";
+      const label = starred ? "Starred" : "Older sessions";
+      const item = new vscode.TreeItem(`${label} (${node.sessions.length})`, starred ? Expanded : Collapsed);
+      item.id = `${node.kind}:${node.parent?.folder.uri ?? "flat"}`;
+      if (starred) item.iconPath = new vscode.ThemeIcon("star-full", new vscode.ThemeColor("charts.yellow"));
+      else item.tooltip = "Inactive sessions last updated more than a week ago";
       return item;
     }
     if (node.kind === "explorer") {
@@ -228,6 +234,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       // previously visited session expanded when the active tab changes.
       item.id = `${active ? "active" : "session"}:${node.sessionId}`;
       item.contextValue = node.live ? "polytoken.liveSession" : "polytoken.session";
+      if (node.starred) item.contextValue += ".starred";
       const project = !this.grouped && (this.sessions.showAll || (vscode.workspace.workspaceFolders?.length ?? 0) > 1)
         ? basename(node.projectPath) : undefined;
       const { state, unread } = this.activity.get(node.sessionId);

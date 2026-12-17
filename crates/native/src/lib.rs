@@ -43,6 +43,7 @@ pub struct SessionInfo {
     pub title: String,
     pub updated_at: String,
     pub is_live: bool,
+    pub starred: bool,
 }
 
 #[napi]
@@ -65,6 +66,7 @@ pub async fn list_sessions(project_path: Option<String>) -> Result<Vec<SessionIn
                 title,
                 updated_at: row.last_activity_at,
                 is_live: row.is_live,
+                starred: row.starred,
             })
         })
         .collect())

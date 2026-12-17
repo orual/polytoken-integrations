@@ -28,6 +28,8 @@ pub struct Summary {
     pub last_activity_at: String,
     pub has_metadata: bool,
     pub is_live: bool,
+    #[serde(default)]
+    pub starred: bool,
 }
 
 impl Summary {

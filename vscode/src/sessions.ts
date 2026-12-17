@@ -42,11 +42,13 @@ export async function openTui(ref: SessionRef) {
   }).show();
 }
 
-export type Entry = SessionRef & vscode.QuickPickItem & { live: boolean; updatedAt: string };
+export type Entry = SessionRef & vscode.QuickPickItem & { live: boolean; starred: boolean; updatedAt: string };
+type Edit = "star" | "unstar" | "rename";
 
 export class Sessions {
   private readonly recent = new Map<string, string>();
   private readonly approved = new Map<string, string>();
+  private readonly editing = new Set<string>();
   private all = false;
 
   get showAll() { return this.all; }
@@ -69,15 +71,20 @@ export class Sessions {
     this.recent.set(ref.projectPath, ref.sessionId);
   }
 
-  private async picker(action: "open" | "destination" | "stop" | "export", projectPath?: string): Promise<SessionRef | undefined> {
+  private async picker(action: "open" | "destination" | "stop" | "export" | Edit, projectPath?: string): Promise<SessionRef | undefined> {
     const destination = action === "destination";
     const prompt = { open: "Choose a session", destination: "Choose a destination",
+      star: "Choose a session to star", unstar: "Choose a session to unstar", rename: "Choose a session to rename",
       stop: "Choose a live session to stop", export: "Choose a session to export" }[action];
     const rank = (row: Entry) => (row.projectPath === projectPath ? 2 : 0) +
       Number(this.recent.get(row.projectPath) === row.sessionId);
     let all = this.all;
     for (;;) {
-      const rows = (await this.getChildren(all)).filter(row => action !== "stop" || row.live);
+      const rows = (await this.getChildren(all)).filter(row => {
+        if (action === "star") return !row.starred;
+        if (action === "unstar") return row.starred;
+        return action !== "stop" || row.live;
+      });
       if (destination) rows.sort((a, b) => rank(b) - rank(a));
       const scope = { label: all ? "$(folder) Show workspace sessions only" : "$(globe) Show all sessions on this host", alwaysShow: true };
       const create = { label: "$(add) New Polytoken session", sessionId: "", projectPath: "" };
@@ -116,21 +123,51 @@ export class Sessions {
       const rows = await native.listSessions(folder?.uri.fsPath);
       return rows.map((row: SessionInfo) => ({
         projectPath: folder?.uri.fsPath ?? row.projectPath, sessionId: row.id,
-        label: row.title || row.id, updatedAt: row.updatedAt, live: row.isLive,
-        description: [all ? row.projectPath : folders.length > 1 ? folder?.name : "", row.isLive ? "Live" : "History", row.id]
+        label: row.title || row.id, updatedAt: row.updatedAt, live: row.isLive, starred: row.starred,
+        description: [row.starred ? "$(star-full)" : "", all ? row.projectPath : folders.length > 1 ? folder?.name : "", row.isLive ? "Live" : "History", row.id]
           .filter(Boolean).join(" · "),
       }));
     };
     const rows = all ? await list() : (await Promise.all(folders.map(list))).flat();
-    return rows.sort((a, b) => Number(b.live) - Number(a.live));
+    return rows.sort((a, b) => Number(b.starred) - Number(a.starred) || Number(b.live) - Number(a.live));
   }
 
-  private async managementTarget(action: "stop" | "export", ref?: SessionRef) {
+  private async managementTarget(action: "stop" | "export" | Edit, ref?: SessionRef) {
     const target = ref ?? await this.picker(action);
     if (!target) return;
     const row = (await native.listSessions(target.projectPath)).find(row => row.id === target.sessionId);
     if (!row) throw new Error("This session is no longer available in this project.");
     return row;
+  }
+
+  async edit(action: Edit, ref?: SessionRef) {
+    const row = await this.managementTarget(action, ref);
+    if (!row || this.editing.has(row.id)) return;
+    this.editing.add(row.id);
+    try {
+      if (action !== "rename" && row.starred === (action === "star")) return;
+      const title = action === "rename" ? await vscode.window.showInputBox({
+        title: "Rename Polytoken session", value: row.title,
+        prompt: "Leave blank to restore the automatic title.",
+      }) : "";
+      if (title === undefined || (action === "rename" && title === row.title)) return;
+      if (!row.isLive) {
+        const answer = await vscode.window.showWarningMessage(`Resume “${row.title}” to ${action} it?`, {
+          modal: true, detail: `${row.projectPath}\n\nResuming can run project startup hooks. The session will stay running.`,
+        }, "Resume");
+        if (answer !== "Resume") return;
+      }
+      const session = row.isLive ? await native.reconnectSession(row.projectPath, row.id)
+        : await native.attachSession(row.projectPath, row.id);
+      try {
+        await session.command(action === "rename" ? "title" : "star-session", title.trim());
+      } finally {
+        session.detach();
+      }
+    } finally {
+      this.editing.delete(row.id);
+      this.refresh();
+    }
   }
 
   async stop(ref: SessionRef | undefined, closeTab: (id: string) => void) {

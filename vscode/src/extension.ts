@@ -140,6 +140,9 @@ export function activate(context: vscode.ExtensionContext) {
       await display(path, await native.createSession(path));
     }),
     vscode.commands.registerCommand("polytoken.openSession", async (arg?: SessionRef) => { await open(arg); }),
+    vscode.commands.registerCommand("polytoken.starSession", (arg?: SessionRef) => sessions.edit("star", arg)),
+    vscode.commands.registerCommand("polytoken.unstarSession", (arg?: SessionRef) => sessions.edit("unstar", arg)),
+    vscode.commands.registerCommand("polytoken.renameSession", (arg?: SessionRef) => sessions.edit("rename", arg)),
     vscode.commands.registerCommand("polytoken.exportSession", (arg?: SessionRef) => sessions.exportHtml(arg)),
     vscode.commands.registerCommand("polytoken.stopSession", async (arg?: SessionRef) => {
       try {

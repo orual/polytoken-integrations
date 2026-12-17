@@ -15,8 +15,16 @@ each workspace folder, even before you start a session. Linked Git worktrees
 and jj workspaces have their own expandable rows. Each linked folder appears
 under the first project that lists it unless it has its own heading.
 
-Expand **Older sessions** to see inactive conversations last updated more
-than a week ago. Live sessions and the active conversation stay visible.
+Hover over a session and click the star to keep it in **Starred**. These
+are Polytoken's own stars (`/star-session`), so starred sessions also survive
+normal session cleanup. With project grouping enabled, each project has
+its own **Starred** section. Expand **Older sessions** to see unstarred,
+inactive conversations last updated more than a week ago.
+
+Right-click a session and choose **Rename Session…**. Leave the title blank
+to restore the automatic title. You can also star, unstar and rename sessions
+from the Command Palette. Editing a stopped session asks before resuming it
+and leaves it running.
 
 Choose **Show All Sessions on This Host** in the picker or click the globe
 in the sidebar to include other projects. The picker changes scope for one
