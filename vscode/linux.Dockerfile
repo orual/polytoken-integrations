@@ -19,6 +19,8 @@ RUN apk add --no-cache bash g++ git make unzip
 COPY --from=runtime-alpine /usr/local/ /usr/local/
 # Rust's musl targets default to static executables, not loadable cdylibs.
 ENV RUSTFLAGS="-C target-feature=-crt-static"
+# napi defaults to a cross-linker name even on native ARM64 Alpine.
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=gcc
 
 FROM build-${PLATFORM} AS package
 WORKDIR /src/vscode
