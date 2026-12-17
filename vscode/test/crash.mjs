@@ -185,7 +185,10 @@ if (process.argv[2] === '--host') {
       assert.equal(JSON.parse(await other.snapshot()).state.adventurous_handoff_active, true);
       await other.planHandoff(false);
       assert.equal(await other.planHandoff(), false);
+      // Let the provider hold the active turn before exercising its queue.
+      const reviewStarted = once(process, 'message');
       assert.equal(await other.submitReview('Please reconsider the outline.'), false);
+      await deadline(reviewStarted, 'review provider request');
       assert.equal(await other.sendFeedback('Add an integration test.'), true);
       const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
       const models = sessionFromNative(before, { id: other.id, projectPath: process.argv[4] }).referenceModels;
@@ -682,7 +685,6 @@ if (process.argv[2] === '--host') {
     });
     let held;
     let heldReview;
-    let queuedReview = false;
     let deliveredReview = false;
     const planningCalls = [
       { name: 'ask_user_question', input: { questions: [
@@ -745,8 +747,9 @@ if (process.argv[2] === '--host') {
         if (JSON.stringify(payload.messages).includes('Use Revised instead.')) receivedFeedback = true;
         response(res, planningCalls.shift());
       } else if (JSON.stringify(payload.messages).includes('Please reconsider the outline.') &&
-          tools.some(tool => tool.name === 'write_plan') && !queuedReview && !heldReview) {
+          tools.some(tool => tool.name === 'write_plan') && !heldReview) {
         heldReview = res;
+        parallel.send('review started');
       } else if (JSON.stringify(payload.messages).includes(prompt) &&
           tools.length > 0 && !tools.some((tool) => tool.name === '_infer_title') && !held) {
         held = res;
@@ -866,8 +869,7 @@ models:
     assert.ok(started.promptId);
     const parallel = host('parallel', project, started.id);
     await message(parallel, 'queued');
-    queuedReview = true;
-    if (heldReview) response(heldReview);
+    response(heldReview);
     await message(parallel, 'independent');
     assert.ok(deliveredReview, 'queued feedback must reach the same session');
     assert.ok(receivedFeedback, 'review feedback must reach the model in the planning turn');
