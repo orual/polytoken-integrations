@@ -13,6 +13,21 @@ export interface ChangesOverview {
   workspace?: { root: string; files: ChangedFile[]; truncated?: boolean; totals: { added: number; removed: number }; base: string };
 }
 
+export function changeSummary({ tool, workspace }: ChangesOverview) {
+  const paths = new Set(workspace?.files.map(file => file.path));
+  let added = 0;
+  let removed = 0;
+  for (const file of tool.files) {
+    paths.add(file.path);
+    added += file.added;
+    removed += file.removed;
+  }
+  const totals = workspace?.totals ?? { added, removed };
+  const compact = !!workspace?.truncated || paths.size > 6 ||
+    Math.max(added + removed, totals.added + totals.removed) > 300;
+  return { count: paths.size, ...totals, compact };
+}
+
 function sameEdits(a: ChangedFile, b: ChangedFile) {
   if (a.added !== b.added || a.removed !== b.removed || !(a.added || a.removed)) return false;
   const edits = (file: ChangedFile) => file.previews.flatMap(preview =>

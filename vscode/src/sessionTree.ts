@@ -216,8 +216,7 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       const label = starred ? "Starred" : "Older sessions";
       const item = new vscode.TreeItem(`${label} (${node.sessions.length})`, starred ? Expanded : Collapsed);
       item.id = `${node.kind}:${node.parent?.folder.uri ?? "flat"}`;
-      if (starred) item.iconPath = new vscode.ThemeIcon("star-full", new vscode.ThemeColor("charts.yellow"));
-      else item.tooltip = "Inactive sessions last updated more than a week ago";
+      if (!starred) item.tooltip = "Inactive sessions last updated more than a week ago";
       return item;
     }
     if (node.kind === "explorer") {

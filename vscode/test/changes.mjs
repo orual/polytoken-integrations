@@ -6,7 +6,19 @@ import path from 'node:path';
 import test from 'node:test';
 import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
 import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots } from '../dist/changes.js';
-import { groupChanges } from '../dist/monitor.js';
+import { changeSummary, groupChanges } from '../dist/monitor.js';
+
+test('the subagent summary counts shared paths once and folds large or truncated change lists', () => {
+  const files = Array.from({ length: 6 }, (_, i) => ({ path: `/job/${i}`, added: 2, removed: 1, previews: [] }));
+  const tool = { files };
+  assert.deepEqual(changeSummary({ tool }), { count: 6, added: 12, removed: 6, compact: false });
+  const workspace = { files: [files[0]], totals: { added: 3, removed: 4 } };
+  assert.deepEqual(changeSummary({ tool, workspace }), { count: 6, added: 3, removed: 4, compact: false });
+  assert.ok(changeSummary({ tool, workspace: { ...workspace, truncated: true } }).compact);
+  workspace.files.push({ ...files[0], path: '/job/other' });
+  assert.ok(changeSummary({ tool, workspace }).compact);
+  assert.ok(changeSummary({ tool: { files: [{ ...files[0], added: 450 }] } }).compact);
+});
 
 test('a shared path has one row with both previews; other working tree paths stay separate', () => {
   const edit = text => ({ path: '/job/a', added: 1, removed: 0,

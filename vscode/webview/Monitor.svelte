@@ -5,6 +5,7 @@
   import Terminal from "./Terminal.svelte";
   import Changes from "./Changes.svelte";
   import { tick } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
 
   let { jobs, selectedHandle, detail, stopping, onstop, oninspect, childStream, openFile, revealAgent, onvisible, models, autoHideThoughts }: Activity & {
     onstop: (handle: string) => void;
@@ -109,6 +110,7 @@
     return () => clearTimeout(timer);
   });
   let activeDetail = $derived(detail?.handle === selectedHandle ? detail : null);
+  const changeVisibility = new SvelteMap<string, boolean>();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
 </script>
 
@@ -132,7 +134,9 @@
             <Terminal stdout={activeDetail.stdout} stderr={activeDetail.stderr} follow={followTail} />
           {/if}
         {:else}
-          <Changes changes={activeDetail.changes} {openFile} />
+          <Changes changes={activeDetail.changes} {openFile}
+            expanded={changeVisibility.get(selected.handle)}
+            onexpand={open => changeVisibility.set(selected.handle, open)} />
           <div class="child-log" use:followTail>
             <Transcript messages={activeDetail.messages} streaming={childStream} {openFile} model={selected.model} {models} {autoHideThoughts} />
           </div>

@@ -264,6 +264,11 @@ items. Click the folder path in its header to **Show in Explorer** and track its
 Click the path in the bottom bar to return to the main agent without collapsing
 the subagent. The composer always sends to the main agent.
 
+Click **Changes** or **Agent edits** above the subagent transcript to fold
+the file list. The file count and line totals stay visible. Lists with more
+than six files, more than 300 changed lines, or a truncated preview fold
+automatically. Your choice sticks for that agent while the view is open.
+
 **Agent edits** groups successful file tools from the full child history.
 Tool counts reflect available previews, not net changes. In a linked Git
 worktree or Jujutsu workspace, expand an edited file to compare
