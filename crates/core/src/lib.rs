@@ -12,6 +12,7 @@ use tokio::process::Command;
 
 pub mod attribution;
 pub mod commands;
+pub mod comments;
 pub mod decisions;
 pub mod history;
 pub mod history_images;

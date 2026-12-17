@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
 import test from 'node:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { formatExcerpt } from '../dist/selection.js';
 import { transcript } from '../dist/protocol.js';
 
@@ -11,6 +14,9 @@ let confirm;
 let opened;
 const disposable = () => ({ dispose() {} });
 const vscode = {
+  EndOfLine: { LF: 1, CRLF: 2 },
+  Range: class { constructor(start, end) { this.start = start; this.end = end; } },
+  workspace: { textDocuments: [], onDidOpenTextDocument: disposable, onDidChangeTextDocument: disposable },
   EventEmitter: class {
     event = () => disposable();
     fire() {}
@@ -29,7 +35,7 @@ const vscode = {
     showTextDocument: async (...args) => { opened = args; },
   },
 };
-let ReviewQueue;
+let ReviewQueue, CommentAnchors;
 const load = Module._load;
 try {
   Module._load = function (id, ...args) {
@@ -37,6 +43,7 @@ try {
     return load.call(this, id, ...args);
   };
   ({ ReviewQueue } = require('../dist/review.js'));
+  ({ CommentAnchors } = require('../dist/commentAnchors.js'));
 } finally {
   Module._load = load;
 }
@@ -196,6 +203,68 @@ test('comment plugin links successful replies to the submitted selection across 
   queue.remove(b);
   queue.dispose();
   assert.equal(b.disposed, 1);
+});
+
+test('submitted anchors survive restart, move with unique code and stay removed', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'polytoken-anchors-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = join(dir, 'attribution.sqlite');
+  const uri = { fsPath: '/one/example.ts', scheme: 'file' };
+  const created = [];
+  const body = 'Why this 🐾?\n\nSecond paragraph.';
+  const quote = 'const 🐾 = `unique selection`;\r\n// ```';
+  let payload;
+  const restart = () => new ReviewQueue(async () => target, async (_, text) => {
+    payload = text;
+    return false;
+  }, async () => true, new CommentAnchors(db, (uri, range) => {
+    const item = { ...thread(uri.fsPath), uri, range };
+    created.push(item);
+    return item;
+  }));
+  const first = restart();
+  first.add({ ...thread(uri.fsPath), uri }, { ...excerpt(uri.fsPath, '/one'), text: quote }, body);
+  confirm = async (_, options, action) => action;
+  await first.submit(target);
+  first.dispose();
+  const stored = await readFile(db);
+  assert.ok(!stored.includes('unique selection') && !stored.includes('Second paragraph'));
+  const [comment_id] = payload.match(/c_[0-9a-f]{16}/);
+  const rows = transcript([{ type: 'user', content: payload },
+    { type: 'assistant', blocks: [{ type: 'tool_use', name: 'plugin__comment__reply', id: 'reply',
+      input: { comment_id, message: 'Linked answer' } }] },
+    { type: 'tool_result', call_id: 'reply', content: { text: JSON.stringify({ comment_id }) } }]);
+  let opened;
+  vscode.workspace.onDidOpenTextDocument = listener => { opened = listener; return disposable(); };
+  const second = restart();
+  const prefix = '// inserted above 🐾\n';
+  const text = prefix + quote.replace('\r\n', '\n');
+  const doc = { uri, eol: 1, getText: () => text, positionAt: offset => offset };
+  await second.syncReplies({ ...target, projectPath: '/elsewhere' }, rows);
+  await second.syncReplies(target, [{ ...rows[0], text: payload + ' altered' }]);
+  opened(doc);
+  assert.equal(created.length, 0);
+  await second.syncReplies(target, rows);
+  opened({ ...doc, getText: () => text + text });
+  assert.equal(created.length, 0);
+  opened(doc);
+  await second.syncReplies(target, rows);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].range.start, prefix.length);
+  assert.equal(created[0].range.end, text.length);
+  assert.equal(created[0].comments[0].body, body);
+  assert.equal(created[0].comments[1].body.value, 'Linked answer');
+  await second.syncReplies(target, []);
+  assert.equal(created[0].disposed, 1);
+  await second.syncReplies(target, rows);
+  opened(doc);
+  await second.remove(created[1]);
+  second.dispose();
+  const third = restart();
+  await third.syncReplies(target, rows);
+  opened(doc);
+  assert.equal(created.length, 2);
+  third.dispose();
 });
 
 test('immediate delivery clears the submitted notes', async () => {

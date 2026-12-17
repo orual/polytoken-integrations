@@ -1244,7 +1244,8 @@ export class Conversation {
 
   private applySnapshot({ session, root, history }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
     if (history !== null) {
-      this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages);
+      void this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages)
+        .catch(error => console.warn("Polytoken: could not restore comments", error));
       this.historyTotal = history.length;
       const last = history.findLast((row: { type: string }) => row.type === "turn_outcome_v1" || row.type === "user");
       this.lastOutcome = turnIndicator(last?.superseded_by ? undefined : last?.outcome);

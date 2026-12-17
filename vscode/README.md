@@ -236,8 +236,17 @@ If the destination tab is open and its active facet exposes
 `plugin__comment__reply`, the preview includes a comment ID for each note.
 The agent can use the optional `comment` plugin to reply beside the selection.
 Click the quote above a reply in the conversation to revisit the original
-message. The conversation retains replies across reloads. Editor comments
-last until you remove them or the extension host restarts.
+message. After a restart, open the conversation and the file in either
+order to restore submitted comments and replies. If the selected text
+moves, the comment follows it. If the text changes or appears more than
+once, the discussion stays in the conversation without an editor marker.
+
+The extension saves the file path, project, session and comment IDs,
+prompt fingerprint, and text offsets in the host's `attribution.sqlite`.
+It reads the comment and selected code from conversation history.
+Removing a submitted editor comment forgets its location on this host
+and leaves the conversation intact. Unsent notes and untitled files
+do not get persistent markers.
 
 The picker prioritizes the last focused session for the file's workspace
 folder. Each reference includes the file path, range, and selected editor

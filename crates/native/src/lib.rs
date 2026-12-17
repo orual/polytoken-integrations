@@ -49,6 +49,47 @@ pub async fn match_edits(db: String, path: String, document: String) -> Result<S
 }
 
 #[napi]
+pub async fn save_comment_anchors(
+    db: String,
+    project: String,
+    session: String,
+    anchors: String,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let anchors: Vec<polytoken_core::comments::Anchor> =
+            serde_json::from_str(&anchors).map_err(js_error)?;
+        polytoken_core::comments::save(Path::new(&db), &project, &session, &anchors).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
+pub async fn load_comment_anchors(db: String, project: String, session: String) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let anchors =
+            polytoken_core::comments::load(Path::new(&db), &project, &session).map_err(js_error)?;
+        serde_json::to_string(&anchors).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
+pub async fn remove_comment_anchor(
+    db: String,
+    project: String,
+    session: String,
+    id: String,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        polytoken_core::comments::remove(Path::new(&db), &project, &session, &id).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
 pub async fn highlight(language: String, source: String) -> Result<String> {
     if source.len() > 256 * 1024 || language.len() > 64 {
         return Ok("[]".into());

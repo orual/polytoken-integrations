@@ -67,6 +67,10 @@ export class Plans implements vscode.Disposable {
     );
   }
 
+  createThread(uri: vscode.Uri, range: vscode.Range) {
+    return this.comments.createCommentThread(uri, range, []);
+  }
+
   async annotate() {
     const editor = vscode.window.activeTextEditor;
     if (!editor) return;
@@ -77,7 +81,7 @@ export class Plans implements vscode.Disposable {
       placeHolder: `Review note for line ${selection.start.line + 1} · Enter to add`,
     });
     if (!text?.trim() || editor.document.isClosed) return;
-    const thread = this.comments.createCommentThread(document.uri, selection, []);
+    const thread = this.createThread(document.uri, selection);
     if (this.documents.has(document.uri.toString())) this.add({ thread, text });
     else this.queue.add(thread, capture, text);
   }

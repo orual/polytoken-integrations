@@ -24,7 +24,7 @@ export function excerpt(document: TextDocument, selection: Range, projectPath?: 
   };
 }
 
-export function formatExcerpt(part: Excerpt, comment?: string): string {
+export function quotedExcerpt(part: Excerpt) {
   const range = `${part.startLine}:${part.startColumn}–${part.endLine}:${part.endColumn}`;
   const label = `${part.path}:${range}${part.dirty ? " (unsaved editor contents)" : ""}`;
   let fence = "```";
@@ -32,6 +32,10 @@ export function formatExcerpt(part: Excerpt, comment?: string): string {
     if (match[0].length >= fence.length) fence = match[0] + "`";
   }
   const language = /^[\w.+-]+$/.test(part.language) ? part.language : "";
-  const quote = `${fence}${language}\n${part.text}${part.text.endsWith("\n") ? "" : "\n"}${fence}`;
-  return `${label}\n${quote}${comment ? `\n\n${comment}` : ""}`;
+  const prefix = `${label}\n${fence}${language}\n`;
+  return { text: `${prefix}${part.text}${part.text.endsWith("\n") ? "" : "\n"}${fence}`, offset: prefix.length };
+}
+
+export function formatExcerpt(part: Excerpt, comment?: string): string {
+  return quotedExcerpt(part).text + (comment ? `\n\n${comment}` : "");
 }

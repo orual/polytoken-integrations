@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { join } from "node:path";
 import { Draft } from "./draft";
 import { Attribution } from "./attribution";
+import { CommentAnchors } from "./commentAnchors";
 import { chooseProject, native, openTui, Sessions, type SessionRef } from "./sessions";
 import { participant } from "./chat";
 import { Conversation } from "./conversation";
@@ -16,8 +17,10 @@ export function activate(context: vscode.ExtensionContext) {
   const sessions = new Sessions();
   const refresh = () => sessions.refresh();
   const panels = new Map<string, { panel: vscode.WebviewPanel; conversation: Conversation }>();
+  const anchors: CommentAnchors = new CommentAnchors(join(context.globalStorageUri.fsPath, "attribution.sqlite"),
+    (uri, range) => plans.createThread(uri, range));
   const review = new ReviewQueue(path => sessions.destination(path), deliver, async target =>
-    await panels.get(target.sessionId)?.conversation.supportsCommentReplies() ?? false);
+    await panels.get(target.sessionId)?.conversation.supportsCommentReplies() ?? false, anchors);
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
   const plans = new Plans(review);
