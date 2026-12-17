@@ -1182,7 +1182,10 @@ export class Conversation {
         if (part && (!handle || this.monitor.inspectingChild(handle))) this.send({ type: "stream", handle, part });
         continue;
       }
-      if (["message_start", "message_complete", "turn_cancelled", "turn_outcome_v1", "session_idle", "session_rewound", "context_cleared"].includes(event.type)) {
+      // A single message_start/message_complete pair can span many model
+      // responses. At tool_call the preceding blocks are already in history.
+      if (["message_start", "tool_call", "message_complete", "turn_cancelled", "turn_outcome_v1",
+          "session_idle", "session_rewound", "context_cleared"].includes(event.type)) {
         if (!handle || this.monitor.inspectingChild(handle)) this.send({ type: "stream", handle, part: null });
       }
       if (event.type.startsWith("job_") || event.type.startsWith("subagent_") ||

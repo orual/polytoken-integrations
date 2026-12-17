@@ -236,6 +236,38 @@ test('attribution opens the matching edit after a new panel has replayed its his
   assert.equal(messages.filter(message => message.type === 'revealMessage').length, 1);
 });
 
+test('one turn with multiple text/tool cycles leaves only the current thought streaming', async t => {
+  const session = source('multi-step');
+  const events = [];
+  session.nextEvent = async () => events.shift() ?? session.stream.promise;
+  const history = [];
+  session.snapshot = async () => JSON.stringify({
+    history, sync: {}, state: { flags: [], todos: [] }, turnInFlight: true,
+  });
+  const emit = (type, fields = {}) => events.push(JSON.stringify({
+    session_id: session.id, event: { type, prompt_id: 'turn', ...fields },
+  }));
+  emit('message_start');
+  for (const [id, text] of [['a', 'Checking files.'], ['b', 'Running tests.']]) {
+    emit('content_block_delta', { block_index: 0, delta: { type: 'text', text } });
+    emit('content_block_stop', { block_index: 0 });
+    emit('tool_call', { call_id: id, name: 'glob' });
+    emit('tool_result', { call_id: id });
+    history.push({ type: 'assistant', blocks: [{ type: 'text', text }, { type: 'tool_use', name: 'glob', id }] },
+      { type: 'tool_result', call_id: id, content: 'done' });
+  }
+  emit('content_block_delta', { block_index: 0, delta: { type: 'thinking', text: 'Next step' } });
+  emit('tool_call', { subagent_handle: 'worker', call_id: 'c', name: 'glob' });
+  const { webview, messages } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  const packets = messages.filter(m => m.type === 'snapshot');
+  const rows = replay(packets).messages;
+  assert.deepEqual(rows.filter(m => m.kind === 'assistant').map(m => m.text), ['Checking files.', 'Running tests.']);
+  const stream = messages.filter(m => m.type === 'stream' && !m.handle).map(m => m.part);
+  assert.deepEqual(stream.slice(stream.lastIndexOf(null) + 1), [{ kind: 'thought', text: 'Next step' }]);
+});
+
 test('long transcripts reuse stable rows, replace completed calls and resync after dropped updates', async t => {
   const session = source('long');
   const { webview, messages } = panel(t, session);
