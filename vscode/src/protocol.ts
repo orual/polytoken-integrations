@@ -26,6 +26,7 @@ export interface ToolEntry {
   rewind?: RewindPoint;
   id: string;
   kind: "tool";
+  model?: string;
   title: string;
   brief?: string;
   spawnModel?: string;
@@ -40,15 +41,27 @@ export interface ToolEntry {
   diff?: DiffView;
 }
 
+export interface Notice {
+  id: string;
+  kind: "notice";
+  text: string;
+  timestamp?: string;
+  rewind?: RewindPoint;
+  detail?: string;
+  model?: string;
+  effort?: string;
+  failed?: boolean;
+}
+
 export type TranscriptEntry =
   | Diagnostic
   | ShellEntry
   | { id: string; kind: "failure"; text: string; timestamp?: string }
-  | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string }
+  | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string; model?: string }
   | { id: string; kind: "user" | "assistant"; text: string; timestamp?: string; model?: string; promptId?: string; rewind?: RewindPoint }
   | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string; rewind?: RewindPoint }
   | ToolEntry
-  | { id: string; kind: "notice"; text: string; timestamp?: string; rewind?: RewindPoint };
+  | Notice;
 
 export interface ReferenceModel {
   label: string;
@@ -63,6 +76,8 @@ export interface SessionSnapshot {
   referenceModels: ReferenceModel[];
   modelGroups: string[];
   queue?: InputQueue;
+  notificationCount: number;
+  autoHandoffActive: boolean;
   canQueue: boolean;
   historyRevision?: string;
   providerWait?: ProviderNotice;
@@ -320,14 +335,41 @@ export function streamPart(delta: unknown): StreamPart | undefined {
   }
 }
 
+export function isSpawn(type: unknown) {
+  return ["subagent_spawn", "subagent_spawn_v0", "subagent_spawn_v1", "subagent_spawn_v2"].includes(String(type));
+}
+
+export function isCompletion(type: unknown) {
+  return type === "subagent_complete" || type === "subagent_complete_v1";
+}
+
 export function spawnSelection(item: unknown) {
-  if (!record(item) || typeof item.handle !== "string" ||
-      !["subagent_spawn", "subagent_spawn_v1", "subagent_spawn_v2"].includes(String(item.type))) return;
+  if (!record(item) || typeof item.handle !== "string" || !isSpawn(item.type)) return;
   const selection = record(item.selection) ? item.selection : {};
   const model = item.model ?? selection.to_model;
   if (typeof model !== "string" || !model) return;
   return { handle: item.handle, model,
     effort: typeof selection.reasoning_effort === "string" ? selection.reasoning_effort : undefined };
+}
+
+export function queuedNotice(event: Record<string, unknown>): Notice | undefined {
+  const notification = event.notification;
+  if (event.type !== "notification_queued" || event.subagent_handle || !record(notification) ||
+      typeof notification.id !== "string" || typeof notification.summary !== "string") return;
+  const type = notification.notification_type;
+  // Subagent completions have a durable history record with the full result summary.
+  if (record(type) && type.type === "subagent_complete") return;
+  const summary = notification.summary.trim();
+  if (!summary) return;
+  const first = summary.split("\n", 1)[0];
+  const label = first.length > 120 ? `${first.slice(0, 119)}…` : first;
+  const failed = record(type) && (type.type === "service_failed" ||
+    (type.type === "job_complete" && typeof type.exit_code === "number" && type.exit_code !== 0));
+  return {
+    kind: "notice", id: `notification:${notification.id}`, text: `← ${label}`, failed,
+    timestamp: typeof notification.timestamp === "string" ? notification.timestamp : undefined,
+    detail: label !== first ? summary : summary.slice(first.length).trim() || undefined,
+  };
 }
 
 // /sync.active_blocks accumulates a whole turn, including messages already
@@ -358,7 +400,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       if (["thinking", "redacted_thinking", "open_ai_reasoning_opaque", "copilot_reasoning_v1"].includes(String(block.type))) {
         if (!thought) {
           const duration = Array.isArray(durations) ? durations[run++]?.duration_ms : undefined;
-          thought = { id: `${prefix}:${i}`, kind: "thought", text: "", timestamp,
+          thought = { id: `${prefix}:${i}`, kind: "thought", text: "", timestamp, model,
             durationMs: Number.isSafeInteger(duration) && duration >= 0 ? duration : undefined };
           messages.push(thought);
         }
@@ -374,6 +416,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         if (content) messages.push({ id: `${prefix}:${i}`, kind: "assistant", text: content, timestamp, model });
       } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         const tool = toolEntry(`${prefix}:${i}`, block.name, block.input, timestamp);
+        tool.model = model;
         if (point && block.name === "ask_user_question") tool.rewind = { ...point, callId: block.id, batch: batch?.batch };
         tools.set(block.id, tool);
         messages.push(tool);
@@ -462,6 +505,17 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         summary: typeof data.summary === "string" ? data.summary : undefined,
         agent: typeof data.subagent_handle === "string" ? data.subagent_handle : undefined,
       });
+    } else if (isSpawn(item.type) && typeof item.handle === "string") {
+      const spawn = spawns.get(item.handle);
+      messages.push({ kind: "notice", id: `history:${i}`, timestamp,
+        text: `→ subagent ${item.handle} launched`, model: spawn?.model, effort: spawn?.effort });
+    } else if (isCompletion(item.type) && typeof item.handle === "string") {
+      const outcome = record(item.outcome) ? item.outcome.kind : item.outcome;
+      const status = outcome === "success" ? "succeeded" : outcome === "failure" ? "failed" :
+        outcome === "cancelled" ? "cancelled" : outcome === "salvaged" ? "salvaged" : "finished";
+      messages.push({ kind: "notice", id: `history:${i}`, timestamp, failed: outcome === "failure",
+        text: `← subagent ${item.handle} ${status}`,
+        detail: typeof item.result_summary === "string" ? item.result_summary.trim() : undefined });
     } else if (item.type === "local_command" && item.shared_with_agent === true) {
       messages.push(localShellEntry(`history:${i}`, item));
     } else if (item.type === "facet_switch") {
@@ -475,7 +529,9 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       if (!record(selection)) return;
       if (!sawSwitch && typeof selection.from_model === "string") {
         for (const message of messages) {
-          if (message.kind === "assistant") message.model = selection.from_model;
+          if (message.kind === "assistant" || message.kind === "thought" || message.kind === "tool") {
+            message.model = selection.from_model;
+          }
         }
       }
       sawSwitch = true;
@@ -566,6 +622,8 @@ export function sessionFromNative(value: unknown, identity: { id: string; projec
     referenceModels: referenceModels(state.available_models),
     modelGroups: names(state.model_groups),
     queue: inputQueue(value.sync),
+    notificationCount: typeof value.sync.notification_count === "number" ? value.sync.notification_count : 0,
+    autoHandoffActive: state.adventurous_handoff_active === true,
     canQueue: record(value.sync.actions) && value.sync.actions.can_queue_input === true,
     providerWait: record(state.active_backoff) ? providerNotice({ ...state.active_backoff, type: "retry_wait" }) :
       record(state.active_cooldown) ? providerNotice({ ...state.active_cooldown, type: "provider_cooldown_wait" }) : undefined,

@@ -181,6 +181,11 @@ discards its unsent attachments.
 In narrow editors, **Activity** opens the sidebar over the conversation.
 Press Escape or click outside it to return. Flagged files appear first.
 
+In the thread, **→** marks a subagent launch and **←** marks its return.
+Expand the return line to read the result summary. These lines come from
+session history. Other background notifications appear in the open tab as
+they arrive, even when notification auto-drain is off.
+
 Completed and cancelled jobs move under **Finished** after one minute.
 The subagent header and its tool call show the launch model and reasoning
 effort when the daemon reports them. Hover over a shortened label to read it.
@@ -296,6 +301,20 @@ Use `/providers` for model counts and provider warnings. `/mcp` opens a
 server picker with connection status and tool counts. Select a server to
 manage it, or type `/mcp SERVER enable`, `disable`, `disconnect`, or
 `reconnect`. Changes require confirmation. Use `/tui` for MCP authentication.
+
+### Session automation
+
+Open `/inspect` or use either command below. Add `status` to check the
+current setting, or `on` or `off` to change it for this session. Enabling
+either setting requires confirmation and affects all attached clients.
+
+- `/notifications` controls whether background notifications can start
+  agent work automatically. When off, notifications wait for the next turn.
+  The footer shows the pending count. This setting does not control VS Code
+  completion popups.
+- `/auto-handoff` lets the agent proceed from planning to implementation
+  without waiting for your review. The footer shows **Auto-handoff** when
+  the setting is enabled and the current facet supports plan handoff.
 
 `/jobs` and `/subagents` open an activity picker. `/goal set TEXT` and
 `/goal resume` can start agent work. `/new` is an alias for `/clear`;

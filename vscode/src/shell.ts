@@ -5,6 +5,7 @@ export interface ShellEntry {
   id: string;
   timestamp?: string;
   source: "Private" | "Shared" | "Agent";
+  model?: string;
   command: string;
   stdout: string;
   stderr: string;
@@ -37,7 +38,7 @@ export function agentShellEntry(tool: ToolEntry): ShellEntry | ToolEntry {
   const details = tool.input.filter(field => field.label !== "command").map(field => `${field.label}: ${field.value}`);
   if (output && logs) details.push(logs[0].trim());
   return {
-    kind: "shell", source: "Agent", id: tool.id, timestamp: tool.timestamp, command,
+    kind: "shell", source: "Agent", model: tool.model, id: tool.id, timestamp: tool.timestamp, command,
     stdout: output?.[2] ?? text,
     stderr: output?.[3] ?? "",
     exitCode: output ? Number(output[1]) : undefined,

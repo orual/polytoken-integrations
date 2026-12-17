@@ -558,6 +558,12 @@
             disabled={!session || session.status === "disconnected"} onclick={() => vscode.postMessage({ type: "inspectSession" })}>
             <span class="status-dot"></span><span role="status">{session ? statusLabels[session.status] : "Connecting"}</span>
           </button>
+          {#if session?.autoHandoffActive}
+            <span class="auto-handoff" title="Plan handoffs skip review. Use /auto-handoff off to disable.">Auto-handoff</span>
+          {/if}
+          {#if session?.notificationCount}
+            <span title="Background notifications waiting for the agent">{session.notificationCount} pending</span>
+          {/if}
           {#if session?.cwd}
             <div class="repo">
               <button class="cwd" title={`Show main agent in Explorer: ${session.cwd}`}
@@ -690,6 +696,7 @@
 {/snippet}
 
 <style>
+  .auto-handoff { color: var(--vscode-editorWarning-foreground, #cca700); }
   .queue { margin-block: 4px; font-size: 11px; color: var(--vscode-descriptionForeground); }
   .queued-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block: 2px; }
   .attach { background: currentColor; color: inherit; width: 18px; height: 20px; border: 0; mask: url("../media/codicons/attach.svg") center / 16px no-repeat; }

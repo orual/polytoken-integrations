@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compactionEvent, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
+import { compactionEvent, queuedNotice, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
 import { ChildHistory, projectJobs } from '../dist/activity.js';
 import { parseCommand } from '../dist/commands.js';
 import { promptHistory } from '../dist/promptHistory.js';
@@ -128,6 +128,9 @@ test('shell cards separate failed command output from log paths and preserve unr
 
 test('standalone slash commands stay local and destructive aliases use the same confirmation path', () => {
   assert.deepEqual(parseCommand('/todos delete 12'), { name: 'todo', args: 'delete 12' });
+  assert.deepEqual(parseCommand('/notifications off'), { name: 'notifications', args: 'off' });
+  assert.deepEqual(parseCommand('/auto-handoff status'), { name: 'auto-handoff', args: 'status' });
+  assert.throws(() => parseCommand('/auto-handoff on please'));
   assert.throws(() => parseCommand('/todo delete ../1'));
   assert.equal(parseCommand('!!echo literal'), null);
   assert.deepEqual(parseCommand('/new'), { name: 'clear', args: '' });
@@ -255,6 +258,29 @@ test('history keeps compactions and facet switches in order without exposing pri
     ['first', 'Summary', 'Facet: plan → execute', 'compaction:second', 'compaction:child', 'next']);
   assert.deepEqual(entries.flatMap(entry => entry.rewind ? [entry.rewind.itemId] : []), ['raw:2', 'raw:3', 'raw:6']);
   assert.ok(!JSON.stringify(entries).includes('private'));
+});
+
+test('queued notifications appear once, without private payloads or a second subagent completion', () => {
+  const event = { type: 'notification_queued', notification: {
+    id: 'n1', notification_type: { type: 'job_complete', exit_code: 1 },
+    summary: 'job build failed\nCheck dependencies', detail: { output_tail: 'private' },
+  } };
+  const notice = queuedNotice(event);
+  assert.equal(notice.failed, true);
+  assert.equal(notice.detail, 'Check dependencies');
+  assert.ok(!JSON.stringify(notice).includes('private'));
+  const thread = new ThreadDiagnostics();
+  thread.append(undefined, notice);
+  thread.append(undefined, queuedNotice(event));
+  assert.deepEqual(thread.merge([]), [notice]);
+  assert.equal(queuedNotice({ ...event, subagent_handle: 'worker' }), undefined);
+  event.notification.notification_type = { type: 'subagent_complete', handle: 'worker' };
+  assert.equal(queuedNotice(event), undefined);
+  const completion = { type: 'subagent_complete_v1', handle: 'worker', outcome: { kind: 'failure' }, result_summary: 'Failed to build' };
+  const replay = transcript([completion, { type: 'system_reminder', slug: 'notification_drain', body: 'private' }]);
+  assert.equal(replay.length, 1);
+  assert.equal(replay[0].failed, true);
+  assert.equal(replay[0].detail, 'Failed to build');
 });
 
 test('compaction progress distinguishes failures from success and excludes subagents', () => {

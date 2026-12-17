@@ -200,6 +200,7 @@ impl Session {
                 "conversation_updates": array_or_empty(&state["conversation_updates"]),
                 "todos": array_or_empty(&state["todos"]),
                 "active_model": state["active_model"],
+                "adventurous_handoff_active": state["adventurous_handoff_active"],
                 "available_models": array_or_empty(&state["available_models"]),
                 "model_groups": model_groups,
                 "available_skills": array_or_empty(&state["available_skills"]),
@@ -342,6 +343,30 @@ impl Session {
         polytoken_core::commands::change_mcp_server(&self.daemon, &server, &action)
             .await
             .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn plan_handoff(&self, enabled: Option<bool>) -> Result<bool> {
+        self.ensure_attached()?;
+        polytoken_core::commands::plan_handoff(&self.daemon, enabled)
+            .await
+            .map_err(js_error)
+    }
+
+    #[napi]
+    pub async fn notification_autodrain(&self, enabled: Option<bool>) -> Result<String> {
+        self.ensure_attached()?;
+        let path = "/notification-autodrain";
+        let state = match enabled {
+            Some(enabled) => {
+                self.daemon
+                    .configure(path, json!({ "enabled": enabled }))
+                    .await
+            }
+            None => self.daemon.get(path).await,
+        }
+        .map_err(js_error)?;
+        serde_json::to_string(&state).map_err(js_error)
     }
 
     #[napi]

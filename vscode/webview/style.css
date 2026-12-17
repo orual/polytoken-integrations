@@ -44,8 +44,10 @@ h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsi
 .thread { position: relative; flex: 1; min-height: 0; }
 .transcript { height: 100%; overflow-y: auto; }
 .thread-content { padding: 6px 18px 24px clamp(8px, 1.25vw, 16px); }
-.messages > :is(.tool, .notice, .compaction), .thread-content > .notice { margin-left: 24px; }
-.thread-content > .messages > .message { padding-block: 8px; line-height: 1.55; }
+.messages > .tool { margin-left: 24px; }
+.messages > :is(.notice, .compaction, .interstitial), .thread-content > .notice { margin-left: 34px; }
+.thread-content > .messages > .message { line-height: 1.55; }
+.thread-content > .messages > .message.user { padding-block: 8px; }
 .welcome { min-height: 100%; display: flex; flex-direction: column; justify-content: center; max-width: 680px; margin-inline: auto; }
 .welcome .empty { height: auto; min-height: 0; margin-bottom: 12px; }
 .position { position: absolute; top: 50%; right: 8px; transform: translateY(-50%); width: 14px; display: grid; justify-items: center; }
@@ -57,14 +59,15 @@ h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsi
 .position .current { background: var(--vscode-textLink-foreground, #3794ff); opacity: 1; }
 .messages { display: flex; flex-direction: column; gap: 2px; }
 .message { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; min-width: 0; padding-block: 5px; overflow-wrap: anywhere; line-height: 1.45; user-select: text; }
+.message:not(.user):has(+ .tool), .thought:has(+ .message:not(.user)) { padding-bottom: 0; }
+.thought + .message:not(.user, :last-child, :has(+ .user)) { padding-top: 0; }
 .tool { min-width: 0; }
 .tool.failed .tool-status { color: var(--vscode-errorForeground); }
-.tool summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.tool summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 0; }
 .tool summary:hover { background: var(--vscode-list-hoverBackground); }
 .tool summary::-webkit-details-marker { display: none; }
 .chevron { flex: none; width: 12px; line-height: 12px; text-align: center; color: var(--vscode-descriptionForeground, #999); font-size: inherit; }
 .sidebar .chevron { margin-left: auto; }
-.sidebar .compaction summary::after { display: none; }
 details[open] > summary > .chevron, [aria-expanded="true"] > .chevron, .job[aria-expanded="true"] .job-top > .chevron { transform: rotate(90deg); }
 .tool-title { flex: none; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--vscode-foreground, #ddd) 40%, var(--vscode-descriptionForeground, #999)); }
 .brief, .tool-detail { font: 400 12px/1.45 var(--vscode-font-family, system-ui, sans-serif); }
@@ -72,15 +75,14 @@ details[open] > summary > .chevron, [aria-expanded="true"] > .chevron, .job[aria
 .brief:empty { display: none; }
 .spawn-model { flex: 0 1 auto; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vscode-descriptionForeground, #999); opacity: .8; }
 .tool-status { flex: none; white-space: nowrap; color: var(--vscode-descriptionForeground, #999); font-size: 11px; }
-.tool-detail { margin-bottom: 5px; padding-left: 8px; }
+.tool-detail { margin-bottom: 2px; padding-left: 8px; }
 .field { display: grid; grid-template-columns: minmax(68px, 17%) 1fr; gap: 8px; padding-block: 2px; }
 .field > span { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
 .tool-detail pre { font: inherit; margin: 0; min-width: 0; max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .result { margin-top: 5px; }
 .location { display: block; border: 0; padding: 2px 0; background: none; text-align: left; color: var(--vscode-textLink-foreground); overflow-wrap: anywhere; }
 .location:hover { text-decoration: underline; }
-.notice { display: flex; align-items: center; gap: 8px; padding-block: 7px; color: var(--vscode-descriptionForeground, #999); font-size: 11px; text-align: left; overflow-wrap: anywhere; }
-.notice::after { content: ""; flex: 1; height: 1px; background: var(--vscode-panel-border, #444); }
+.notice { display: flex; align-items: center; gap: 6px; padding-block: 2px; color: var(--vscode-descriptionForeground, #999); font-size: 11px; text-align: left; overflow-wrap: anywhere; }
 .empty { height: 100%; min-height: 200px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--vscode-descriptionForeground, #999); }
 .empty-icon { width: 32px; height: 32px; margin-bottom: 14px; background: var(--vscode-descriptionForeground, #999); mask: url("../media/polytoken.svg") center / contain no-repeat; }
 .empty h2 { font-size: 16px; margin: 0 0 8px; color: var(--vscode-foreground); }

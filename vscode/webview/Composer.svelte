@@ -162,10 +162,11 @@
           .map(item => ({ value: `/${item.name}`, label: `/${item.name}`, description: item.description }))
       };
     }
-    const argument = /^\/(models?|facet|reasoning|permissions?|goal)[ \t]+([^\n]*)$/.exec(before);
+    const argument = /^\/(models?|facet|reasoning|permissions?|goal|notifications|auto-handoff)[ \t]+([^\n]*)$/.exec(before);
     if (!argument) return null;
     const name = argument[1].replace(/s$/, "");
     const options = name === "goal" ? ["set", "pause", "resume", "clear"].map(value => ({ value, label: value }))
+      : name === "notification" || name === "auto-handoff" ? ["status", "on", "off"].map(value => ({ value, label: value }))
       : settings[name as SettingName]?.options ?? [];
     const query = argument[2].toLowerCase();
     return {

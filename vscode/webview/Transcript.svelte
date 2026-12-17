@@ -19,6 +19,20 @@
     openFile: (file: ToolLocation) => void;
   } = $props();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
+  const turnOpenings = $derived.by(() => {
+    const openings = new Set<number>();
+    let atStart = true;
+    for (const [index, message] of messages.entries()) {
+      if (message.kind === "user") atStart = true;
+      else if (atStart && (message.kind === "thought" || message.kind === "assistant" ||
+          message.kind === "tool" || (message.kind === "shell" && message.source === "Agent"))) {
+        openings.add(index);
+        atStart = false;
+      }
+    }
+    if (atStart) openings.add(messages.length);
+    return openings;
+  });
   const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 </script>
 
@@ -33,21 +47,28 @@
   </span>
 {/snippet}
 
-{#snippet thought(text: string, live: boolean, durationMs?: number)}
+{#snippet thought(text: string, live: boolean, opening: boolean, durationMs?: number, source?: string)}
+  <div class="thought" class:opening>
+    {#if opening}{@render agentAvatar(source ?? model)}{/if}
+    {@render thoughtContent(text, live, durationMs)}
+  </div>
+{/snippet}
+
+{#snippet thoughtContent(text: string, live: boolean, durationMs?: number)}
   {@const label = live ? "Thinking…" : durationMs === undefined ? "Thought" : `Thought for ${durationMs / 1000}s`}
   {@const summary = live ? "" : text.trim()}
   {#if autoHideThoughts !== "always" && summary && summary.length <= 100 && !/[\r\n]/.test(summary)}
-    <div class="thought inline-thought">
+    <div class="inline-thought">
       <span>{label} ·</span>
       <Markdown text={summary} inline />
     </div>
   {:else if text}
-    <details class="thought" open={autoHideThoughts === "never" || (live && autoHideThoughts === "whenDone")}>
+    <details open={autoHideThoughts === "never" || (live && autoHideThoughts === "whenDone")}>
       <summary>{label}<span class="chevron" aria-hidden="true">›</span></summary>
       <div class="reasoning">{text}</div>
     </details>
   {:else}
-    <span class="thought" title="The provider did not supply display text.">{label}</span>
+    <span title="The provider did not supply display text.">{label}</span>
   {/if}
 {/snippet}
 
@@ -67,16 +88,20 @@
 {/snippet}
 
 <div class="messages" aria-label="Transcript">
-  {#each messages as message (message.id)}
+  {#each messages as message, index (message.id)}
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
       ? clock.format(Date.parse(message.timestamp)) : undefined}
     {#if message.kind === "thought"}
-      {@render thought(message.text, false, message.durationMs)}
+      {@render thought(message.text, false, turnOpenings.has(index), message.durationMs, message.model)}
     {:else if message.kind === "shell"}
-      <Terminal run={message} />
+      <div class="shell-row" class:opening={turnOpenings.has(index)}>
+        {#if turnOpenings.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
+        <Terminal run={message} />
+      </div>
     {:else if message.kind === "tool"}
       <details class="tool" open={!!message.diff} class:failed={message.status === "Failed"}>
-        <summary title={timestamp}>
+        <summary title={timestamp} class:opening={turnOpenings.has(index)}>
+          {#if turnOpenings.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
           <span class="tool-title">{message.title}</span>
           {#if !message.diff}<span class="brief" title={message.brief}>{message.brief ?? ""}</span>{/if}
           {#if message.spawnModel}
@@ -121,9 +146,25 @@
     {:else if message.kind === "failure"}
       <div class="failure" title={timestamp} role="alert">{message.text}</div>
     {:else if message.kind === "notice"}
-      <div class="notice" title={timestamp}>{message.text}{@render rewindButton(message)}</div>
+      {#if message.detail}
+        <details class="interstitial">
+          <summary class="notice" class:failed={message.failed} title={timestamp}>
+            {message.text}<span class="chevron" aria-hidden="true">›</span>
+          </summary>
+          <div class="notice-detail">{message.detail}</div>
+        </details>
+      {:else}
+        <div class="notice" class:failed={message.failed} title={timestamp}>
+          {message.text}
+          {#if message.model}
+            {@const modelInfo = [labels.get(message.model) ?? message.model, message.effort].filter(Boolean).join(" · ")}
+            <span class="spawn-model" title={modelInfo}>{modelInfo}</span>
+          {/if}
+          {@render rewindButton(message)}
+        </div>
+      {/if}
     {:else}
-      <article class="message" aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
+      <article class="message" class:user={message.kind === "user"} aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
         {#if message.kind === "user"}
           <UserAvatar {githubId} />
           {@const images = message.promptId ? promptImages?.[message.promptId] : undefined}
@@ -140,7 +181,7 @@
   {/each}
   {#each streaming as part, index}
     {#if part.kind === "thought"}
-      {@render thought(part.text, index === streaming.length - 1)}
+      {@render thought(part.text, index === streaming.length - 1, turnOpenings.has(messages.length + index))}
     {:else}
       <article class="message" aria-label="Agent response">
         {@render agentAvatar(model)}
@@ -156,6 +197,10 @@
   .diagnostic.failed { color: var(--vscode-errorForeground, #f48771); }
   .failure { margin: 5px 0 5px 24px; color: var(--vscode-errorForeground, #f48771); overflow-wrap: anywhere; }
   .thought { margin-left: 24px; padding-block: 3px; font-size: 11px; color: var(--vscode-descriptionForeground, #999); }
+  .opening { position: relative; }
+  .opening > .avatar { position: absolute; left: -24px; top: 2px; margin: 0; }
+  .shell-row.opening > .avatar { left: 0; top: 10px; }
+  .thought.opening + .message:not(.user) > .avatar { visibility: hidden; }
   .inline-thought { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; }
   .inline-thought > span { flex: none; }
   .inline-thought :global(strong) { font-weight: inherit; }
@@ -164,9 +209,11 @@
   .reasoning { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 12px; margin-block: 5px; }
   .avatar { position: relative; }
   .route { position: absolute; right: -4px; bottom: -4px; width: 11px; height: 11px; padding: 1px; border-radius: 50%; background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-foreground); }
-  .compaction summary { list-style: none; cursor: pointer; }
-  .compaction summary:hover { color: var(--vscode-foreground); }
-  .summary { padding-block: 4px 10px; overflow-wrap: anywhere; line-height: 1.5; }
+  summary.notice { list-style: none; cursor: pointer; }
+  summary.notice:hover { color: var(--vscode-foreground); }
+  .notice.failed { color: var(--vscode-errorForeground); }
+  .notice-detail { white-space: pre-wrap; overflow-wrap: anywhere; padding-bottom: 4px; font-size: 12px; line-height: 1.5; }
+  .summary { padding-block: 2px 5px; overflow-wrap: anywhere; line-height: 1.5; }
   .provider { display: block; width: 100%; height: 100%; background: currentColor; mask: url("../media/polytoken.svg") center / contain no-repeat; }
   .provider[data-provider="openai"] { mask-image: url("../media/openai.svg"); }
   .provider[data-provider="anthropic"] { mask-image: url("../media/anthropic.svg"); }

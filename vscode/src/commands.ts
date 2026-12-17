@@ -19,6 +19,8 @@ const catalogue = {
   mcp: "Inspect MCP servers and manage their connections",
   providers: "List providers, model counts, and discovery warnings",
   inspect: "Inspect this session and its integrations",
+  notifications: "Control automatic delivery of background notifications to the agent",
+  "auto-handoff": "Control automatic approval of plan handoffs",
   plugins: "List loaded plugins and their status",
   lsp: "Inspect language servers and recent failures",
   tools: "List tools available to the active facet",
@@ -53,6 +55,9 @@ export function parseCommand(text: string) {
     throw new Error(`Unknown command /${match[1]}. Try /help or /tui. Use // to send a literal slash.`);
   }
   const args = match[2]?.trim() ?? "";
+  if ((name === "notifications" || name === "auto-handoff") && args && !["on", "off", "status"].includes(args)) {
+    throw new Error(`Use /${name} [on|off|status].`);
+  }
   if (name === "goal" && args && !/^(?:set\s+[\s\S]+|pause|resume|clear)$/.test(args)) {
     throw new Error("Use /goal, /goal set TEXT, /goal pause, /goal resume or /goal clear.");
   }

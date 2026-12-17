@@ -1,4 +1,4 @@
-import type { SessionSnapshot, TranscriptEntry } from "./protocol";
+import type { Notice, SessionSnapshot, TranscriptEntry } from "./protocol";
 import type { ShellEntry } from "./shell";
 
 export interface Server {
@@ -85,9 +85,11 @@ export function inspectionReport(section: "tools" | "plugins" | "lsp", raw: stri
 }
 
 // Local notices are anchored to the transcript, never sent to the model.
+type LocalEntry = Diagnostic | ShellEntry | Notice;
+
 export class ThreadDiagnostics {
   private sequence = 0;
-  private entries: { after?: string; message: Diagnostic | ShellEntry }[] = [];
+  private entries: { after?: string; message: LocalEntry }[] = [];
   private issues = new Map<string, Diagnostic>();
   private servers = new Map<string, string>();
 
@@ -97,7 +99,8 @@ export class ThreadDiagnostics {
     return message;
   }
 
-  append(after: string | undefined, message: Diagnostic | ShellEntry) {
+  append(after: string | undefined, message: LocalEntry) {
+    if (this.entries.some(entry => entry.message.id === message.id)) return;
     this.entries.push({ after, message });
     if (this.entries.length > 50) {
       const removed = this.entries.shift();
@@ -143,7 +146,7 @@ export class ThreadDiagnostics {
 
   merge(messages: TranscriptEntry[]): TranscriptEntry[] {
     if (!this.entries.length) return messages;
-    const groups = new Map<string | undefined, (Diagnostic | ShellEntry)[]>();
+    const groups = new Map<string | undefined, LocalEntry[]>();
     for (const entry of this.entries) {
       const group = groups.get(entry.after) ?? [];
       group.push(entry.message);

@@ -162,7 +162,21 @@ if (process.argv[2] === '--host') {
       const { Approvals } = createRequire(import.meta.url)('../dist/permissions.js');
       let pending;
       const approvals = new Approvals(other, state => { pending = state; });
+      const notifications = JSON.parse(await other.notificationAutodrain());
+      await other.notificationAutodrain(!notifications.enabled);
+      assert.deepEqual(JSON.parse(await other.notificationAutodrain()), {
+        enabled: !notifications.enabled, config_default: notifications.config_default,
+      });
+      await other.notificationAutodrain(notifications.enabled);
+      assert.equal(await other.planHandoff(), false);
+      await other.planHandoff(true);
+      assert.equal(JSON.parse(await other.snapshot()).state.adventurous_handoff_active, false);
       await other.setSetting('facet', 'plan');
+      await other.planHandoff(true);
+      assert.equal(await other.planHandoff(), true, 'repeated requests must not invert the flag');
+      assert.equal(JSON.parse(await other.snapshot()).state.adventurous_handoff_active, true);
+      await other.planHandoff(false);
+      assert.equal(await other.planHandoff(), false);
       assert.equal(await other.submitReview('Please reconsider the outline.'), false);
       assert.equal(await other.sendFeedback('Add an integration test.'), true);
       const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
@@ -267,12 +281,18 @@ if (process.argv[2] === '--host') {
       assert.ok(answered && reviewed, `Expected questions and a plan handoff: ${JSON.stringify(planningResults)}`);
       assert.equal(JSON.parse(await other.settings()).facet.value, 'execute');
       const id = await other.prompt('exercise activity monitor');
+      const { queuedNotice } = createRequire(import.meta.url)('../dist/protocol.js');
+      const notices = [];
       let childDone = false;
       let commandDone = false;
       let parentDone = false;
       let allowedWrite = false;
       while (!childDone || !commandDone || !parentDone) {
         const { event } = JSON.parse(await other.nextEvent());
+        if (event.type === 'notification_queued') {
+          const notice = queuedNotice(event);
+          if (notice) notices.push(notice);
+        }
         if (event.type === 'subagent_completed') childDone = true;
         if (event.type === 'interrogative' && event.interrogative_type === 'permission') {
           await approvals.refresh();
@@ -297,6 +317,11 @@ if (process.argv[2] === '--host') {
       const view = sessionFromNative(snapshot, { id: other.id, projectPath: process.argv[4] });
       assert.equal(path.resolve(process.argv[4], view.cwd), path.join(process.argv[4], 'nested'));
       const tool = name => view.messages.find(m => m.kind === 'tool' && m.title === name);
+      const lifecycle = view.messages.filter(m => m.kind === 'notice' && m.text.includes('critic:review'));
+      assert.equal(lifecycle.length, 2);
+      assert.ok(lifecycle[0].model.includes('mocktest'));
+      assert.ok(lifecycle[1].detail.includes(answer));
+      assert.ok(!notices.some(item => item.text.includes('critic:review')));
       const command = view.messages.find(m => m.kind === 'shell' && m.command === 'printf monitor-ok');
       assert.equal(command.source, 'Agent');
       assert.match(command.stdout, /backgrounded/);

@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { Session } from "../native";
 import { running, type Activity, type MonitorJob, type MonitorFocus, type MonitorDetail } from "./monitor";
-import { spawnSelection, transcript } from "./protocol";
+import { isCompletion, isSpawn, spawnSelection, transcript } from "./protocol";
 import { ToolChanges, workspaceChanges } from "./changes";
 
 type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory" | "cancelJob">;
@@ -36,7 +36,7 @@ export function projectJobs(rows: unknown, history: any[]): MonitorJob[] {
   const children = new Map(Array.from(jobs.values()).filter(job => job.subagentHandle).map(job => [job.subagentHandle, job]));
   for (const item of history) {
     if (!string(item?.handle)) continue;
-    if (["subagent_spawn", "subagent_spawn_v1", "subagent_spawn_v2"].includes(item.type)) {
+    if (isSpawn(item.type)) {
       let job = children.get(item.handle);
       if (!job) {
         job = { handle: item.handle, subagentHandle: item.handle, title: item.handle,
@@ -50,7 +50,7 @@ export function projectJobs(rows: unknown, history: any[]): MonitorJob[] {
       job.model ??= job.spawnModel;
       if (job.spawnModel) job.reasoningEffort = spawn?.effort
         ?? (job.spawnModel === job.model ? job.reasoningEffort : undefined);
-    } else if (item.type === "subagent_complete") {
+    } else if (isCompletion(item.type)) {
       const job = children.get(item.handle);
       if (job && job.status === "history") job.progress = string(item.result_summary);
     }

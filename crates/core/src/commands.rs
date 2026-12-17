@@ -37,6 +37,25 @@ pub async fn change_mcp_server(daemon: &Daemon, server: &str, action: &str) -> R
     Ok(())
 }
 
+pub async fn plan_handoff(daemon: &Daemon, enabled: Option<bool>) -> Result<bool> {
+    const PATH: &str = "/adventurous-handoff";
+    let current = daemon.get(PATH).await?["enabled"]
+        .as_bool()
+        .context("Missing automatic plan handoff state")?;
+    let Some(desired) = enabled else {
+        return Ok(current);
+    };
+    // This endpoint toggles, so never POST for a no-op or retry a lost response.
+    if current != desired {
+        let (_, result) = daemon.control(Method::POST, PATH, None).await?;
+        ensure!(
+            result["enabled"] == desired,
+            "Automatic plan handoff changed unexpectedly. Check the session before retrying."
+        );
+    }
+    Ok(desired)
+}
+
 pub enum RewindTarget<'a> {
     Prompt(&'a str),
     Boundary(u64),

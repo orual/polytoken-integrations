@@ -7,7 +7,7 @@ import { events, native, openTui } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { compactionEvent, maxAttachmentBytes, maxAttachments, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
+import { compactionEvent, maxAttachmentBytes, maxAttachments, queuedNotice, sessionFromNative, streamPart, type AutoHideThoughts, type WebviewMessage, type HostMessage, type SessionSnapshot } from "./protocol";
 import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
@@ -472,11 +472,57 @@ export class Conversation {
     }
   }
 
+  private async sessionControl(name: "notifications" | "auto-handoff", args: string) {
+    const handoff = name === "auto-handoff";
+    const label = handoff ? "Automatic plan handoff" : "Notification auto-drain";
+    const state: { enabled: boolean; config_default?: boolean } = handoff ? { enabled: await this.session.planHandoff() }
+      : JSON.parse(await this.session.notificationAutodrain());
+    if (typeof state.enabled !== "boolean") throw new Error(`${label} status unavailable.`);
+    const describe = (enabled: boolean) => {
+      const status = `${label}: ${enabled ? "on" : "off"}`;
+      if (handoff) return enabled && !this.snapshot?.autoHandoffActive ? `${status} · inactive in this facet` : status;
+      return `${status} · ${this.snapshot?.notificationCount ?? 0} pending · configured default: ${state.config_default ? "on" : "off"}`;
+    };
+    if (args === "status") return describe(state.enabled);
+    const detail = handoff
+      ? "When the facet supports plan handoff, the agent can proceed to implementation without waiting for your review."
+      : "When enabled, background notifications can trigger agent work without another prompt. When off, they wait for the next turn.";
+    const choice = args || (await vscode.window.showQuickPick([
+      { label: "On", value: "on", description: state.enabled ? "Current" : "", detail },
+      { label: "Off", value: "off", description: state.enabled ? "" : "Current" },
+    ], { title: describe(state.enabled), placeHolder: "Applies to all clients of this session" }))?.value;
+    if (!choice || this.closed || this.disconnected) return "";
+    const enabled = choice === "on";
+    if (enabled === state.enabled) return describe(enabled);
+    if (enabled) {
+      const answer = await vscode.window.showWarningMessage(`Enable ${label.toLowerCase()}?`, {
+        modal: true, detail: `${detail}\n\nThis affects all clients of session ${this.session.id}.`,
+      }, "Enable");
+      if (answer !== "Enable" || this.closed || this.disconnected) return "";
+    }
+    if (this.changingSetting) throw new Error("Wait for the current setting change to finish.");
+    this.changingSetting = true;
+    try {
+      if (handoff) {
+        await this.session.planHandoff(enabled);
+      } else {
+        const updated = JSON.parse(await this.session.notificationAutodrain(enabled));
+        if (updated.enabled !== enabled) throw new Error("The daemon did not confirm the notification setting.");
+      }
+      await this.reload();
+      return describe(enabled);
+    } finally {
+      this.changingSetting = false;
+    }
+  }
+
   private async inspectSession() {
     if (!this.snapshot || this.closed || this.disconnected) return;
     const items = [
       { label: "Session details", name: "session", description: this.session.id },
       { label: "Model options", name: "model-option", description: this.snapshot.model },
+      { label: "Background notifications", name: "notifications", description: `${this.snapshot.notificationCount} pending` },
+      { label: "Automatic plan handoff", name: "auto-handoff", description: this.snapshot.autoHandoffActive ? "Active" : "Review settings" },
       { label: "Providers", name: "providers", description: this.snapshot.model },
       { label: "MCP servers", name: "mcp", description: "Status and connection controls" },
       { label: "Effective tools", name: "tools", description: this.snapshot.facet },
@@ -515,10 +561,12 @@ export class Conversation {
     switch (name) {
       case "history": await this.searchPrompts(); return "";
       case "inspect": await this.inspectSession(); return "";
-      case "model-option": case "plugins": case "lsp": case "tools": case "mcp": case "providers": {
+      case "notifications": case "auto-handoff": case "model-option": case "plugins": case "lsp": case "tools": case "mcp": case "providers": {
         try {
           let text: string;
-          if (name === "model-option") {
+          if (name === "notifications" || name === "auto-handoff") {
+            text = await this.sessionControl(name, args);
+          } else if (name === "model-option") {
             text = await this.changeModelOption(args);
           } else if (name === "mcp" || name === "providers") {
             const data = await this.refreshDiagnostics();
@@ -905,6 +953,13 @@ export class Conversation {
         this.monitor.refresh();
       }
       if (event.subagent_handle && !["interrogative", "interrogative_withdrawn", "ask_user_question"].includes(event.type)) continue;
+      if (event.type === "notification_queued") {
+        const notification = queuedNotice(event);
+        if (notification) {
+          this.diagnostics.append(this.snapshot?.messages.at(-1)?.id, notification);
+          this.publishSnapshot();
+        }
+      }
       if (["interrogative", "interrogative_withdrawn", "ask_user_question", "session_idle",
            "turn_outcome_v1", "tool_result", "context_cleared"].includes(event.type)) {
         void this.approvals.refresh().catch(error => this.failed(error));
@@ -927,6 +982,7 @@ export class Conversation {
         this.updateDiagnostics();
       }
       if (["message_start", "message_complete", "turn_outcome_v1", "session_idle",
+        "notification_queued", "notifications_drained", "notification_autodrain_switch", "subagent_started", "subagent_completed",
         "pending_turn_input_queued", "pending_turn_input_dequeued", "pending_turn_input_drained", "pending_turn_input_discarded",
         "session_state_changed", "session_title_changed", "session_rewound", "context_cleared", "goal_driver_update", "systemic_failure_changed_v1",
         "tool_call", "tool_result", "interrogative", "interrogative_withdrawn", "ask_user_question",
