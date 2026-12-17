@@ -1,0 +1,53 @@
+name: Publish VS Code extension
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-vscode-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  marketplace:
+    if: >-
+      github.repository == 'orual/polytoken-integrations' &&
+      !github.event.release.prerelease &&
+      startsWith(github.event.release.tag_name, 'vscode-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag and source
+        run: |
+          [[ "$TAG" =~ ^vscode-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          git show "$GITHUB_SHA:vscode/package.json" | jq -e --arg tag "$TAG" '"vscode-v" + .version == $tag'
+      - name: Download and verify all release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release" \
+            --pattern '*.vsix' --pattern SHA256SUMS --pattern comment.pt-plugin
+          python3 vscode/verify-release.py "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/release"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install locked publishing tools
+        working-directory: vscode
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Publish existing VSIXs with Marketplace Trusted Publishing
+        working-directory: vscode
+        run: ./node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath "$RUNNER_TEMP"/release/*.vsix
