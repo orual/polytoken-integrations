@@ -19,6 +19,8 @@ const catalogue = {
   mcp: "Inspect MCP servers and manage their connections",
   providers: "List providers, model counts, and discovery warnings",
   inspect: "Inspect this session and its integrations",
+  diagnostics: "Preview and copy a local diagnostic summary",
+  feedback: "Report an extension issue or send feedback to Polytoken",
   notifications: "Control automatic delivery of background notifications to the agent",
   "auto-handoff": "Control automatic approval of plan handoffs",
   plugins: "List loaded plugins and their status",
@@ -63,7 +65,7 @@ export function parseCommand(text: string) {
   }
   if (name === "lsp" && args && args !== "status") throw new Error("Use /lsp or /lsp status.");
   if (name === "todo" && args && !/^(?:delete\s+)?\d+$/.test(args)) throw new Error("Use /todo [ID | delete ID].");
-  if (args && ["history", "inspect", "plugins", "providers", "pins", "plan", "fyi", "refresh", "tui", "detach"].includes(name)) {
+  if (args && ["history", "inspect", "diagnostics", "plugins", "providers", "pins", "plan", "fyi", "refresh", "tui", "detach"].includes(name)) {
     throw new Error(`/${name} takes no arguments.`);
   }
   return { name: name as keyof typeof catalogue, args };

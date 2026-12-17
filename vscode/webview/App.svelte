@@ -21,6 +21,7 @@
   import type { Pending } from "../src/permissions";
   import type { Excerpt } from "../src/selection";
   import Decision from "./Decision.svelte";
+  import Feedback from "./Feedback.svelte";
   import { configureHighlighting, receiveHighlightResult } from "./highlight";
 
   const vscode = acquireVsCodeApi();
@@ -39,6 +40,8 @@
     if (narrowWindow.matches) (open ? closeButton : toggle)?.focus();
   }
   let session = $state<SessionSnapshot | null>(null);
+  let report = $state<Extract<HostMessage, { type: "report" }>>();
+  let reportResult = $state("");
   let githubId = $state<string>();
   let totals = $state<{ added: number; removed: number }>();
   let diffBase = $state("current");
@@ -226,6 +229,15 @@
       if (receiveHighlightResult(event.data)) return;
       const message = parseHostMessage(event.data);
       if (!message) return;
+      if (message.type === "report") {
+        reportResult = "";
+        report = message;
+        return;
+      }
+      if (message.type === "reportResult") {
+        reportResult = message.message;
+        return;
+      }
       if (message.type === "shellFinished") {
         runningShell = false;
         draft = "";
@@ -394,7 +406,16 @@
   {/if}
 {/snippet}
 
-<div class="app">
+{#if report}
+  <Feedback initial={report} result={reportResult} disconnected={session?.status === "disconnected"}
+    close={() => report = undefined}
+    share={(action, text) => {
+      reportResult = "";
+      vscode.postMessage({ type: "shareReport", action, text });
+    }} />
+{/if}
+
+<div class="app" inert={!!report}>
   <header class="topbar">
     <h1 title={session?.id}>{session?.title || "Polytoken"}</h1>
     {#if session?.plan}
@@ -593,7 +614,7 @@
 
   <footer class="composer-footer" inert={drawer}>
           <button class="state" title="Inspect session" class:busy={session?.status === "busy"} class:offline={session?.status === "disconnected"}
-            disabled={!session || session.status === "disconnected"} onclick={() => vscode.postMessage({ type: "inspectSession" })}>
+            disabled={!session} onclick={() => vscode.postMessage({ type: "inspectSession" })}>
             <span class="status-dot"></span><span role="status">{session ? statusLabels[session.status] : "Connecting"}</span>
           </button>
           {#if session?.autoHandoffActive}

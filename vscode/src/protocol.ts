@@ -103,8 +103,11 @@ export interface SessionSnapshot {
 
 export interface StreamPart { kind: "thought" | "text"; text: string }
 export type AutoHideThoughts = "always" | "whenDone" | "never";
+export type ReportAction = "copy" | "extension" | "upstream";
 
 export type HostMessage =
+  | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
+  | { type: "reportResult"; message: string }
   | { type: "shellFinished" }
   | { type: "fileMatches"; matches: FileMatches }
   | { type: "promptImages"; images: Record<string, string[]> }
@@ -132,6 +135,7 @@ export type HostMessage =
   | { type: "error"; message: string; disconnected?: boolean; action?: string };
 
 export type WebviewMessage =
+  | { type: "shareReport"; action: ReportAction; text: string }
   | { type: "shell"; command: string; shared: boolean }
   | { type: "deleteTodo"; id: number }
   | { type: "cancelCompaction"; id: string }
@@ -184,6 +188,12 @@ function entry(value: unknown): value is TranscriptEntry {
 
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
   if (!record(value)) return null;
+  if (value.type === "report" && typeof value.diagnostics === "string" && typeof value.draft === "string") {
+    return { type: "report", diagnostics: value.diagnostics, draft: value.draft, diagnosticsOnly: value.diagnosticsOnly === true };
+  }
+  if (value.type === "reportResult" && typeof value.message === "string") {
+    return { type: "reportResult", message: value.message };
+  }
   if (value.type === "shellFinished") return { type: "shellFinished" };
   if (value.type === "fileMatches" && record(value.matches)) {
     const { query, files, building, truncated, failed } = value.matches;

@@ -318,6 +318,22 @@ server picker with connection status and tool counts. Select a server to
 manage it, or type `/mcp SERVER enable`, `disable`, `disconnect`, or
 `reconnect`. Changes require confirmation. Use `/tui` for MCP authentication.
 
+### Feedback and diagnostics
+
+Run `/feedback` or choose **Feedback** in `/inspect`. `/feedback TEXT`
+prefills the form. Neither command sends a prompt to your agent.
+
+- **VS Code extension** copies the report and opens a blank issue in
+  `orual/polytoken-integrations`. Paste and review it before posting publicly.
+- **Polytoken** sends the reviewed text through the daemon's external
+  feedback service after confirmation. Use the TUI for logs or screenshots.
+- **Local diagnostics** shows the same summary as `/diagnostics`. You can
+  also click **Disconnected** to inspect it after losing the daemon.
+
+Diagnostic details are optional. Review the versions, host platform and
+session counts before including them. The extension doesn't attach logs,
+conversation text, files or screenshots.
+
 ### Session automation
 
 Open `/inspect` or use either command below. Add `status` to check the

@@ -42,7 +42,7 @@ jobs:
       - run: npm ci
       - run: npm run package
       - name: Run tests that don't require a daemon or jj
-        run: node --experimental-strip-types --test test/{attachments,diff,focus,protocol,review}.mjs webview/*.test.mjs
+        run: node --experimental-strip-types --test test/{attachments,diff,feedback,focus,protocol,review}.mjs webview/*.test.mjs
       - name: Verify packaged native module and webview
         env:
           TARGET: ${{ matrix.target }}

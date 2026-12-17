@@ -21,6 +21,7 @@ import type { SessionTree } from "./sessionTree";
 import { providerNotice } from "./provider";
 import { promptDraft, promptHistory } from "./promptHistory";
 import { modelOptions, optionValue } from "./modelOptions";
+import { diagnosticSummary, shareReport } from "./feedback";
 import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sessionReport, type Diagnostics } from "./diagnostics";
 
 export class Conversation {
@@ -43,6 +44,7 @@ export class Conversation {
   private changingSetting = false;
   private rewinding = false;
   private shellRunning = false;
+  private sharingReport = false;
   private cwd?: string;
   private promptId?: string;
   private readonly files = new Set<string>();
@@ -520,7 +522,9 @@ export class Conversation {
   }
 
   private async inspectSession() {
-    if (!this.snapshot || this.closed || this.disconnected) return;
+    if (this.closed) return;
+    if (this.disconnected) return this.showReport(true, "");
+    if (!this.snapshot) return;
     const items = [
       { label: "Session details", name: "session", description: this.session.id },
       { label: "Model options", name: "model-option", description: this.snapshot.model },
@@ -531,6 +535,8 @@ export class Conversation {
       { label: "Effective tools", name: "tools", description: this.snapshot.facet },
       { label: "Plugins", name: "plugins" },
       { label: "Language servers", name: "lsp" },
+      { label: "Diagnostics", name: "diagnostics", description: "Preview and copy locally" },
+      { label: "Feedback", name: "feedback", description: "VS Code extension or Polytoken" },
     ] as const;
     const item = await vscode.window.showQuickPick(items, { title: "Polytoken · Inspect session" });
     if (!item || this.closed || this.disconnected) return;
@@ -540,6 +546,12 @@ export class Conversation {
     } else {
       await this.runCommand({ name: item.name, args: "" });
     }
+  }
+
+  private async showReport(diagnosticsOnly: boolean, draft: string) {
+    const snapshot = this.disconnected && this.snapshot ? { ...this.snapshot, status: "disconnected" as const } : this.snapshot;
+    const diagnostics = await diagnosticSummary(this.session, snapshot);
+    this.send({ type: "report", diagnosticsOnly, diagnostics, draft });
   }
 
   private async searchPrompts() {
@@ -564,6 +576,7 @@ export class Conversation {
     switch (name) {
       case "history": await this.searchPrompts(); return "";
       case "inspect": await this.inspectSession(); return "";
+      case "feedback": case "diagnostics": await this.showReport(name === "diagnostics", args); return "";
       case "notifications": case "auto-handoff": case "model-option": case "plugins": case "lsp": case "tools": case "mcp": case "providers": {
         try {
           let text: string;
@@ -702,6 +715,19 @@ export class Conversation {
 
   private async receive(message: WebviewMessage) {
     switch (message?.type) {
+      case "shareReport": {
+        if (this.sharingReport) return;
+        this.sharingReport = true;
+        try {
+          const result = await shareReport(this.session, message.action, message.text);
+          this.send({ type: "reportResult", message: result });
+        } catch {
+          this.send({ type: "reportResult", message: "Could not complete the action. You can still select and copy the text." });
+        } finally {
+          this.sharingReport = false;
+        }
+        return;
+      }
       case "shell":
         return this.runShell(message.command, message.shared);
       case "deleteTodo":
