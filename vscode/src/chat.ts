@@ -1,11 +1,15 @@
 import * as vscode from "vscode";
-import { chooseProject, events, native, workspace, type SessionRef } from "./sessions";
+import { chooseProject, events, native, resumeSession, workspace, type SessionRef } from "./sessions";
+import { record, streamPart } from "./protocol";
 
 function previous(context: vscode.ChatContext): SessionRef | undefined {
-  for (const turn of [...context.history].reverse()) {
+  for (let i = context.history.length - 1; i >= 0; i--) {
+    const turn = context.history[i];
     if (turn instanceof vscode.ChatResponseTurn && turn.participant === "orual.polytoken.agent") {
-      const ref = turn.result.metadata?.polytoken;
-      if (ref) return ref;
+      const ref: unknown = turn.result.metadata?.polytoken;
+      if (record(ref) && typeof ref.sessionId === "string" && typeof ref.projectPath === "string") {
+        return { sessionId: ref.sessionId, projectPath: ref.projectPath };
+      }
     }
   }
 }
@@ -35,7 +39,7 @@ export function participant(refresh: () => void) {
         return;
       }
       const projectPath = folder.uri.fsPath;
-      const session = ref ? await native.attachSession(projectPath, ref.sessionId) : await native.createSession(projectPath);
+      const session = ref ? await resumeSession(projectPath, ref.sessionId) : await native.createSession(projectPath);
       ref = { projectPath, sessionId: session.id };
       let cancellation: vscode.Disposable | undefined;
       try {
@@ -57,14 +61,15 @@ export function participant(refresh: () => void) {
             cancellation = token.onCancellationRequested(cancel);
             for await (const event of events(session)) {
               if (event.prompt_id !== id || event.subagent_handle) continue;
-              if (event.type === "content_block_delta" && event.delta.type === "text") {
-                stream.markdown(event.delta.text);
-              } else if (event.type === "tool_call") {
+              if (event.type === "content_block_delta") {
+                const part = streamPart(event.delta);
+                if (part?.kind === "text") stream.markdown(part.text);
+              } else if (event.type === "tool_call" && typeof event.name === "string") {
                 stream.progress(`Running ${event.name}`);
               } else if (event.type === "interrogative" || event.type === "ask_user_question") {
                 stream.button({ command: "polytoken.openSession", title: "Answer in Polytoken", arguments: [ref] });
               } else if (event.type === "turn_outcome_v1") {
-                if (!["completed", "cancelled"].includes(event.outcome)) throw new Error(`Turn ${event.outcome}`);
+                if (event.outcome !== "completed" && event.outcome !== "cancelled") throw new Error(`Turn ${event.outcome}`);
                 break;
               }
             }

@@ -1495,7 +1495,6 @@ name = "polytoken-attach-acp"
 version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
- "anyhow",
  "base64 0.22.1",
  "eventsource-stream",
  "futures",
@@ -1510,6 +1509,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror",
  "tiny_http",
  "tokio",
  "uuid",
@@ -1519,7 +1519,6 @@ dependencies = [
 name = "polytoken-core"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "arborium",
  "base64 0.22.1",
  "libc",
@@ -1530,6 +1529,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror",
  "tokio",
  "uuid",
 ]
@@ -1555,7 +1555,9 @@ dependencies = [
  "napi-derive",
  "polytoken-core",
  "polytoken-highlight",
+ "reqwest",
  "serde_json",
+ "thiserror",
  "tokio",
  "uuid",
 ]

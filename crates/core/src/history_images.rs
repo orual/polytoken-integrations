@@ -3,9 +3,62 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Daemon(#[from] crate::Error),
+    #[error(transparent)]
+    Base64(#[from] base64::DecodeError),
+    #[error("missing raw index")]
+    MissingRawIndex,
+    #[error("duplicate raw index")]
+    DuplicateRawIndex,
+    #[error("missing checkpoint")]
+    MissingCheckpoint,
+    #[error("missing public total")]
+    MissingPublicTotal,
+    #[error("checkpoint changed")]
+    CheckpointChanged,
+    #[error("public total changed")]
+    PublicTotalChanged,
+    #[error("missing public items")]
+    MissingPublicItems,
+    #[error("image identity mismatch")]
+    ImageIdentityMismatch,
+    #[error("duplicate public image")]
+    DuplicatePublicImage,
+    #[error("invalid page token")]
+    InvalidPageToken,
+    #[error("repeated page token")]
+    RepeatedPageToken,
+    #[error("history changed")]
+    HistoryChanged,
+    #[error("invalid artifact")]
+    InvalidArtifact,
+    #[error("missing media type")]
+    MissingMediaType,
+    #[error("unsupported image")]
+    UnsupportedImage,
+    #[error("missing size")]
+    MissingSize,
+    #[error("image too large")]
+    ImageTooLarge,
+    #[error("too many image chunks")]
+    TooManyImageChunks,
+    #[error("invalid image chunk")]
+    InvalidImageChunk,
+    #[error("missing chunk data")]
+    MissingChunkData,
+    #[error("oversized chunk")]
+    OversizedChunk,
+    #[error("invalid chunk length")]
+    InvalidChunkLength,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 const MAX_PAGES: usize = 256;
 const MAX_IMAGES: usize = 128;
@@ -85,8 +138,10 @@ async fn find_attachments(
     for &index in targets.keys() {
         let raw = items[index]["raw_history_index"]
             .as_u64()
-            .context("missing raw index")?;
-        ensure!(by_raw.insert(raw, index).is_none(), "duplicate raw index");
+            .ok_or(Error::MissingRawIndex)?;
+        if by_raw.insert(raw, index).is_some() {
+            return Err(Error::DuplicateRawIndex);
+        }
     }
     let mut found = Vec::new();
     let mut checkpoint = None;
@@ -98,38 +153,35 @@ async fn find_attachments(
         let id = page["checkpoint_id"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .context("missing checkpoint")?;
+            .ok_or(Error::MissingCheckpoint)?;
         let count = page["total_items"]
             .as_u64()
-            .context("missing public total")?;
-        ensure!(
-            checkpoint.as_deref().is_none_or(|v| v == id),
-            "checkpoint changed"
-        );
-        ensure!(
-            expected_total.is_none_or(|v| v == count),
-            "public total changed"
-        );
+            .ok_or(Error::MissingPublicTotal)?;
+        if !checkpoint.as_deref().is_none_or(|v| v == id) {
+            return Err(Error::CheckpointChanged);
+        }
+        if !expected_total.is_none_or(|v| v == count) {
+            return Err(Error::PublicTotalChanged);
+        }
         checkpoint = Some(id.to_owned());
         expected_total = Some(count);
-        for public in page["items"].as_array().context("missing public items")? {
+        for public in page["items"].as_array().ok_or(Error::MissingPublicItems)? {
             let Some(&index) = public["raw_index"].as_u64().and_then(|n| by_raw.get(&n)) else {
                 continue;
             };
             let item = &items[index];
-            ensure!(
-                public["body"]["type"] == "image_reference"
-                    && public["prompt_id"].as_str().is_some()
-                    && public["prompt_id"] == item["prompt_id"]
-                    && public["lineage"].as_str().is_some_and(|s| !s.is_empty())
-                    && public["body"]["attachment"]["media_type"] == item["media_type"]
-                    && public["body"]["attachment"]["byte_length"] == item["file_size_bytes"],
-                "image identity mismatch"
-            );
-            ensure!(
-                !found.iter().any(|(i, _)| *i == index),
-                "duplicate public image"
-            );
+            if !(public["body"]["type"] == "image_reference"
+                && public["prompt_id"].as_str().is_some()
+                && public["prompt_id"] == item["prompt_id"]
+                && public["lineage"].as_str().is_some_and(|s| !s.is_empty())
+                && public["body"]["attachment"]["media_type"] == item["media_type"]
+                && public["body"]["attachment"]["byte_length"] == item["file_size_bytes"])
+            {
+                return Err(Error::ImageIdentityMismatch);
+            }
+            if found.iter().any(|(i, _)| *i == index) {
+                return Err(Error::DuplicatePublicImage);
+            }
             found.push((index, public["body"]["attachment"].clone()));
         }
         if found.len() == targets.len() || page["next_page"].is_null() {
@@ -138,22 +190,24 @@ async fn find_attachments(
         let next = page["next_page"]
             .as_str()
             .filter(|s| safe_page_token(s))
-            .context("invalid page token")?;
-        ensure!(seen_tokens.insert(next.to_owned()), "repeated page token");
+            .ok_or(Error::InvalidPageToken)?;
+        if !seen_tokens.insert(next.to_owned()) {
+            return Err(Error::RepeatedPageToken);
+        }
         token = next.to_owned();
     }
     // The public checkpoint has no revision field. Bracket its capture with
     // the internal snapshot revision, and require the same session and total.
     let check = daemon.get("/history?offset=0&limit=1").await?;
-    ensure!(
-        revision.is_some()
-            && total.is_some()
-            && check["session_id"] == session
-            && check["history_revision"].as_u64() == revision
-            && check["total_projected_items"].as_u64() == total
-            && check["offset"].as_u64() == Some(0),
-        "history changed"
-    );
+    if !(revision.is_some()
+        && total.is_some()
+        && check["session_id"] == session
+        && check["history_revision"].as_u64() == revision
+        && check["total_projected_items"].as_u64() == total
+        && check["offset"].as_u64() == Some(0))
+    {
+        return Err(Error::HistoryChanged);
+    }
     Ok(found)
 }
 
@@ -165,23 +219,24 @@ async fn fetch_image(
     let id = attachment["artifact_id"]
         .as_str()
         .filter(|s| safe_token(s))
-        .context("invalid artifact")?;
+        .ok_or(Error::InvalidArtifact)?;
     let mime = attachment["media_type"]
         .as_str()
-        .context("missing media type")?;
-    ensure!(
-        attachment["availability"] == "available"
-            && matches!(
-                mime,
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ),
-        "unsupported image"
-    );
-    let length = attachment["byte_length"].as_u64().context("missing size")?;
-    ensure!(
-        length > 0 && length <= MAX_IMAGE_BYTES.min(remaining) as u64,
-        "image too large"
-    );
+        .ok_or(Error::MissingMediaType)?;
+    if !(attachment["availability"] == "available"
+        && matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ))
+    {
+        return Err(Error::UnsupportedImage);
+    }
+    let length = attachment["byte_length"]
+        .as_u64()
+        .ok_or(Error::MissingSize)?;
+    if length == 0 || length > MAX_IMAGE_BYTES.min(remaining) as u64 {
+        return Err(Error::ImageTooLarge);
+    }
     let mut bytes = Vec::new();
     for _ in 0..MAX_CHUNKS {
         let chunk = daemon
@@ -192,7 +247,7 @@ async fn fetch_image(
             return Ok(json!({"type":"image", "mimeType":mime, "data":STANDARD.encode(bytes)}));
         }
     }
-    anyhow::bail!("too many image chunks")
+    Err(Error::TooManyImageChunks)
 }
 
 fn append_chunk(
@@ -204,25 +259,23 @@ fn append_chunk(
 ) -> Result<()> {
     // The attachment route uses octet-stream without a media hint. The
     // checkpoint already bound the MIME type to this artifact and prompt.
-    ensure!(
-        chunk["artifact_id"] == id
-            && (chunk["media_type"] == mime || chunk["media_type"] == "application/octet-stream")
-            && chunk["total_length"].as_u64() == Some(length)
-            && chunk["offset"].as_u64() == Some(bytes.len() as u64),
-        "invalid image chunk"
-    );
+    if !(chunk["artifact_id"] == id
+        && (chunk["media_type"] == mime || chunk["media_type"] == "application/octet-stream")
+        && chunk["total_length"].as_u64() == Some(length)
+        && chunk["offset"].as_u64() == Some(bytes.len() as u64))
+    {
+        return Err(Error::InvalidImageChunk);
+    }
     let data = chunk["data_base64"]
         .as_str()
-        .context("missing chunk data")?;
-    ensure!(
-        data.len() <= (length as usize).div_ceil(3) * 4,
-        "oversized chunk"
-    );
+        .ok_or(Error::MissingChunkData)?;
+    if data.len() > (length as usize).div_ceil(3) * 4 {
+        return Err(Error::OversizedChunk);
+    }
     let decoded = STANDARD.decode(data)?;
-    ensure!(
-        !decoded.is_empty() && decoded.len() <= length as usize - bytes.len(),
-        "invalid chunk length"
-    );
+    if decoded.is_empty() || decoded.len() > length as usize - bytes.len() {
+        return Err(Error::InvalidChunkLength);
+    }
     bytes.extend(decoded);
     Ok(())
 }
@@ -261,5 +314,15 @@ mod tests {
         assert!(!safe_token("x?y"));
         assert!(safe_page_token("claims.mac"));
         assert!(!safe_page_token("claims.mac.extra"));
+    }
+
+    #[test]
+    fn invalid_base64_preserves_decode_error() {
+        let mut bytes = Vec::new();
+        let chunk = json!({"artifact_id":"abc","media_type":"image/png","total_length":3,"offset":0,"data_base64":"!!!!"});
+        let error = append_chunk(&mut bytes, &chunk, "abc", "image/png", 3)
+            .expect_err("invalid base64 must fail");
+        assert!(matches!(error, Error::Base64(_)));
+        assert!(bytes.is_empty());
     }
 }

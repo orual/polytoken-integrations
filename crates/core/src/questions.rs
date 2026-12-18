@@ -4,10 +4,51 @@
 //! namespace. A select and its optional custom text are independent fields;
 //! at least one must be supplied for each question.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Unsupported or malformed interrogative")]
+    UnsupportedInterrogative,
+    #[error("Expected a string")]
+    ExpectedString,
+    #[error("Expected an array")]
+    ExpectedArray,
+    #[error("Expected an option ID")]
+    ExpectedOptionId,
+    #[error("Unknown option ID")]
+    UnknownOptionId,
+    #[error("Duplicate option ID")]
+    DuplicateOptionId,
+    #[error("Invalid elicitation action")]
+    InvalidAction,
+    #[error("Missing form content")]
+    MissingContent,
+    #[error("Missing confirmation")]
+    MissingConfirmation,
+    #[error("Provide either a choice or custom text")]
+    ChoiceOrTextRequired,
+    #[error("Missing answer for {question_id}")]
+    MissingAnswer { question_id: String },
+    #[error("Unexpected form field")]
+    UnexpectedField,
+    #[error("Invalid clarification answer")]
+    InvalidClarificationAnswer,
+    #[error("Missing answers")]
+    MissingAnswers,
+    #[error("Incorrect answer count")]
+    IncorrectAnswerCount,
+    #[error("Missing or duplicate question answer")]
+    MissingOrDuplicateQuestionAnswer,
+    #[error("Expected option IDs")]
+    ExpectedOptionIds,
+    #[error("Expected one option")]
+    ExpectedOneOption,
+    #[error("Invalid answer fields")]
+    InvalidAnswerFields,
+}
 
 struct OptionItem {
     id: String,
@@ -18,9 +59,16 @@ struct Question {
     id: String,
     title: String,
     context: Option<String>,
-    mode: String,
+    mode: Mode,
     free: bool,
     options: Vec<OptionItem>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Text,
+    Single,
+    Multiple,
 }
 
 enum Prompt {
@@ -38,8 +86,8 @@ fn options(value: Option<&Value>, id_key: &str) -> Option<Vec<OptionItem>> {
     values
         .iter()
         .map(|v| {
-            let id = v.get(id_key)?.as_str()?.to_owned();
-            if id.trim().is_empty() || !seen.insert(id.clone()) {
+            let id = v.get(id_key)?.as_str()?;
+            if id.trim().is_empty() || !seen.insert(id) {
                 return None;
             }
             // ACP enum entries carry only a title and a value.
@@ -50,7 +98,10 @@ fn options(value: Option<&Value>, id_key: &str) -> Option<Vec<OptionItem>> {
                     label.push_str(text);
                 }
             }
-            Some(OptionItem { id, label })
+            Some(OptionItem {
+                id: id.to_owned(),
+                label,
+            })
         })
         .collect()
 }
@@ -65,27 +116,27 @@ fn parse(event: &Value) -> Option<Prompt> {
             let mut ids = HashSet::new();
             let mut out = Vec::new();
             for q in questions {
-                let id = q.get("id")?.as_str()?.to_owned();
-                if id.trim().is_empty() || !ids.insert(id.clone()) {
+                let id = q.get("id")?.as_str()?;
+                if id.trim().is_empty() || !ids.insert(id) {
                     return None;
                 }
-                let mode = q.get("mode")?.as_str()?.to_owned();
                 let opts = options(q.get("options"), "id")?;
                 let free = match q.get("allow_free_text") {
                     None => true,
                     Some(v) => v.as_bool()?,
                 };
-                match mode.as_str() {
-                    "text" if free && opts.is_empty() => {}
-                    "single_select" | "multi_select" if free || !opts.is_empty() => {}
+                let mode = match q.get("mode")?.as_str()? {
+                    "text" if free && opts.is_empty() => Mode::Text,
+                    "single_select" if free || !opts.is_empty() => Mode::Single,
+                    "multi_select" if free || !opts.is_empty() => Mode::Multiple,
                     _ => return None,
-                }
+                };
                 let context = match q.get("context") {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(v.as_str()?.to_owned()),
                 };
                 out.push(Question {
-                    id,
+                    id: id.to_owned(),
                     title: q.get("question")?.as_str()?.to_owned(),
                     context,
                     mode,
@@ -136,7 +187,7 @@ pub fn form(session: &str, event: &Value) -> Option<Value> {
             for (i, q) in qs.iter().enumerate() {
                 let selected = format!("q{i}_selected");
                 let text = format!("q{i}_text");
-                let has_choices = q.mode != "text" && !q.options.is_empty();
+                let has_choices = !q.options.is_empty();
                 if has_choices {
                     let instruction = if q.free {
                         "choose or write an answer"
@@ -148,7 +199,7 @@ pub fn form(session: &str, event: &Value) -> Option<Value> {
                         select_schema(
                             &format!("{} ({instruction})", q.title),
                             &q.options,
-                            q.mode == "multi_select",
+                            q.mode == Mode::Multiple,
                             q.context.as_deref(),
                         ),
                     );
@@ -209,52 +260,56 @@ pub fn form(session: &str, event: &Value) -> Option<Value> {
     )
 }
 
-fn text<'a>(content: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>> {
+fn text<'a>(content: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, Error> {
     match content.get(key) {
         None => Ok(None),
-        Some(v) => Ok(Some(v.as_str().context("Expected a string")?)),
+        Some(v) => Ok(Some(v.as_str().ok_or(Error::ExpectedString)?)),
     }
 }
 
-fn selection(
-    content: &Map<String, Value>,
+fn selection<'a>(
+    content: &'a Map<String, Value>,
     key: &str,
     opts: &[OptionItem],
     multi: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<&'a str>, Error> {
     let Some(value) = content.get(key) else {
         return Ok(vec![]);
     };
     let values = if multi {
         value
             .as_array()
-            .context("Expected an array")?
+            .ok_or(Error::ExpectedArray)?
             .iter()
-            .map(|v| v.as_str().context("Expected an option ID"))
-            .collect::<Result<Vec<_>>>()?
+            .map(|v| v.as_str().ok_or(Error::ExpectedOptionId))
+            .collect::<Result<Vec<_>, _>>()?
     } else {
-        vec![value.as_str().context("Expected an option ID")?]
+        vec![value.as_str().ok_or(Error::ExpectedOptionId)?]
     };
     let mut seen = HashSet::new();
     for id in &values {
-        ensure!(opts.iter().any(|o| o.id == *id), "Unknown option ID");
-        ensure!(seen.insert(*id), "Duplicate option ID");
+        if !opts.iter().any(|o| o.id == *id) {
+            return Err(Error::UnknownOptionId);
+        }
+        if !seen.insert(*id) {
+            return Err(Error::DuplicateOptionId);
+        }
     }
-    Ok(values.into_iter().map(str::to_owned).collect())
+    Ok(values)
 }
 
 /// Validate an ACP elicitation result and return the Polytoken POST body.
-pub fn answer(event: &Value, response: &Value) -> Result<Value> {
-    let prompt = parse(event).context("Unsupported or malformed interrogative")?;
+pub fn answer(event: &Value, response: &Value) -> Result<Value, Error> {
+    let prompt = parse(event).ok_or(Error::UnsupportedInterrogative)?;
     match response.get("action").and_then(Value::as_str) {
         Some("cancel" | "decline") => return Ok(json!({"kind":"cancel"})),
         Some("accept") => {}
-        _ => bail!("Invalid elicitation action"),
+        _ => return Err(Error::InvalidAction),
     }
     let content = response
         .get("content")
         .and_then(Value::as_object)
-        .context("Missing form content")?;
+        .ok_or(Error::MissingContent)?;
     let mut allowed = HashSet::new();
     let result = match prompt {
         Prompt::Confirmation(_) => {
@@ -262,7 +317,7 @@ pub fn answer(event: &Value, response: &Value) -> Result<Value> {
             let confirmed = content
                 .get("confirmed")
                 .and_then(Value::as_bool)
-                .context("Missing confirmation")?;
+                .ok_or(Error::MissingConfirmation)?;
             json!({"kind":"confirmation_answer", "confirmed":confirmed})
         }
         Prompt::Clarification(_, opts) => {
@@ -272,14 +327,10 @@ pub fn answer(event: &Value, response: &Value) -> Result<Value> {
             allowed.insert("text".into());
             let choice = selection(content, "choice", &opts, false)?;
             let free = text(content, "text")?.filter(|s| !s.trim().is_empty());
-            ensure!(
-                choice.is_empty() != free.is_none(),
-                "Provide either a choice or custom text"
-            );
-            if let Some(choice) = choice.first() {
-                json!({"kind":"clarification_choice", "choice":choice})
-            } else {
-                json!({"kind":"clarification_text", "text":free.unwrap()})
+            match (choice.first(), free) {
+                (Some(choice), None) => json!({"kind":"clarification_choice", "choice":choice}),
+                (None, Some(text)) => json!({"kind":"clarification_text", "text":text}),
+                _ => return Err(Error::ChoiceOrTextRequired),
             }
         }
         Prompt::Batch(qs) => {
@@ -287,19 +338,19 @@ pub fn answer(event: &Value, response: &Value) -> Result<Value> {
             for (i, q) in qs.iter().enumerate() {
                 let sk = format!("q{i}_selected");
                 let tk = format!("q{i}_text");
-                if q.mode != "text" && !q.options.is_empty() {
+                if !q.options.is_empty() {
                     allowed.insert(sk.clone());
                 }
                 if q.free {
                     allowed.insert(tk.clone());
                 }
-                let selected = selection(content, &sk, &q.options, q.mode == "multi_select")?;
+                let selected = selection(content, &sk, &q.options, q.mode == Mode::Multiple)?;
                 let free = text(content, &tk)?.filter(|s| !s.trim().is_empty());
-                ensure!(
-                    !selected.is_empty() || free.is_some(),
-                    "Missing answer for {}",
-                    q.id
-                );
+                if selected.is_empty() && free.is_none() {
+                    return Err(Error::MissingAnswer {
+                        question_id: q.id.clone(),
+                    });
+                }
                 let mut a = json!({"question_id":q.id});
                 if !selected.is_empty() {
                     a["selected_option_ids"] = json!(selected);
@@ -312,15 +363,14 @@ pub fn answer(event: &Value, response: &Value) -> Result<Value> {
             json!({"kind":"ask_user_question_answers", "answers":answers})
         }
     };
-    ensure!(
-        content.keys().all(|k| allowed.contains(k)),
-        "Unexpected form field"
-    );
+    if !content.keys().all(|k| allowed.contains(k)) {
+        return Err(Error::UnexpectedField);
+    }
     Ok(result)
 }
 
-pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
-    let prompt = parse(event).context("Unsupported or malformed interrogative")?;
+pub fn validate_answer(event: &Value, body: &Value) -> Result<(), Error> {
+    let prompt = parse(event).ok_or(Error::UnsupportedInterrogative)?;
     if body == &json!({"kind":"cancel"}) {
         return Ok(());
     }
@@ -336,24 +386,34 @@ pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
             Some("clarification_text") => {
                 content.insert("text".into(), body["text"].clone());
             }
-            _ => bail!("Invalid clarification answer"),
+            _ => return Err(Error::InvalidClarificationAnswer),
         },
         Prompt::Batch(questions) => {
-            let answers = body["answers"].as_array().context("Missing answers")?;
-            ensure!(answers.len() == questions.len(), "Incorrect answer count");
+            let answers = body["answers"].as_array().ok_or(Error::MissingAnswers)?;
+            if answers.len() != questions.len() {
+                return Err(Error::IncorrectAnswerCount);
+            }
+            let mut by_id = HashMap::with_capacity(answers.len());
+            for answer in answers {
+                let id = answer["question_id"]
+                    .as_str()
+                    .ok_or(Error::MissingOrDuplicateQuestionAnswer)?;
+                if by_id.insert(id, answer).is_some() {
+                    return Err(Error::MissingOrDuplicateQuestionAnswer);
+                }
+            }
             for (i, question) in questions.iter().enumerate() {
-                let matching: Vec<_> = answers
-                    .iter()
-                    .filter(|answer| answer["question_id"] == question.id)
-                    .collect();
-                ensure!(matching.len() == 1, "Missing or duplicate question answer");
-                let item = matching[0];
+                let item = by_id
+                    .get(question.id.as_str())
+                    .ok_or(Error::MissingOrDuplicateQuestionAnswer)?;
                 if let Some(selected) = item.get("selected_option_ids") {
-                    let selected = selected.as_array().context("Expected option IDs")?;
-                    let value = if question.mode == "multi_select" {
+                    let selected = selected.as_array().ok_or(Error::ExpectedOptionIds)?;
+                    let value = if question.mode == Mode::Multiple {
                         json!(selected)
                     } else {
-                        ensure!(selected.len() == 1, "Expected one option");
+                        if selected.len() != 1 {
+                            return Err(Error::ExpectedOneOption);
+                        }
                         selected[0].clone()
                     };
                     content.insert(format!("q{i}_selected"), value);
@@ -367,7 +427,7 @@ pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
     let validated = answer(event, &json!({"action":"accept","content":content}))?;
     if validated != *body {
         // Answer order does not carry meaning, but no fields may be discarded.
-        let mut expected = validated.clone();
+        let mut expected = validated;
         let mut actual = body.clone();
         if let (Some(a), Some(b)) = (
             expected["answers"].as_array_mut(),
@@ -376,7 +436,9 @@ pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
             a.sort_by(|x, y| x["question_id"].as_str().cmp(&y["question_id"].as_str()));
             b.sort_by(|x, y| x["question_id"].as_str().cmp(&y["question_id"].as_str()));
         }
-        ensure!(expected == actual, "Invalid answer fields");
+        if expected != actual {
+            return Err(Error::InvalidAnswerFields);
+        }
     }
     Ok(())
 }
@@ -443,6 +505,24 @@ mod tests {
             json!({"kind":"cancel"})
         );
         assert!(answer(&e, &json!({"action":"unknown"})).is_err());
+    }
+
+    #[test]
+    fn validation_errors_distinguish_invalid_selections_and_missing_answers() {
+        let event = batch();
+        let response = |selected: Value| json!({"action":"accept","content":{"q0_text":"ok","q1_text":"x","q2_selected":selected}});
+        assert!(matches!(
+            answer(&event, &response(json!(["unknown"]))),
+            Err(Error::UnknownOptionId)
+        ));
+        assert!(matches!(
+            answer(&event, &response(json!(["b", "b"]))),
+            Err(Error::DuplicateOptionId)
+        ));
+        assert!(matches!(
+            answer(&event, &response(json!([]))),
+            Err(Error::MissingAnswer { question_id }) if question_id == "m"
+        ));
     }
 
     #[test]

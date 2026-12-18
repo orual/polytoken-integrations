@@ -6,7 +6,6 @@ use crate::{
     config::SubagentDisplay,
     petal, petal_journal as journal, project_memory,
 };
-use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -20,6 +19,24 @@ use tokio::{
     task::JoinSet,
 };
 use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Session queue full; request not submitted")]
+    QueueFull,
+    #[error(transparent)]
+    ProjectMemory(#[from] project_memory::Error),
+    #[error("Cannot start petal acp: {0}")]
+    StartPetal(#[source] std::io::Error),
+    #[error("Petal proxy I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid ACP JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Petal exited unsuccessfully: {0}")]
+    PetalExit(std::process::ExitStatus),
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Default)]
 struct Monitor {
@@ -233,10 +250,9 @@ impl Proxy {
         {
             return Ok(false);
         }
-        ensure!(
-            root.queued.len() < crate::QUEUE_LIMIT,
-            "Session queue full; request not submitted"
-        );
+        if root.queued.len() >= crate::QUEUE_LIMIT {
+            return Err(Error::QueueFull);
+        }
         root.queued.push_back(msg.take());
         Ok(true)
     }
@@ -430,11 +446,18 @@ impl Proxy {
         let query = q.trim().to_owned();
         let cwd = root.cwd.clone();
         let result = tokio::task::spawn_blocking(move || {
-            journal::search(&cwd, &query).inspect_err(|e| eprintln!("Petal project search: {e:#}"))
+            journal::search(&cwd, &query).inspect_err(|e| {
+                eprintln!("Petal project search: {e}");
+                let mut source = std::error::Error::source(e);
+                while let Some(cause) = source {
+                    eprintln!("  caused by: {cause}");
+                    source = cause.source();
+                }
+            })
         })
         .await
         .ok()
-        .and_then(Result::ok)
+        .and_then(std::result::Result::ok)
         .unwrap_or_else(|| {
             "Project search unavailable. Use /project-search TEXT with a local Petal archive."
                 .into()
@@ -496,7 +519,7 @@ pub async fn run() -> Result<()> {
     if let [flag, cwd] = args.as_slice()
         && flag == "--memory-server"
     {
-        return project_memory::serve(cwd.into()).await;
+        return Ok(project_memory::serve(cwd.into()).await?);
     }
     let memory = args.first().is_some_and(|s| s == "--project-memory");
     if memory {
@@ -524,7 +547,7 @@ pub async fn run() -> Result<()> {
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("Cannot start petal acp")?;
+        .map_err(Error::StartPetal)?;
     let mut upstream = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut sink = child.stdin.take().unwrap();
@@ -589,7 +612,10 @@ pub async fn run() -> Result<()> {
     }
     drop(sink);
     if let Ok(status) = tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
-        ensure!(status?.success(), "Petal exited unsuccessfully");
+        let status = status?;
+        if !status.success() {
+            return Err(Error::PetalExit(status));
+        }
     }
     Ok(())
 }

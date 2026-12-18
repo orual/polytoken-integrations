@@ -686,10 +686,10 @@ test('explicit resume honours the daemon shutdown guard once and closing cancels
   const attempts = [];
   native.attachSession = async (project, id) => {
     attempts.push([project, id]);
-    throw Error('daemon shutting down (retry_hint=recent_daemon_exit)');
+    return { retryAfterMs: 5000 };
   };
   const closed = assert.rejects(resumeSession('/project', 'closed', controller.signal), { name: 'AbortError' });
-  const open = assert.rejects(resumeSession('/project', 'open'), /recent_daemon_exit/);
+  const open = assert.rejects(resumeSession('/project', 'open'), /shutting down/);
   await tick();
   controller.abort();
   await closed;

@@ -2,11 +2,84 @@
 //!
 //! Confirmation for destructive commands is the caller's responsibility.
 
-use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::Daemon;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Daemon(#[from] crate::Error),
+    #[error("Cannot read goal status: {0}")]
+    GoalStatusRequest(#[source] crate::Error),
+    #[error("{name}: daemon request failed: {source}")]
+    CommandRequest {
+        name: String,
+        #[source]
+        source: crate::Error,
+    },
+    #[error("{name} failed: {source}")]
+    CommandResponse {
+        name: String,
+        #[source]
+        source: ResponseError,
+    },
+    #[error("Feedback cannot be empty")]
+    EmptyFeedback,
+    #[error("Invalid MCP server name")]
+    InvalidMcpServer,
+    #[error("Unknown MCP action")]
+    UnknownMcpAction,
+    #[error("MCP server status unavailable")]
+    McpStatusUnavailable,
+    #[error("Unknown MCP server")]
+    UnknownMcpServer,
+    #[error("Missing automatic plan handoff state")]
+    MissingHandoffState,
+    #[error("Automatic plan handoff changed unexpectedly. Check the session before retrying.")]
+    HandoffChangedUnexpectedly,
+    #[error("/goal set requires text: /goal set <description>")]
+    MissingGoalText,
+    #[error(
+        "Unknown /goal subcommand: {subcommand:?}. Use set <text>, pause, resume, clear, or no argument for status"
+    )]
+    UnknownGoalSubcommand { subcommand: String },
+    #[error("{name} does not take arguments")]
+    UnexpectedArguments { name: String },
+    #[error("Unsupported lifecycle command: {name}")]
+    UnsupportedCommand { name: String },
+    #[error("Invalid goal response")]
+    InvalidGoalResponse,
+    #[error("Invalid /goal response: missing summary")]
+    MissingGoalSummary,
+    #[error("Invalid /goal response: missing lifecycle")]
+    MissingGoalLifecycle,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ResponseError {
+    #[error("Daemon returned {status}{}: {message}", .code.as_ref().map(|code| format!(" [{code}]")).unwrap_or_default())]
+    Rejected {
+        status: StatusCode,
+        code: Option<String>,
+        message: String,
+    },
+    #[error("Unexpected goal set response: {status}")]
+    UnexpectedGoalSetStatus { status: StatusCode },
+    #[error("Unexpected goal resume response: {status}")]
+    UnexpectedGoalResumeStatus { status: StatusCode },
+    #[error(
+        "Goal was resumed, but the daemon did not return its summary; check the goal before prompting"
+    )]
+    MissingResumedGoalSummary,
+    #[error("Star was toggled, but the daemon did not return its new state; check before retrying")]
+    MissingStarState,
+    #[error("Title was updated, but the daemon did not return its effective title")]
+    MissingTitle,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 fn feedback_body(text: &str) -> Value {
     json!({
@@ -17,7 +90,9 @@ fn feedback_body(text: &str) -> Value {
 }
 
 pub async fn report_feedback(daemon: &Daemon, text: &str) -> Result<&'static str> {
-    ensure!(!text.trim().is_empty(), "Feedback cannot be empty");
+    if text.trim().is_empty() {
+        return Err(Error::EmptyFeedback);
+    }
     let (_, report) = daemon
         .control(Method::POST, "/feedback/report", Some(feedback_body(text)))
         .await?;
@@ -43,19 +118,19 @@ pub fn safe_segment(value: &str) -> bool {
 }
 
 pub async fn change_mcp_server(daemon: &Daemon, server: &str, action: &str) -> Result<()> {
-    ensure!(safe_segment(server), "Invalid MCP server name");
-    ensure!(
-        matches!(action, "enable" | "disable" | "disconnect" | "reconnect"),
-        "Unknown MCP action"
-    );
+    if !safe_segment(server) {
+        return Err(Error::InvalidMcpServer);
+    }
+    if !matches!(action, "enable" | "disable" | "disconnect" | "reconnect") {
+        return Err(Error::UnknownMcpAction);
+    }
     let state = daemon.get("/state").await?;
     let servers = state["mcp_servers"]
         .as_array()
-        .context("MCP server status unavailable")?;
-    ensure!(
-        servers.iter().any(|entry| entry["server_name"] == server),
-        "Unknown MCP server"
-    );
+        .ok_or(Error::McpStatusUnavailable)?;
+    if !servers.iter().any(|entry| entry["server_name"] == server) {
+        return Err(Error::UnknownMcpServer);
+    }
     let path = format!("/mcp/{server}/{action}");
     daemon.control(Method::POST, &path, None).await?;
     Ok(())
@@ -65,17 +140,16 @@ pub async fn plan_handoff(daemon: &Daemon, enabled: Option<bool>) -> Result<bool
     const PATH: &str = "/adventurous-handoff";
     let current = daemon.get(PATH).await?["enabled"]
         .as_bool()
-        .context("Missing automatic plan handoff state")?;
+        .ok_or(Error::MissingHandoffState)?;
     let Some(desired) = enabled else {
         return Ok(current);
     };
     // This endpoint toggles, so never POST for a no-op or retry a lost response.
     if current != desired {
         let (_, result) = daemon.control(Method::POST, PATH, None).await?;
-        ensure!(
-            result["enabled"] == desired,
-            "Automatic plan handoff changed unexpectedly. Check the session before retrying."
-        );
+        if result["enabled"] != desired {
+            return Err(Error::HandoffChangedUnexpectedly);
+        }
     }
     Ok(desired)
 }
@@ -142,10 +216,9 @@ fn parse(name: &str, args: &str) -> Result<Action> {
         return Ok(match sub {
             "" => Action::GoalStatus,
             "set" => {
-                ensure!(
-                    !rest.is_empty(),
-                    "/goal set requires text: /goal set <description>"
-                );
+                if rest.is_empty() {
+                    return Err(Error::MissingGoalText);
+                }
                 request(
                     "/goal",
                     Some(json!({"summary": rest})),
@@ -155,15 +228,19 @@ fn parse(name: &str, args: &str) -> Result<Action> {
             "pause" => request("/goal/pause", None, Kind::GoalPause),
             "resume" => request("/goal/resume", None, Kind::GoalResume),
             "clear" => request("/goal/clear", None, Kind::GoalClear),
-            _ => bail!(
-                "Unknown /goal subcommand: {sub:?}. Use set <text>, pause, resume, clear, or no argument for status"
-            ),
+            _ => {
+                return Err(Error::UnknownGoalSubcommand {
+                    subcommand: sub.to_owned(),
+                });
+            }
         });
     }
     // Like the TUI, only title and compact accept free text. Goal lifecycle
     // subcommands deliberately ignore trailing words, matching the TUI parser.
-    if !matches!(name, "/title" | "/compact") {
-        ensure!(args.is_empty(), "{name} does not take arguments");
+    if !matches!(name, "/title" | "/compact") && !args.is_empty() {
+        return Err(Error::UnexpectedArguments {
+            name: name.to_owned(),
+        });
     }
     Ok(match name {
         "/clear" => request("/clear", None, Kind::Clear),
@@ -177,22 +254,26 @@ fn parse(name: &str, args: &str) -> Result<Action> {
         "/daemon-reload" => request("/reload", None, Kind::Reload),
         "/star-session" => request("/session/star", None, Kind::Star),
         "/title" => request("/title", Some(json!({"title": args})), Kind::Title),
-        _ => bail!("Unsupported lifecycle command: {name}"),
+        _ => {
+            return Err(Error::UnsupportedCommand {
+                name: name.to_owned(),
+            });
+        }
     })
 }
 
 fn goal_status(value: &Value) -> Result<String> {
-    ensure!(value.is_object(), "Invalid goal response");
+    if !value.is_object() {
+        return Err(Error::InvalidGoalResponse);
+    }
     let goal = &value["current_goal"];
     if goal.is_null() {
         return Ok("No active goal".into());
     }
-    let summary = goal["summary"]
-        .as_str()
-        .context("Invalid /goal response: missing summary")?;
+    let summary = goal["summary"].as_str().ok_or(Error::MissingGoalSummary)?;
     let lifecycle = goal["lifecycle"]
         .as_str()
-        .context("Invalid /goal response: missing lifecycle")?;
+        .ok_or(Error::MissingGoalLifecycle)?;
     let mut text = format!("**Goal ({lifecycle}):** {summary}");
     if let Some(reason) = goal["terminal_reason"]["detail"].as_str() {
         text.push_str(&format!("\n\n{reason}"));
@@ -208,23 +289,28 @@ fn goal_status(value: &Value) -> Result<String> {
     Ok(text)
 }
 
-fn response(kind: Kind, status: StatusCode, value: Value) -> Result<Outcome> {
+fn response(
+    kind: Kind,
+    status: StatusCode,
+    value: Value,
+) -> std::result::Result<Outcome, ResponseError> {
     if !status.is_success() {
         let message = value["message"]
             .as_str()
-            .unwrap_or("daemon rejected the request");
-        let code = value["code"]
-            .as_str()
-            .map(|s| format!(" [{s}]"))
-            .unwrap_or_default();
-        bail!("Daemon returned {status}{code}: {message}");
+            .unwrap_or("daemon rejected the request")
+            .to_owned();
+        let code = value["code"].as_str().map(str::to_owned);
+        return Err(ResponseError::Rejected {
+            status,
+            code,
+            message,
+        });
     }
     let message = match kind {
         Kind::GoalSet(text) => {
-            ensure!(
-                status == StatusCode::OK,
-                "Unexpected goal set response: {status}"
-            );
+            if status != StatusCode::OK {
+                return Err(ResponseError::UnexpectedGoalSetStatus { status });
+            }
             return Ok(Outcome::Prompt {
                 message: "Goal set.".into(),
                 text,
@@ -236,13 +322,13 @@ fn response(kind: Kind, status: StatusCode, value: Value) -> Result<Outcome> {
                     "Goal resume queued; it will apply at the next safe point.".into(),
                 ));
             }
-            ensure!(
-                status == StatusCode::OK,
-                "Unexpected goal resume response: {status}"
-            );
-            let text = value["goal"]["summary"].as_str()
+            if status != StatusCode::OK {
+                return Err(ResponseError::UnexpectedGoalResumeStatus { status });
+            }
+            let text = value["goal"]["summary"]
+                .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .context("Goal was resumed, but the daemon did not return its summary; check the goal before prompting")?;
+                .ok_or(ResponseError::MissingResumedGoalSummary)?;
             return Ok(Outcome::Prompt {
                 message: "Goal resumed.".into(),
                 text: text.to_owned(),
@@ -279,14 +365,10 @@ fn response(kind: Kind, status: StatusCode, value: Value) -> Result<Outcome> {
         Kind::Star => match value["starred"].as_bool() {
             Some(true) => "Session starred.".to_owned(),
             Some(false) => "Session unstarred.".to_owned(),
-            None => bail!(
-                "Star was toggled, but the daemon did not return its new state; check before retrying"
-            ),
+            None => return Err(ResponseError::MissingStarState),
         },
         Kind::Title => {
-            let title = value["title"]
-                .as_str()
-                .context("Title was updated, but the daemon did not return its effective title")?;
+            let title = value["title"].as_str().ok_or(ResponseError::MissingTitle)?;
             format!("Session title: {title}")
         }
     };
@@ -300,15 +382,22 @@ pub async fn run(daemon: &Daemon, name: &str, args: &str) -> Result<Outcome> {
             let value = daemon
                 .get("/goal")
                 .await
-                .context("Cannot read goal status")?;
+                .map_err(Error::GoalStatusRequest)?;
             Ok(Outcome::Message(goal_status(&value)?))
         }
         Action::Request { path, body, kind } => {
-            let (status, value) = daemon
-                .control(Method::POST, path, body)
-                .await
-                .with_context(|| format!("{name}: daemon request failed"))?;
-            response(kind, status, value).map_err(|err| anyhow::anyhow!("{name} failed: {err:#}"))
+            let (status, value) =
+                daemon
+                    .control(Method::POST, path, body)
+                    .await
+                    .map_err(|source| Error::CommandRequest {
+                        name: name.to_owned(),
+                        source,
+                    })?;
+            response(kind, status, value).map_err(|source| Error::CommandResponse {
+                name: name.to_owned(),
+                source,
+            })
         }
     }
 }
@@ -460,6 +549,32 @@ mod tests {
         for name in ["/quit", "/detach", "/terminate", "/goal?x=1", "../clear"] {
             assert!(parse(name, "").is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn command_response_preserves_typed_error_and_visible_details() {
+        use std::error::Error as _;
+
+        let source = response(
+            Kind::GoalPause,
+            StatusCode::CONFLICT,
+            json!({"code":"turn_in_flight","message":"busy"}),
+        )
+        .expect_err("conflict is rejected");
+        let err = Error::CommandResponse {
+            name: "/goal".into(),
+            source,
+        };
+        assert!(err.to_string().contains("turn_in_flight"));
+        assert!(err.to_string().contains("busy"));
+        assert!(matches!(
+            err.source()
+                .and_then(|source| source.downcast_ref::<ResponseError>()),
+            Some(ResponseError::Rejected {
+                status: StatusCode::CONFLICT,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

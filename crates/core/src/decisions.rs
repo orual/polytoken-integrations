@@ -1,7 +1,32 @@
 //! ACP form translation for goal proposals and plan handoffs.
 
-use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Unsupported or malformed decision")]
+    UnsupportedDecision,
+    #[error("Invalid elicitation action")]
+    InvalidAction,
+    #[error("Missing form content")]
+    MissingContent,
+    #[error("Missing decision")]
+    MissingDecision,
+    #[error("Unexpected form field")]
+    UnexpectedField,
+    #[error("Invalid goal decision")]
+    InvalidGoalDecision,
+    #[error("Feedback must be a string")]
+    InvalidFeedback,
+    #[error("Refusal requires feedback")]
+    RefusalRequiresFeedback,
+    #[error("Feedback is only valid for refusal")]
+    FeedbackOnlyForRefusal,
+    #[error("Invalid plan decision")]
+    InvalidPlanDecision,
+    #[error("Invalid answer fields")]
+    InvalidAnswerFields,
+}
 
 enum Decision<'a> {
     Goal {
@@ -154,72 +179,69 @@ pub fn form(session: &str, event: &Value) -> Option<Value> {
 }
 
 /// Validate the elicitation result and produce the Polytoken response body.
-pub fn answer(event: &Value, response: &Value) -> Result<Value> {
-    let prompt = parse(event).context("Unsupported or malformed decision")?;
+pub fn answer(event: &Value, response: &Value) -> Result<Value, Error> {
+    let prompt = parse(event).ok_or(Error::UnsupportedDecision)?;
     match response.get("action").and_then(Value::as_str) {
         Some("cancel" | "decline") => return Ok(json!({"kind":"cancel"})),
         Some("accept") => {}
-        _ => bail!("Invalid elicitation action"),
+        _ => return Err(Error::InvalidAction),
     }
     let content = response
         .get("content")
         .and_then(Value::as_object)
-        .context("Missing form content")?;
+        .ok_or(Error::MissingContent)?;
     let choice = content
         .get("decision")
         .and_then(Value::as_str)
-        .context("Missing decision")?;
+        .ok_or(Error::MissingDecision)?;
     match prompt {
         Decision::Goal { .. } => {
-            ensure!(
-                content.keys().all(|k| k == "decision"),
-                "Unexpected form field"
-            );
+            if !content.keys().all(|k| k == "decision") {
+                return Err(Error::UnexpectedField);
+            }
             let accepted = match choice {
                 "accept" => true,
                 "reject" => false,
-                _ => bail!("Invalid goal decision"),
+                _ => return Err(Error::InvalidGoalDecision),
             };
             Ok(json!({"kind":"goal_proposal_answer", "accepted":accepted}))
         }
         Decision::Plan { .. } => {
-            ensure!(
-                content.keys().all(|k| k == "decision" || k == "feedback"),
-                "Unexpected form field"
-            );
+            if !content.keys().all(|k| k == "decision" || k == "feedback") {
+                return Err(Error::UnexpectedField);
+            }
             let feedback = match content.get("feedback") {
-                Some(value) => Some(value.as_str().context("Feedback must be a string")?),
+                Some(value) => Some(value.as_str().ok_or(Error::InvalidFeedback)?),
                 None => None,
             };
             let decision = match choice {
                 "refuse" => {
                     let feedback = feedback
                         .filter(|s| !s.trim().is_empty())
-                        .context("Refusal requires feedback")?;
+                        .ok_or(Error::RefusalRequiresFeedback)?;
                     json!({"refuse":{"feedback":feedback}})
                 }
                 "implement_new_context" | "implement_current_context" | "cancel" => {
-                    ensure!(
-                        feedback.is_none_or(|s| s.trim().is_empty()),
-                        "Feedback is only valid for refusal"
-                    );
+                    if !feedback.is_none_or(|s| s.trim().is_empty()) {
+                        return Err(Error::FeedbackOnlyForRefusal);
+                    }
                     json!(choice)
                 }
-                _ => bail!("Invalid plan decision"),
+                _ => return Err(Error::InvalidPlanDecision),
             };
             Ok(json!({"kind":"plan_handoff_answer", "decision":decision}))
         }
     }
 }
 
-pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
-    let prompt = parse(event).context("Unsupported or malformed decision")?;
+pub fn validate_answer(event: &Value, body: &Value) -> Result<(), Error> {
+    let prompt = parse(event).ok_or(Error::UnsupportedDecision)?;
     if body == &json!({"kind":"cancel"}) {
         return Ok(());
     }
     let content = match prompt {
         Decision::Goal { .. } => {
-            let accepted = body["accepted"].as_bool().context("Missing decision")?;
+            let accepted = body["accepted"].as_bool().ok_or(Error::MissingDecision)?;
             json!({"decision": if accepted {"accept"} else {"reject"}})
         }
         Decision::Plan { .. } => match &body["decision"] {
@@ -227,13 +249,12 @@ pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
             Value::Object(_) => {
                 json!({"decision":"refuse","feedback":body["decision"]["refuse"]["feedback"]})
             }
-            _ => bail!("Missing decision"),
+            _ => return Err(Error::MissingDecision),
         },
     };
-    ensure!(
-        answer(event, &json!({"action":"accept","content":content}))? == *body,
-        "Invalid answer fields"
-    );
+    if answer(event, &json!({"action":"accept","content":content}))? != *body {
+        return Err(Error::InvalidAnswerFields);
+    }
     Ok(())
 }
 
@@ -357,6 +378,29 @@ mod tests {
         ] {
             assert!(answer(&plan(), &response).is_err());
         }
+    }
+
+    #[test]
+    fn feedback_errors_distinguish_missing_invalid_and_disallowed_feedback() {
+        let event = plan();
+        assert!(matches!(
+            answer(&event, &accept("refuse")),
+            Err(Error::RefusalRequiresFeedback)
+        ));
+        assert!(matches!(
+            answer(
+                &event,
+                &json!({"action":"accept","content":{"decision":"refuse","feedback":false}})
+            ),
+            Err(Error::InvalidFeedback)
+        ));
+        assert!(matches!(
+            answer(
+                &event,
+                &json!({"action":"accept","content":{"decision":"cancel","feedback":"no"}})
+            ),
+            Err(Error::FeedbackOnlyForRefusal)
+        ));
     }
 
     #[test]

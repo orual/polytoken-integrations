@@ -1,14 +1,29 @@
 use agent_client_protocol::v1::schema as acp;
-use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use polytoken_core::permissions::targets;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Missing permission description")]
+    MissingDescription,
+    #[error("Unknown permission outcome")]
+    UnknownOutcome,
+    #[error("Not a permission request")]
+    NotPermissionRequest,
+    #[error("Permission option not offered")]
+    OptionNotOffered,
+    #[error("Could not encode or decode permission request")]
+    Json(#[from] serde_json::Error),
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 pub fn request(session: &str, event: &Value) -> Result<acp::RequestPermissionRequest> {
     let capability = event["interrogative_type"] == "capability";
     let mut details = event["question"]
         .as_str()
-        .context("Missing permission description")?
+        .ok_or(Error::MissingDescription)?
         .to_owned();
     for field in [
         "permission_tool_call",
@@ -48,12 +63,12 @@ pub fn answer(event: &Value, response: acp::RequestPermissionResponse) -> Result
     let choice = match response.outcome {
         acp::RequestPermissionOutcome::Cancelled => return Ok(json!({"kind":"cancel"})),
         acp::RequestPermissionOutcome::Selected(choice) => choice.option_id.0,
-        _ => bail!("Unknown permission outcome"),
+        _ => return Err(Error::UnknownOutcome),
     };
     let kind = match event["interrogative_type"].as_str() {
         Some("permission") => "permission_answer",
         Some("capability") => "capability_answer",
-        _ => bail!("Not a permission request"),
+        _ => return Err(Error::NotPermissionRequest),
     };
     match choice.as_ref() {
         "deny" => Ok(json!({"kind":kind,"granted":false})),
@@ -61,7 +76,7 @@ pub fn answer(event: &Value, response: acp::RequestPermissionResponse) -> Result
         target if targets(event).any(|t| t == target) => {
             Ok(json!({"kind":kind,"granted":true,"persistence_target":target}))
         }
-        _ => bail!("Permission option not offered"),
+        _ => Err(Error::OptionNotOffered),
     }
 }
 

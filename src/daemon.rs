@@ -1,5 +1,4 @@
 use agent_client_protocol::v1::schema as acp;
-use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Method, Response};
 use serde_json::json;
 use std::{
@@ -7,6 +6,34 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Missing model")]
+    MissingModel,
+    #[error("Missing facet")]
+    MissingFacet,
+    #[error("Usage: polytoken-attach-acp [SESSION_ID | [--model MODEL] [--facet FACET]]")]
+    Usage,
+    #[error("Model and facet overrides apply only to new sessions")]
+    OverridesOnExisting,
+    #[error("Unexpected session cursor")]
+    UnexpectedCursor,
+    #[error("Expected an absolute project directory")]
+    InvalidProject,
+    #[error(transparent)]
+    Core(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Bridge(#[from] crate::mcp::Error),
+    #[error("Could not connect to Polytoken session {id}: {source}")]
+    Connect {
+        id: String,
+        #[source]
+        source: Box<Error>,
+    },
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Default)]
 pub struct Launch(polytoken_core::Launch);
@@ -17,28 +44,27 @@ impl Launch {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--model" if launch.model.is_none() => {
-                    launch.model = Some(args.next().context("Missing model")?)
+                    launch.model = Some(args.next().ok_or(Error::MissingModel)?)
                 }
                 "--facet" if launch.facet.is_none() => {
-                    launch.facet = Some(args.next().context("Missing facet")?)
+                    launch.facet = Some(args.next().ok_or(Error::MissingFacet)?)
                 }
                 _ if !arg.starts_with('-') && launch.existing.is_none() => {
                     launch.existing = Some(arg)
                 }
-                _ => bail!(
-                    "Usage: polytoken-attach-acp [SESSION_ID | [--model MODEL] [--facet FACET]]"
-                ),
+                _ => return Err(Error::Usage),
             }
         }
-        ensure!(
-            launch.existing.is_none() || (launch.model.is_none() && launch.facet.is_none()),
-            "Model and facet overrides apply only to new sessions"
-        );
+        if launch.existing.is_some() && (launch.model.is_some() || launch.facet.is_some()) {
+            return Err(Error::OverridesOnExisting);
+        }
         Ok(Self(launch))
     }
 
     pub async fn list(&self, req: acp::ListSessionsRequest) -> Result<acp::ListSessionsResponse> {
-        ensure!(req.cursor.is_none(), "Unexpected session cursor");
+        if req.cursor.is_some() {
+            return Err(Error::UnexpectedCursor);
+        }
         let rows = self.0.list(req.cwd.as_deref()).await?;
         let sessions = rows
             .into_iter()
@@ -63,16 +89,19 @@ impl Launch {
         requested: Option<&str>,
         mut servers: Vec<acp::McpServer>,
     ) -> Result<(String, Daemon, Response)> {
-        ensure!(
-            cwd.is_absolute() && cwd.is_dir(),
-            "Expected an absolute project directory"
-        );
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return Err(Error::InvalidProject);
+        }
         let (id, bridge) = match (requested, self.0.existing.as_ref()) {
             (Some(id), _) => {
                 let bridge = self
                     .0
-                    .resume(id, cwd, |command| {
-                        crate::mcp::Bridge::prepare(command, cwd, std::mem::take(&mut servers))
+                    .resume::<_, Error>(id, cwd, |command| {
+                        Ok(crate::mcp::Bridge::prepare(
+                            command,
+                            cwd,
+                            std::mem::take(&mut servers),
+                        )?)
                     })
                     .await?
                     .flatten();
@@ -117,10 +146,13 @@ impl Launch {
                     .await?;
             }
             let events = daemon.events().await?;
-            Ok::<_, anyhow::Error>((daemon, events))
+            Ok::<_, Error>((daemon, events))
         }
         .await
-        .with_context(|| format!("Could not connect to Polytoken session {id}"))?;
+        .map_err(|source| Error::Connect {
+            id: id.clone(),
+            source: Box::new(source),
+        })?;
         Ok((id, daemon, events))
     }
 }
@@ -162,7 +194,7 @@ impl Daemon {
             tokio::time::timeout(Duration::from_secs(5), crate::history::disabled_mcp(self))
                 .await
                 .ok()
-                .and_then(Result::ok)
+                .and_then(|result| result.ok())
         } else {
             None
         };

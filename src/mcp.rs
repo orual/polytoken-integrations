@@ -1,7 +1,6 @@
 //! Per-attachment stdio MCP broker. Polytoken launches the same binary in
 //! relay mode. Only the socket address crosses the daemon process boundary.
 use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
-use anyhow::{Context, Result, bail, ensure};
 use iddqd::{BiHashItem, BiHashMap, IdOrdItem, IdOrdMap, bi_upcast, id_upcast};
 use rmcp::{
     ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt,
@@ -32,6 +31,68 @@ use tokio::{
 };
 
 const SOCKET: &str = "POLYTOKEN_ACP_SOCKET";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Lock(#[from] std::fs::TryLockError),
+    #[error(transparent)]
+    Persist(#[from] tempfile::PathPersistError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Uuid(#[from] uuid::Error),
+    #[error(transparent)]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("Could not initialize MCP client")]
+    ClientInitialize(#[from] Box<rmcp::service::ClientInitializeError>),
+    #[error("Could not initialize MCP server")]
+    ServerInitialize(#[from] Box<rmcp::service::ServerInitializeError>),
+    #[error(transparent)]
+    Service(#[from] rmcp::ServiceError),
+    #[error(transparent)]
+    Join(#[from] tokio::task::JoinError),
+    #[error(transparent)]
+    RouteLength(#[from] std::num::TryFromIntError),
+    #[error("Unsafe bridge directory")]
+    UnsafeDirectory,
+    #[error("Missing session")]
+    MissingSession,
+    #[error("Missing PID")]
+    MissingPid,
+    #[error("Missing start time")]
+    MissingStartTime,
+    #[error("Invalid MCP bridge record")]
+    InvalidRecord,
+    #[error("Missing MCP socket ID")]
+    MissingSocketId,
+    #[error("Unexpected MCP socket entry")]
+    UnexpectedSocket,
+    #[error("Only stdio MCP servers are supported")]
+    UnsupportedServer,
+    #[error("MCP commands must be absolute paths")]
+    RelativeCommand,
+    #[error("Invalid MCP server name")]
+    InvalidServerName,
+    #[error("Duplicate MCP server name")]
+    DuplicateServerName,
+    #[error("Cannot bind session MCP socket: {0}")]
+    BindSocket(#[source] std::io::Error),
+    #[error("Unexpected MCP peer")]
+    UnexpectedPeer,
+    #[error("Invalid bridge route")]
+    InvalidRoute,
+    #[error("Ambiguous MCP tool name; use dedicated routes")]
+    AmbiguousToolName,
+    #[error("Expected --mcp-bridge --server NAME or --mcp-bridge --remaining [EXCLUDED ...]")]
+    Usage,
+    #[error("Unexpected MCP broker")]
+    UnexpectedBroker,
+}
+
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 struct CatalogServer(McpServerStdio);
 
@@ -100,21 +161,20 @@ fn runtime_dir() -> Result<PathBuf> {
         return Err(e.into());
     }
     let meta = dir.symlink_metadata()?;
-    ensure!(
-        meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
-        "Unsafe bridge directory"
-    );
+    if !(meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0) {
+        return Err(Error::UnsafeDirectory);
+    }
     Ok(dir)
 }
 
 // The daemon's authenticated identity changes on restart, even for a resume.
 fn record(dir: &Path, health: &serde_json::Value) -> Result<PathBuf> {
     let key = (
-        health["session_id"].as_str().context("Missing session")?,
-        health["pid"].as_u64().context("Missing PID")?,
+        health["session_id"].as_str().ok_or(Error::MissingSession)?,
+        health["pid"].as_u64().ok_or(Error::MissingPid)?,
         health["started_at"]
             .as_str()
-            .context("Missing start time")?,
+            .ok_or(Error::MissingStartTime)?,
         &health["process_start_token"],
     );
     Ok(dir.join(format!(
@@ -181,13 +241,13 @@ impl Bridge {
             Err(e) => return Err(e.into()),
         };
         let meta = file.metadata()?;
-        ensure!(
-            meta.is_file()
-                && meta.uid() == unsafe { libc::geteuid() }
-                && meta.mode() & 0o077 == 0
-                && meta.len() <= 65536,
-            "Invalid MCP bridge record"
-        );
+        if !(meta.is_file()
+            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.mode() & 0o077 == 0
+            && meta.len() <= 65536)
+        {
+            return Err(Error::InvalidRecord);
+        }
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
@@ -196,7 +256,7 @@ impl Bridge {
         let mut data = String::new();
         file.read_to_string(&mut data)?;
         let mut lines = data.lines();
-        let tag = lines.next().context("Missing MCP socket ID")?;
+        let tag = lines.next().ok_or(Error::MissingSocketId)?;
         let routes = lines.filter(|s| valid_name(s)).map(str::to_owned).collect();
         let socket = if tag == "recovery" {
             recovery_socket(serde_json::from_value(health["pid"].clone())?)?
@@ -207,7 +267,9 @@ impl Bridge {
         if socket.is_absolute()
             && let Ok(meta) = socket.symlink_metadata()
         {
-            ensure!(meta.file_type().is_socket(), "Unexpected MCP socket entry");
+            if !meta.file_type().is_socket() {
+                return Err(Error::UnexpectedSocket);
+            }
             fs::remove_file(&socket)?;
         }
         Ok(Some((Self::listen(cwd, servers, socket, file)?, routes)))
@@ -217,19 +279,19 @@ impl Bridge {
         let mut catalog = IdOrdMap::new();
         for server in servers {
             let McpServer::Stdio(server) = server else {
-                bail!("Only stdio MCP servers are supported");
+                return Err(Error::UnsupportedServer);
             };
-            ensure!(
-                server.command.is_absolute(),
-                "MCP commands must be absolute paths"
-            );
-            ensure!(valid_name(&server.name), "Invalid MCP server name");
-            ensure!(
-                catalog.insert_unique(CatalogServer(server)).is_ok(),
-                "Duplicate MCP server name"
-            );
+            if !server.command.is_absolute() {
+                return Err(Error::RelativeCommand);
+            }
+            if !valid_name(&server.name) {
+                return Err(Error::InvalidServerName);
+            }
+            if catalog.insert_unique(CatalogServer(server)).is_err() {
+                return Err(Error::DuplicateServerName);
+            }
         }
-        let listener = UnixListener::bind(&socket).context("Cannot bind session MCP socket")?;
+        let listener = UnixListener::bind(&socket).map_err(Error::BindSocket)?;
         let owner = Arc::new(file);
         let registry = owner.clone();
         let catalog = Arc::new(catalog);
@@ -277,14 +339,13 @@ async fn serve(
     cwd: &Path,
     mut registry: &File,
 ) -> Result<()> {
-    ensure!(
-        stream.peer_cred()?.uid() == unsafe { libc::geteuid() },
-        "Unexpected MCP peer"
-    );
+    if stream.peer_cred()?.uid() != unsafe { libc::geteuid() } {
+        return Err(Error::UnexpectedPeer);
+    }
     let route: Route = tokio::time::timeout(Duration::from_secs(5), async {
         let mut bytes = vec![0; stream.read_u16().await? as usize];
         stream.read_exact(&mut bytes).await?;
-        Ok::<_, anyhow::Error>(serde_json::from_slice(&bytes)?)
+        Ok::<_, Error>(serde_json::from_slice(&bytes)?)
     })
     .await??;
     // Record only the names of relay entries that actually reached this socket.
@@ -292,7 +353,9 @@ async fn serve(
         Route::Server(name) => name.as_str(),
         Route::Remaining(_) => "acp",
     };
-    ensure!(valid_name(name), "Invalid bridge route");
+    if !valid_name(name) {
+        return Err(Error::InvalidRoute);
+    }
     registry.write_all(format!("{name}\n").as_bytes())?;
     let mut aggregate = Aggregate::default();
     match route {
@@ -329,7 +392,8 @@ async fn serve(
     }
     aggregate
         .serve(stream.into_split())
-        .await?
+        .await
+        .map_err(Box::new)?
         .waiting()
         .await?;
     Ok(())
@@ -363,7 +427,10 @@ struct Backend {
 impl Backend {
     async fn connect(server: &McpServerStdio, cwd: &Path) -> Result<(Self, Vec<Tool>)> {
         let mut child = spawn(server, cwd)?;
-        let client = ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())).await?;
+        let client =
+            ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
+                .await
+                .map_err(Box::new)?;
         let tools = client.list_all_tools().await?;
         Ok((
             Self {
@@ -418,10 +485,9 @@ impl Aggregate {
                 backend: self.backends.len(),
                 position: self.tools.len(),
             };
-            ensure!(
-                self.tools.insert_unique(route).is_ok(),
-                "Ambiguous MCP tool name; use dedicated routes"
-            );
+            if self.tools.insert_unique(route).is_err() {
+                return Err(Error::AmbiguousToolName);
+            }
         }
         self.backends.push(backend);
         Ok(())
@@ -489,15 +555,14 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let route = match args.as_slice() {
         [flag, name] if flag == "--server" => Route::Server(name.clone()),
         [flag, excluded @ ..] if flag == "--remaining" => Route::Remaining(excluded.to_vec()),
-        _ => {
-            bail!("Expected --mcp-bridge --server NAME or --mcp-bridge --remaining [EXCLUDED ...]")
-        }
+        _ => return Err(Error::Usage),
     };
     let Some(path) = std::env::var_os(SOCKET) else {
         // Ordinary non-ACP sessions have no tools to expose.
         Aggregate::default()
             .serve(rmcp::transport::stdio())
-            .await?
+            .await
+            .map_err(Box::new)?
             .waiting()
             .await?;
         return Ok(());
@@ -514,10 +579,9 @@ pub async fn run(args: Vec<String>) -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     };
-    ensure!(
-        stream.peer_cred()?.uid() == unsafe { libc::geteuid() },
-        "Unexpected MCP broker"
-    );
+    if stream.peer_cred()?.uid() != unsafe { libc::geteuid() } {
+        return Err(Error::UnexpectedBroker);
+    }
     let mut stream = stream.into_std()?;
     stream.set_nonblocking(false)?;
     let bytes = serde_json::to_vec(&route)?;

@@ -7,6 +7,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+test('only a recent daemon exit returns a structured retry delay', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'polytoken-retry-'));
+  const path = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = path;
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeFile(join(root, 'sessions.json'), JSON.stringify(['recent', 'other'].map(session_id => ({
+    session_id, project_path: root, has_metadata: true, is_live: false, last_activity_at: 'now',
+  }))));
+  await writeFile(join(root, 'polytoken'), `#!/bin/sh
+if [ "$1" = sessions ]; then exec cat "\${0%/*}/sessions.json"; fi
+if [ "$4" = recent ]; then echo '(retry_hint=recent_daemon_exit)' >&2; fi
+exit 1
+`, { mode: 0o700 });
+  process.env.PATH = `${root}:${path}`;
+  const native = createRequire(import.meta.url)('../native/polytoken.node');
+  assert.deepEqual(await native.attachSession(root, 'recent'), { retryAfterMs: 5000 });
+  await assert.rejects(native.attachSession(root, 'other'), /Could not resume/);
+});
+
 test('lost prompt receipts, operation replay and detaching a blocked shell', { timeout: 15_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'polytoken-transport-'));
   const path = process.env.PATH;

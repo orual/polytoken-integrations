@@ -1,4 +1,3 @@
-use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,6 +7,32 @@ mod saved;
 mod shell;
 pub use saved::{index_saved, saved_previews};
 pub use shell::shell_writes;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+    #[error(transparent)]
+    DatabaseValue(#[from] rusqlite::types::FromSqlError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Open(#[from] rustix::io::Errno),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("Invalid attribution fingerprint data")]
+    InvalidFingerprint,
+    #[error("Not a session log")]
+    NotSessionLog,
+    #[error("Invalid session ID")]
+    InvalidSessionId,
+    #[error("Ambiguous subagent log name")]
+    AmbiguousSubagentLog,
+    #[error("Session changed during indexing")]
+    SessionChanged,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +95,7 @@ pub fn replace(
     Ok(())
 }
 
-fn begin(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
+fn begin(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
     // Reserve the writer before inspecting the schema. Two deferred transactions
     // upgrading read locks to writes can fail immediately instead of waiting.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -215,11 +240,12 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
     )? {
         return Ok(Vec::new());
     }
-    let metadata = match conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-        0 => "NULL, 0",
-        1 => "worker, 0",
-        _ => "worker, inferred",
-    };
+    let metadata =
+        match conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+            0 => "NULL, 0",
+            1 => "worker, 0",
+            _ => "worker, inferred",
+        };
     let mut query = conn.prepare(&format!(
         "SELECT project, session, title, call_id, model, timestamp, fingerprints, {metadata}
          FROM edits WHERE path=? ORDER BY timestamp DESC, rowid DESC"
@@ -237,7 +263,9 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
             }
         }
         let (hashes, remainder) = row.get_ref(6)?.as_blob()?.as_chunks::<32>();
-        ensure!(remainder.is_empty(), "Invalid attribution fingerprint data");
+        if !remainder.is_empty() {
+            return Err(Error::InvalidFingerprint);
+        }
         let mut lines: Vec<_> = hashes
             .iter()
             .filter_map(|hash| positions.get(hash).copied().flatten())
@@ -263,6 +291,23 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_fingerprints_are_reported() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("edits.sqlite");
+        replace(&db, "/work", "s", "", &Author::Parent(vec![]), &[])?;
+        let conn = Connection::open(&db)?;
+        conn.execute(
+            "INSERT INTO edits (project, session, title, path, call_id, fingerprints) VALUES (?, ?, ?, ?, ?, ?)",
+            params!["/work", "s", "", "/work/a", "call", &[1u8][..]],
+        )?;
+        assert!(matches!(
+            candidates(&db, "/work/a", "line"),
+            Err(Error::InvalidFingerprint)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn simultaneous_windows_keep_each_sessions_edits() -> Result<()> {

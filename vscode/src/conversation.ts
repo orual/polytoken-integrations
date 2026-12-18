@@ -14,9 +14,9 @@ import { events, native, openTui, resumeSession } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type EditEntry } from "./protocol";
+import { commentTool, compactionEvent, isSettings, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, record, sessionFromNative, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type EditEntry } from "./protocol";
 import { localShellEntry } from "./shell";
-import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
+import { commands, isSetting, parseCommand } from "./commands";
 import { ActivityMonitor } from "./activity";
 import { diffTotals, editTools } from "./changes";
 import { Approvals, type Pending } from "./permissions";
@@ -380,18 +380,22 @@ export class Conversation {
     }
   }
 
-  private async sendPromptImages(history: { type: string; prompt_id?: string; item_id?: string }[]) {
-    const refs = history.filter(item => item.type === "image_reference");
-    const key = JSON.stringify(refs.map(item => [item.prompt_id, item.item_id]));
+  private async sendPromptImages(history: readonly unknown[]) {
+    const refs = history.flatMap(item => record(item) && item.type === "image_reference"
+      ? [[item.prompt_id, item.item_id]] : []);
+    const key = JSON.stringify(refs);
     if (key === this.imageKey) return;
     this.imageKey = key;
     try {
-      const prompts: Record<string, { type: string; mimeType: string; data: string }[]> =
-        refs.length ? JSON.parse(await this.session.promptImages()) : {};
+      const prompts: unknown = refs.length ? JSON.parse(await this.session.promptImages()) : {};
       if (this.imageKey !== key) return;
-      const images = Object.fromEntries(Object.entries(prompts).map(([id, parts]) => [
-        id, parts.map(part => part.type === "image" ? `data:${part.mimeType};base64,${part.data}` : ""),
-      ]));
+      if (!record(prompts)) throw new Error("Invalid prompt images");
+      const images = Object.fromEntries(Object.entries(prompts).map(([id, parts]) => {
+        if (!Array.isArray(parts)) throw new Error("Invalid prompt image list");
+        return [id, parts.map((part: unknown) => record(part) && part.type === "image" &&
+          typeof part.mimeType === "string" && typeof part.data === "string"
+          ? `data:${part.mimeType};base64,${part.data}` : "")];
+      }));
       this.send({ type: "promptImages", images });
     } catch (error) {
       if (this.imageKey === key) this.imageKey = undefined;
@@ -479,18 +483,19 @@ export class Conversation {
 
   private async loadSettings() {
     const revision = ++this.settingsRevision;
-    const settings: Settings = JSON.parse(await this.session.settings());
+    const settings: unknown = JSON.parse(await this.session.settings());
+    if (!isSettings(settings)) throw new Error("Invalid Polytoken session settings.");
     if (revision === this.settingsRevision) this.send({ type: "settings", settings });
     return settings;
   }
 
   private async changeSetting(name: string, value: string) {
-    if (!settingNames.some(key => key === name) || typeof value !== "string") throw new Error("Invalid session setting.");
+    if (!isSetting(name) || typeof value !== "string") throw new Error("Invalid session setting.");
     if (this.changingSetting) throw new Error("Wait for the current setting change to finish.");
     this.changingSetting = true;
     try {
       const settings = await this.loadSettings();
-      const control = settings[name as Setting];
+      const control = settings[name];
       if (!control?.options.length) throw new Error(`${name} is unavailable for this session.`);
       if (!value) {
         const choice = await vscode.window.showQuickPick(control.options.map(option => ({
@@ -1356,10 +1361,11 @@ export class Conversation {
         if (!progress.active) void this.reload().catch(error => this.failed(error));
         continue;
       }
-      if (event.type === "tool_call" && (editTools.has(event.name) || event.name === "shell_exec")) {
+      if (event.type === "tool_call" && typeof event.call_id === "string" && typeof event.name === "string" &&
+          (editTools.has(event.name) || event.name === "shell_exec")) {
         edits.add(event.call_id);
       }
-      if (event.type === "tool_result" && edits.delete(event.call_id) && !event.is_error) this.refreshTotals(3000);
+      if (event.type === "tool_result" && typeof event.call_id === "string" && edits.delete(event.call_id) && !event.is_error) this.refreshTotals(3000);
       if (event.type === "session_idle") {
         edits.clear();
         this.refreshTotals();
@@ -1425,7 +1431,10 @@ export class Conversation {
 
   private async readSnapshot(source: Session) {
     const previous = source === this.live?.session && this.historyTotal !== undefined ? this.snapshot : undefined;
-    const raw = JSON.parse(await source.snapshot(previous?.historyRevision, this.historyTotal));
+    const raw: unknown = JSON.parse(await source.snapshot(previous?.historyRevision, this.historyTotal));
+    if (!record(raw) || !record(raw.state) || !record(raw.sync) ||
+        !(raw.history === null || Array.isArray(raw.history))) throw new Error("Invalid Polytoken snapshot");
+    const history: unknown[] | null = raw.history;
     const unchanged = raw.history === null && previous && raw.historyRevision === previous.historyRevision;
     const session = sessionFromNative(unchanged ? { ...raw, history: [] } : raw,
       { id: source.id, projectPath: this.projectPath }, this.failures, this.queueEvents);
@@ -1435,7 +1444,7 @@ export class Conversation {
       ? await realpath(directory).catch(() => directory) : directory;
     session.notificationCount = await notificationCount(root, source.id);
     const epoch = typeof raw.sync.daemon_epoch === "string" ? raw.sync.daemon_epoch : undefined;
-    return { session, root, history: raw.history, epoch };
+    return { session, root, history, epoch };
   }
 
   private applySnapshot({ session, root, history, epoch }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
@@ -1444,8 +1453,16 @@ export class Conversation {
       void this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages)
         .catch(error => console.warn("Polytoken: could not restore comments", error));
       this.historyTotal = history.length;
-      const last = history.findLast((row: { type: string }) => row.type === "turn_outcome_v1" || row.type === "user");
-      this.lastOutcome = turnIndicator(last?.superseded_by ? undefined : last?.outcome);
+      this.lastOutcome = "idle";
+      for (let i = history.length - 1; i >= 0; i--) {
+        const row = history[i];
+        if (!record(row)) continue;
+        if (row.type === "user") break;
+        if (row.type === "turn_outcome_v1") {
+          this.lastOutcome = turnIndicator(row.superseded_by ? undefined : row.outcome);
+          break;
+        }
+      }
       this.sessionDirectory = root;
       this.stagedPaths = root ? presentAttachments(session.messages, root) : new Set();
     }

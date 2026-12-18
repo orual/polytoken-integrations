@@ -1,5 +1,4 @@
-use super::{Author, Edit, begin, write};
-use anyhow::{Result, ensure};
+use super::{Author, Edit, Error, Result, begin, write};
 use rusqlite::{Connection, OptionalExtension};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Deserialize;
@@ -136,7 +135,9 @@ fn read(
 ) -> Result<History> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = File::from(openat(dir, name, flags, Mode::empty())?);
-    ensure!(file.metadata()?.is_file(), "Not a session log");
+    if !file.metadata()?.is_file() {
+        return Err(Error::NotSessionLog);
+    }
     let mut history = History::default();
     let mut calls = HashMap::new();
     let launch = match worker {
@@ -310,13 +311,13 @@ fn stamp(dir: &Path, title: &str) -> Result<String> {
 }
 
 fn session_dir(root: &Path, session: &str) -> Result<(File, PathBuf)> {
-    ensure!(
-        !session.is_empty()
-            && session
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
-        "Invalid session ID"
-    );
+    if session.is_empty()
+        || !session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(Error::InvalidSessionId);
+    }
     let mut path = root.join(session);
     if root.ends_with("sessions-v1") && !path.try_exists()? {
         path = root.with_file_name("sessions").join(session);
@@ -385,7 +386,9 @@ pub fn index_saved(
     let mut seen = std::collections::HashSet::new();
     for (handle, worker) in &parent.workers {
         let name = worker_log(handle);
-        ensure!(seen.insert(name.clone()), "Ambiguous subagent log name");
+        if !seen.insert(name.clone()) {
+            return Err(Error::AmbiguousSubagentLog);
+        }
         if !path.join(&name).try_exists()? {
             continue;
         }
@@ -393,10 +396,9 @@ pub fn index_saved(
         workers.push((Author::Worker(handle.clone()), child.edits));
     }
     let tx = begin(&mut conn)?;
-    ensure!(
-        version == stamp(&path, title)?,
-        "Session changed during indexing"
-    );
+    if version != stamp(&path, title)? {
+        return Err(Error::SessionChanged);
+    }
     write(
         &tx,
         project,
@@ -421,6 +423,14 @@ mod tests {
     use super::*;
     use crate::attribution::lookup;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn invalid_session_id_is_rejected() {
+        assert!(matches!(
+            session_dir(Path::new("/unused"), "../outside"),
+            Err(Error::InvalidSessionId)
+        ));
+    }
 
     #[test]
     fn legacy_writes_require_matching_paths_and_a_confirmed_prefix() -> Result<()> {
@@ -504,7 +514,9 @@ mod tests {
         let remaining = lookup(&db, "/project/a", "line")?;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project_path, "/other");
-        assert_eq!(crate::comments::load(&db, "/project", "session")?.len(), 1);
+        let anchors =
+            crate::comments::load(&db, "/project", "session").expect("read preserved anchors");
+        assert_eq!(anchors.len(), 1);
         assert!(index_saved(
             &db,
             root.path(),

@@ -1,22 +1,36 @@
-use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{fmt, future::Future};
+use std::future::Future;
 
 use crate::Daemon;
 
 const PAGE_SIZE: usize = 128;
 const SNAPSHOT_ATTEMPTS: usize = 4;
 
-#[derive(Debug)]
-struct HistoryChanged;
-
-impl fmt::Display for HistoryChanged {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "History changed during replay")
-    }
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Daemon(#[from] crate::Error),
+    #[error("History changed during replay")]
+    Changed,
+    #[error("History session ID mismatch")]
+    SessionMismatch,
+    #[error("Missing history revision")]
+    MissingRevision,
+    #[error("Missing history total")]
+    MissingTotal,
+    #[error("Unexpected history offset")]
+    UnexpectedOffset,
+    #[error("Missing history items")]
+    MissingItems,
+    #[error("Invalid history page size")]
+    InvalidPageSize,
+    #[error("History length overflow")]
+    LengthOverflow,
+    #[error("Incomplete history page")]
+    IncompletePage,
 }
 
-impl std::error::Error for HistoryChanged {}
+type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Default)]
 pub struct HistoryPages {
@@ -27,9 +41,9 @@ pub struct HistoryPages {
 
 pub async fn snapshot_pages(daemon: &Daemon, id: &str) -> Result<HistoryPages> {
     read_pages(id, |offset| async move {
-        daemon
+        Ok(daemon
             .get(&format!("/history?offset={offset}&limit={PAGE_SIZE}"))
-            .await
+            .await?)
     })
     .await
 }
@@ -46,7 +60,7 @@ where
             match pages.push(id, page) {
                 Ok(true) => return Ok(pages),
                 Ok(false) => {}
-                Err(error) if error.is::<HistoryChanged>() && attempt + 1 < SNAPSHOT_ATTEMPTS => {
+                Err(Error::Changed) if attempt + 1 < SNAPSHOT_ATTEMPTS => {
                     break;
                 }
                 Err(error) => return Err(error),
@@ -58,29 +72,31 @@ where
 
 impl HistoryPages {
     fn push(&mut self, id: &str, page: Value) -> Result<bool> {
-        ensure!(page["session_id"] == id, "History session ID mismatch");
+        if page["session_id"] != id {
+            return Err(Error::SessionMismatch);
+        }
         let revision = page["history_revision"]
             .as_u64()
-            .context("Missing history revision")?;
+            .ok_or(Error::MissingRevision)?;
         let total = page["total_projected_items"]
             .as_u64()
-            .context("Missing history total")?;
-        ensure!(
-            page["offset"].as_u64() == Some(self.items.len() as u64),
-            "Unexpected history offset"
-        );
-        if !self.revision.is_none_or(|r| r == revision) || !self.total.is_none_or(|t| t == total) {
-            return Err(HistoryChanged.into());
+            .ok_or(Error::MissingTotal)?;
+        if page["offset"].as_u64() != Some(self.items.len() as u64) {
+            return Err(Error::UnexpectedOffset);
         }
-        let items = page["items"].as_array().context("Missing history items")?;
-        ensure!(items.len() <= PAGE_SIZE, "Invalid history page size");
+        if !self.revision.is_none_or(|r| r == revision) || !self.total.is_none_or(|t| t == total) {
+            return Err(Error::Changed);
+        }
+        let items = page["items"].as_array().ok_or(Error::MissingItems)?;
+        if items.len() > PAGE_SIZE {
+            return Err(Error::InvalidPageSize);
+        }
         let end = (self.items.len() as u64)
             .checked_add(items.len() as u64)
-            .context("History length overflow")?;
-        ensure!(
-            end <= total && (end == total || !items.is_empty()),
-            "Incomplete history page"
-        );
+            .ok_or(Error::LengthOverflow)?;
+        if end > total || (end != total && items.is_empty()) {
+            return Err(Error::IncompletePage);
+        }
         self.revision = Some(revision);
         self.total = Some(total);
         self.items.extend(items.iter().cloned());
@@ -148,7 +164,7 @@ mod tests {
         .await
         .err()
         .expect("changing history must eventually fail");
-        assert!(error.is::<HistoryChanged>());
+        assert!(matches!(error, Error::Changed));
         assert_eq!(*calls.borrow(), SNAPSHOT_ATTEMPTS * 2);
 
         let calls = RefCell::new(0);
@@ -159,7 +175,7 @@ mod tests {
         .await
         .err()
         .expect("invalid page must fail");
-        assert!(!error.is::<HistoryChanged>());
+        assert!(matches!(error, Error::SessionMismatch));
         assert_eq!(*calls.borrow(), 1);
     }
 }

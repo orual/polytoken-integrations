@@ -5,19 +5,18 @@ import { isAbsolute } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { Session, SessionInfo } from "../native";
+import { record } from "./protocol";
 import { searchSessions } from "./sessionSearch";
 
 export const native: typeof import("../native") = require("../native/polytoken.node");
 
-export async function resumeSession(projectPath: string, sessionId: string, signal?: AbortSignal) {
-  try {
-    return await native.attachSession(projectPath, sessionId);
-  } catch (error) {
-    // The CLI refuses to launch during its five-second shutdown guard.
-    if (!(error instanceof Error && error.message.endsWith("(retry_hint=recent_daemon_exit)"))) throw error;
-    await wait(5000, undefined, { signal });
-    return native.attachSession(projectPath, sessionId);
-  }
+export async function resumeSession(projectPath: string, sessionId: string, signal?: AbortSignal): Promise<Session> {
+  const result = await native.attachSession(projectPath, sessionId);
+  if (!("retryAfterMs" in result)) return result;
+  await wait(result.retryAfterMs, undefined, { signal });
+  const retry = await native.attachSession(projectPath, sessionId);
+  if ("retryAfterMs" in retry) throw new Error("Daemon is still shutting down. Try again shortly.");
+  return retry;
 }
 
 export interface SessionRef {
@@ -41,7 +40,10 @@ export async function openTui(ref: SessionRef) {
   // The live registry reports TUI attachments; `sessions --all` omits them.
   const cli = await native.cliPath() ?? "polytoken";
   const { stdout } = await promisify(execFile)(cli, ["sessions", "--format", "json"]);
-  const live: { session_id: string; attachment_state: string }[] = JSON.parse(stdout);
+  const live: unknown = JSON.parse(stdout);
+  if (!Array.isArray(live) || !live.every(row => record(row) && typeof row.session_id === "string")) {
+    throw new Error("Invalid Polytoken session list");
+  }
   if (live.some(row => row.session_id === ref.sessionId && row.attachment_state === "attached")) {
     void vscode.window.showWarningMessage("A TUI is already attached to this session. Detach it in the other terminal, then try again.");
     return;
@@ -204,7 +206,7 @@ export class Sessions {
         if (answer !== "Resume") return;
       }
       const session = row.isLive ? await native.reconnectSession(row.projectPath, row.id)
-        : await native.attachSession(row.projectPath, row.id);
+        : await resumeSession(row.projectPath, row.id);
       try {
         await session.command(action === "rename" ? "title" : "star-session", title.trim());
       } finally {
@@ -272,13 +274,25 @@ export class Sessions {
   }
 }
 
+interface DaemonEvent extends Record<string, unknown> {
+  type: string;
+  subagent_handle?: string | null;
+}
+
+function isEvent(value: unknown): value is DaemonEvent {
+  return record(value) && typeof value.type === "string" &&
+    (value.subagent_handle == null || typeof value.subagent_handle === "string");
+}
+
 export async function* events(session: Session) {
   while (true) {
     const data = await session.nextEvent();
     if (!data) break;
-    const envelope = JSON.parse(data);
-    if (envelope.session_id !== session.id || envelope.event?.type === "stream_discontinuity") break;
-    yield envelope.event;
+    const envelope: unknown = JSON.parse(data);
+    if (!record(envelope) || envelope.session_id !== session.id) break;
+    const event = envelope.event;
+    if (!isEvent(event) || event.type === "stream_discontinuity") break;
+    yield event;
   }
   throw new Error("Lost the Polytoken event stream. Reopen the session to reconnect.");
 }

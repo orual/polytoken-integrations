@@ -14,11 +14,16 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, watch};
 
 fn js_error(error: impl std::fmt::Display) -> Error {
-    Error::from_reason(format!("{error:#}"))
+    Error::from_reason(error.to_string())
 }
 
 #[napi]
-pub fn shell_writes(project: String, command: String, stderr: String, cwd: Option<String>) -> Result<String> {
+pub fn shell_writes(
+    project: String,
+    command: String,
+    stderr: String,
+    cwd: Option<String>,
+) -> Result<String> {
     let writes = polytoken_core::attribution::shell_writes(
         Path::new(&project),
         cwd.as_deref().map(Path::new),
@@ -41,8 +46,15 @@ pub async fn index_edits(
         let edits: Vec<polytoken_core::attribution::Edit> =
             serde_json::from_str(&edits).map_err(js_error)?;
         let author = serde_json::from_str(&author).map_err(js_error)?;
-        polytoken_core::attribution::replace(Path::new(&db), &project, &session, &title, &author, &edits)
-            .map_err(js_error)
+        polytoken_core::attribution::replace(
+            Path::new(&db),
+            &project,
+            &session,
+            &title,
+            &author,
+            &edits,
+        )
+        .map_err(js_error)
     })
     .await
     .map_err(js_error)?
@@ -134,7 +146,8 @@ pub async fn save_comment_anchors(
     tokio::task::spawn_blocking(move || {
         let anchors: Vec<polytoken_core::comments::Anchor> =
             serde_json::from_str(&anchors).map_err(js_error)?;
-        polytoken_core::comments::save(Path::new(&db), &project, &session, &anchors).map_err(js_error)
+        polytoken_core::comments::save(Path::new(&db), &project, &session, &anchors)
+            .map_err(js_error)
     })
     .await
     .map_err(js_error)?
@@ -319,12 +332,33 @@ pub async fn cli_path() -> Option<String> {
 
 #[napi]
 pub async fn create_session(project_path: String) -> Result<Session> {
-    open_session(project_path, None).await
+    let (id, daemon) = Launch::default()
+        .connect(Path::new(&project_path), None)
+        .await
+        .map_err(js_error)?;
+    subscribe(id, daemon).await
+}
+
+#[napi(object)]
+pub struct RetryAfter {
+    pub retry_after_ms: u32,
 }
 
 #[napi]
-pub async fn attach_session(project_path: String, session_id: String) -> Result<Session> {
-    open_session(project_path, Some(session_id)).await
+pub async fn attach_session(
+    project_path: String,
+    session_id: String,
+) -> Result<Either<Session, RetryAfter>> {
+    match Launch::default()
+        .connect(Path::new(&project_path), Some(&session_id))
+        .await
+    {
+        Ok((id, daemon)) => subscribe(id, daemon).await.map(Either::A),
+        Err(polytoken_core::Error::RecentDaemonExit) => Ok(Either::B(RetryAfter {
+            retry_after_ms: 5000,
+        })),
+        Err(error) => Err(js_error(error)),
+    }
 }
 
 #[napi]
@@ -345,12 +379,16 @@ pub async fn stop_session(project_path: String, session_id: String) -> Result<()
     daemon.terminate_if_unattached().await.map_err(js_error)
 }
 
-async fn open_session(project_path: String, requested: Option<String>) -> Result<Session> {
-    let (id, daemon) = Launch::default()
-        .connect(Path::new(&project_path), requested.as_deref())
-        .await
-        .map_err(js_error)?;
-    subscribe(id, daemon).await
+#[derive(Debug, thiserror::Error)]
+enum EventError {
+    #[error("Daemon event session ID mismatch")]
+    SessionMismatch,
+    #[error("Invalid daemon event: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("Daemon event stream failed: {0}")]
+    Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
+    #[error("Daemon event stream closed")]
+    Closed,
 }
 
 async fn subscribe(id: String, daemon: Daemon) -> Result<Session> {
@@ -368,11 +406,11 @@ async fn subscribe(id: String, daemon: Daemon) -> Result<Session> {
             let message = match event {
                 Some(Ok(event)) => match serde_json::from_str::<Value>(&event.data) {
                     Ok(value) if value["session_id"] == event_id => Ok(event.data),
-                    Ok(_) => Err("Daemon event session ID mismatch".to_owned()),
-                    Err(error) => Err(format!("Invalid daemon event: {error}")),
+                    Ok(_) => Err(EventError::SessionMismatch),
+                    Err(error) => Err(EventError::Decode(error)),
                 },
-                Some(Err(error)) => Err(format!("Daemon event stream failed: {error}")),
-                None => Err("Daemon event stream closed".to_owned()),
+                Some(Err(error)) => Err(EventError::Stream(error)),
+                None => Err(EventError::Closed),
             };
             let terminal = message.is_err();
             tokio::select! {
@@ -396,7 +434,7 @@ async fn subscribe(id: String, daemon: Daemon) -> Result<Session> {
 pub struct Session {
     id: String,
     daemon: Arc<Daemon>,
-    events: Mutex<mpsc::Receiver<std::result::Result<String, String>>>,
+    events: Mutex<mpsc::Receiver<std::result::Result<String, EventError>>>,
     detached: watch::Sender<bool>,
 }
 
@@ -423,7 +461,7 @@ impl Session {
             _ = detached.changed() => Ok(None),
             event = events.recv() => match event {
                 Some(Ok(event)) => Ok(Some(event)),
-                Some(Err(error)) => Err(Error::from_reason(error)),
+                Some(Err(error)) => Err(js_error(error)),
                 None => Ok(None),
             }
         }
@@ -717,7 +755,7 @@ impl Session {
     #[napi]
     pub async fn set_setting(&self, name: String, value: String) -> Result<()> {
         self.ensure_attached()?;
-        polytoken_core::settings::set(&self.daemon, &name, &value)
+        polytoken_core::settings::set(&self.daemon, name.parse().map_err(js_error)?, &value)
             .await
             .map_err(js_error)
     }
@@ -877,8 +915,10 @@ impl Session {
         if feedback.trim().is_empty() {
             return Err(Error::from_reason("Empty plan review"));
         }
-        self.send_feedback(format!("Plan review — please revise the plan:\n\n{feedback}"))
-            .await
+        self.send_feedback(format!(
+            "Plan review — please revise the plan:\n\n{feedback}"
+        ))
+        .await
     }
 
     #[napi]
@@ -924,7 +964,11 @@ impl Session {
     pub async fn withdraw_newest(&self, revision: String) -> Result<String> {
         self.ensure_attached()?;
         let revision = revision.parse::<u64>().map_err(js_error)?;
-        let item = self.daemon.withdraw_newest(revision).await.map_err(js_error)?;
+        let item = self
+            .daemon
+            .withdraw_newest(revision)
+            .await
+            .map_err(js_error)?;
         serde_json::to_string(&item).map_err(js_error)
     }
 
@@ -979,17 +1023,16 @@ impl Session {
         match (event["type"].as_str(), event["interrogative_type"].as_str()) {
             (Some("ask_user_question"), _)
             | (Some("interrogative"), Some("confirmation" | "clarification")) => {
-                polytoken_core::questions::validate_answer(event, &answer)
+                polytoken_core::questions::validate_answer(event, &answer).map_err(js_error)?
             }
             (Some("interrogative"), Some("goal_proposal" | "plan_handoff")) => {
-                polytoken_core::decisions::validate_answer(event, &answer)
+                polytoken_core::decisions::validate_answer(event, &answer).map_err(js_error)?
             }
             (Some("interrogative"), Some("permission" | "capability")) => {
-                polytoken_core::permissions::validate_answer(event, &answer)
+                polytoken_core::permissions::validate_answer(event, &answer).map_err(js_error)?
             }
             _ => return Err(Error::from_reason("Unsupported pending request")),
         }
-        .map_err(js_error)?;
         self.daemon
             .post(&format!("/interrogative/{id}/respond"), answer)
             .await

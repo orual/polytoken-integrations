@@ -7,8 +7,51 @@ use agent_client_protocol::{
     Client,
     v1::{ConnectionTo, schema::SessionNotification},
 };
-use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    History(#[from] polytoken_core::history::Error),
+    #[error(transparent)]
+    Daemon(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Client(#[from] agent_client_protocol::Error),
+    #[error("Missing checkpoint")]
+    MissingCheckpoint,
+    #[error("Changed checkpoint")]
+    ChangedCheckpoint,
+    #[error("Missing count")]
+    MissingCount,
+    #[error("Missing items")]
+    MissingItems,
+    #[error("Invalid count")]
+    InvalidCount,
+    #[error("Missing MCP server")]
+    MissingMcpServer,
+    #[error("Missing MCP sequence")]
+    MissingMcpSequence,
+    #[error("Missing MCP choice")]
+    MissingMcpChoice,
+    #[error("Incomplete MCP switch history")]
+    IncompleteMcpHistory,
+    #[error("Invalid history cursor")]
+    InvalidHistoryCursor,
+    #[error("MCP switch history too large")]
+    McpHistoryTooLarge,
+    #[error("Invalid child handle")]
+    InvalidChildHandle,
+    #[error("Invalid child history")]
+    InvalidChildHistory,
+    #[error("Invalid child page size")]
+    InvalidChildPageSize,
+    #[error("Missing Petal session")]
+    MissingPetalSession,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Default, Clone, Copy)]
 struct ReplayOptions {
@@ -113,35 +156,38 @@ pub async fn disabled_mcp(daemon: &crate::daemon::Daemon) -> Result<HashSet<Stri
         let page = daemon.get(&format!("/history?checkpoint={token}")).await?;
         let id = page["checkpoint_id"]
             .as_str()
-            .context("Missing checkpoint")?;
-        ensure!(
-            checkpoint.get_or_insert_with(|| id.to_owned()) == id,
-            "Changed checkpoint"
-        );
-        let count = page["total_items"].as_u64().context("Missing count")?;
-        let items = page["items"].as_array().context("Missing items")?;
+            .ok_or(Error::MissingCheckpoint)?;
+        if checkpoint.get_or_insert_with(|| id.to_owned()) != id {
+            return Err(Error::ChangedCheckpoint);
+        }
+        let count = page["total_items"].as_u64().ok_or(Error::MissingCount)?;
+        let items = page["items"].as_array().ok_or(Error::MissingItems)?;
         let left = remaining
             .unwrap_or(count)
             .checked_sub(items.len() as u64)
-            .context("Invalid count")?;
+            .ok_or(Error::InvalidCount)?;
         remaining = Some(left);
         for item in items {
             let body = &item["body"];
             if body["type"] != "mcp_server_switch" {
                 continue;
             }
-            let name = body["server_name"].as_str().context("Missing MCP server")?;
+            let name = body["server_name"]
+                .as_str()
+                .ok_or(Error::MissingMcpServer)?;
             let seq = body["action_seq"]
                 .as_u64()
-                .context("Missing MCP sequence")?;
-            let enabled = body["enabled"].as_bool().context("Missing MCP choice")?;
+                .ok_or(Error::MissingMcpSequence)?;
+            let enabled = body["enabled"].as_bool().ok_or(Error::MissingMcpChoice)?;
             let entry = choices.entry(name.to_owned()).or_insert((seq, enabled));
             if seq > entry.0 {
                 *entry = (seq, enabled);
             }
         }
         if page["next_page"].is_null() {
-            ensure!(left == 0, "Incomplete MCP switch history");
+            if left != 0 {
+                return Err(Error::IncompleteMcpHistory);
+            }
             return Ok(choices
                 .into_iter()
                 .filter_map(|(name, (_, enabled))| (!enabled).then_some(name))
@@ -150,10 +196,10 @@ pub async fn disabled_mcp(daemon: &crate::daemon::Daemon) -> Result<HashSet<Stri
         token = page["next_page"]
             .as_str()
             .filter(|s| history_images::safe_page_token(s))
-            .context("Invalid history cursor")?
+            .ok_or(Error::InvalidHistoryCursor)?
             .to_owned();
     }
-    anyhow::bail!("MCP switch history too large")
+    Err(Error::McpHistoryTooLarge)
 }
 
 fn child_path(handle: &str, offset: usize) -> Option<String> {
@@ -176,10 +222,12 @@ fn child_path(handle: &str, offset: usize) -> Option<String> {
 async fn child_history(daemon: &crate::daemon::Daemon, handle: &str) -> Result<Vec<Value>> {
     let mut items = Vec::new();
     while items.len() < CHILD_MAX_ITEMS {
-        let path = child_path(handle, items.len()).context("Invalid child handle")?;
+        let path = child_path(handle, items.len()).ok_or(Error::InvalidChildHandle)?;
         let page = daemon.get(&path).await?;
-        let page = page.as_array().context("Invalid child history")?;
-        ensure!(page.len() <= CHILD_PAGE_SIZE, "Invalid child page size");
+        let page = page.as_array().ok_or(Error::InvalidChildHistory)?;
+        if page.len() > CHILD_PAGE_SIZE {
+            return Err(Error::InvalidChildPageSize);
+        }
         let done = page.len() < CHILD_PAGE_SIZE;
         items.extend(page.iter().cloned());
         if done {
@@ -339,7 +387,7 @@ fn replay_updates_with_images(
                                     emit(
                                         notification["sessionId"]
                                             .as_str()
-                                            .context("Missing Petal session")?,
+                                            .ok_or(Error::MissingPetalSession)?,
                                         update,
                                     )?;
                                 }

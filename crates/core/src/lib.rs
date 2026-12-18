@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, bail, ensure};
+mod error;
+pub use error::{CredentialError, Error, ReceiptError};
+pub type Result<T> = std::result::Result<T, Error>;
 use reqwest::{Client, Method, Response, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -88,13 +90,11 @@ impl Launch {
             .stdin(std::process::Stdio::null())
             .output()
             .await
-            .context("Cannot run polytoken")?;
+            .map_err(Error::RunCli)?;
         check_scratch_startup(&output)?;
-        ensure!(
-            output.status.success(),
-            "Polytoken startup failed ({}). Check `polytoken sessions` before retrying; complete first-run setup in a terminal.",
-            output.status
-        );
+        if !output.status.success() {
+            return Err(Error::Startup(output.status));
+        }
         started_id(std::str::from_utf8(&output.stdout)?).map(str::to_owned)
     }
 
@@ -104,22 +104,21 @@ impl Launch {
             .args(["sessions", "--all", "--format", "json"])
             .output()
             .await
-            .context("Cannot run polytoken")?;
-        ensure!(
-            output.status.success(),
-            "Failed to discover Polytoken history"
-        );
+            .map_err(Error::RunCli)?;
+        if !output.status.success() {
+            return Err(Error::Discover(output.status));
+        }
         let mut rows: Vec<Summary> = serde_json::from_slice(&output.stdout)?;
         rows.retain(|row| row.matches(root.as_deref(), self.existing.as_deref()));
         Ok(rows)
     }
 
-    pub async fn resume<T>(
+    pub async fn resume<T, E: From<Error>>(
         &self,
         id: &str,
         cwd: &Path,
-        prepare: impl FnOnce(&mut Command) -> Result<T>,
-    ) -> Result<Option<T>> {
+        prepare: impl FnOnce(&mut Command) -> std::result::Result<T, E>,
+    ) -> std::result::Result<Option<T>, E> {
         // Validate against the saved project before allowing `continue` to run
         // any project-specific startup logic.
         let row = self
@@ -127,7 +126,7 @@ impl Launch {
             .await?
             .into_iter()
             .find(|row| row.session_id == id)
-            .context("No matching session in this project")?;
+            .ok_or(Error::SessionNotFound)?;
         if row.is_live {
             return Ok(None);
         }
@@ -137,32 +136,34 @@ impl Launch {
             .args(["continue", "--no-attach", "--", id])
             .stdin(std::process::Stdio::null())
             .output()
-            .await?;
+            .await
+            .map_err(Error::RunCli)?;
         check_scratch_startup(&output)?;
         if !output.status.success()
             && String::from_utf8_lossy(&output.stderr).contains("(retry_hint=recent_daemon_exit)")
         {
-            bail!("Daemon exited recently. Retry in five seconds. (retry_hint=recent_daemon_exit)");
+            return Err(Error::RecentDaemonExit.into());
         }
-        ensure!(
-            output.status.success(),
-            "Could not resume {id}; check `polytoken sessions`"
-        );
-        ensure!(
-            started_id(std::str::from_utf8(&output.stdout)?)? == id,
-            "Unexpected resumed session"
-        );
+        if !output.status.success() {
+            return Err(Error::Resume {
+                session: id.to_owned(),
+                status: output.status,
+            }
+            .into());
+        }
+        if started_id(std::str::from_utf8(&output.stdout).map_err(Error::from)?)? != id {
+            return Err(Error::UnexpectedSession.into());
+        }
         Ok(Some(prepared))
     }
 
     pub async fn connect(&self, cwd: &Path, requested: Option<&str>) -> Result<(String, Daemon)> {
-        ensure!(
-            cwd.is_absolute() && cwd.is_dir(),
-            "Expected an absolute project directory"
-        );
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return Err(Error::InvalidProject);
+        }
         let id = match (requested, self.existing.as_ref()) {
             (Some(id), _) => {
-                self.resume(id, cwd, |_| Ok(())).await?;
+                self.resume(id, cwd, |_| Ok::<_, Error>(())).await?;
                 id.to_owned()
             }
             (None, Some(id)) => id.clone(),
@@ -170,17 +171,20 @@ impl Launch {
         };
         let daemon = Daemon::attach(&id, cwd)
             .await
-            .with_context(|| format!("Could not connect to Polytoken session {id}"))?;
+            .map_err(|source| Error::Connect {
+                session: id.clone(),
+                source: Box::new(source),
+            })?;
         Ok((id, daemon))
     }
 }
 
 fn check_scratch_startup(output: &std::process::Output) -> Result<()> {
-    ensure!(
-        output.status.success()
-            || !String::from_utf8_lossy(&output.stderr).contains("scratch directory"),
-        "Polytoken could not initialize session scratch space. Check that the daemon can create private directories and set their permissions in session storage."
-    );
+    if !output.status.success()
+        && String::from_utf8_lossy(&output.stderr).contains("scratch directory")
+    {
+        return Err(Error::ScratchSpace);
+    }
     Ok(())
 }
 
@@ -193,13 +197,10 @@ fn started_id(stdout: &str) -> Result<&str> {
         (!id.is_empty() && !id.contains(char::is_whitespace) && port.parse::<u16>().ok()? != 0)
             .then_some(id)
     });
-    let id = ids
-        .next()
-        .context("Missing launch identity; check `polytoken sessions` before retrying")?;
-    ensure!(
-        ids.next().is_none(),
-        "Ambiguous session launch; check `polytoken sessions`"
-    );
+    let id = ids.next().ok_or(Error::MissingIdentity)?;
+    if ids.next().is_some() {
+        return Err(Error::AmbiguousIdentity);
+    }
     Ok(id)
 }
 
@@ -211,35 +212,34 @@ pub struct LiveSession {
     port: Option<u16>,
 }
 
-fn credential(path: &Path) -> Result<String> {
-    ensure!(path.is_absolute(), "Expected absolute credential path");
+fn credential(path: &Path) -> std::result::Result<String, CredentialError> {
+    if !path.is_absolute() {
+        return Err(CredentialError::InvalidPath);
+    }
     let parent = path
         .parent()
-        .context("Missing credential directory")?
+        .ok_or(CredentialError::MissingDirectory)?
         .symlink_metadata()?;
     let uid = unsafe { libc::geteuid() };
-    ensure!(
-        parent.is_dir() && parent.uid() == uid && parent.mode() & 0o077 == 0,
-        "Insecure credential directory"
-    );
+    if !parent.is_dir() || parent.uid() != uid || parent.mode() & 0o077 != 0 {
+        return Err(CredentialError::InsecureDirectory);
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.uid() == uid && meta.mode() & 0o777 == 0o600 && meta.len() <= 16384,
-        "Insecure credential"
-    );
+    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o777 != 0o600 || meta.len() > 16384 {
+        return Err(CredentialError::InsecureFile);
+    }
     let data: Value = serde_json::from_reader(file)?;
-    ensure!(
-        data["version"] == 1 && data["kind"] == "polytoken-daemon-credential",
-        "Invalid daemon credential"
-    );
+    if data["version"] != 1 || data["kind"] != "polytoken-daemon-credential" {
+        return Err(CredentialError::InvalidFormat);
+    }
     Ok(data["token"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .context("Missing daemon token")?
+        .ok_or(CredentialError::MissingToken)?
         .to_owned())
 }
 
@@ -262,32 +262,36 @@ impl LiveSession {
             .args(["sessions", "--format", "json"])
             .output()
             .await
-            .context("Cannot run polytoken")?;
-        ensure!(output.status.success(), "Failed to list Polytoken sessions");
+            .map_err(Error::RunCli)?;
+        if !output.status.success() {
+            return Err(Error::List(output.status));
+        }
         Ok(serde_json::from_slice(&output.stdout)?)
     }
 
     pub async fn connect(&self, cwd: &Path) -> Result<Daemon> {
-        ensure!(
-            cwd.is_absolute() && cwd.canonicalize()? == self.project_path.canonicalize()?,
-            "Editor and Polytoken project roots must match"
-        );
+        if !cwd.is_absolute() {
+            return Err(Error::ProjectMismatch);
+        }
+        let root = cwd.canonicalize()?;
+        if root != self.project_path.canonicalize()? {
+            return Err(Error::ProjectMismatch);
+        }
         let mut daemon = Daemon {
-            root: cwd.canonicalize()?,
+            root,
             client: Daemon::client_builder().build()?,
-            port: self.port.context("Missing daemon port")?,
+            port: self.port.ok_or(Error::MissingPort)?,
             token: credential(
                 self.credential_file_path
                     .as_deref()
-                    .context("No local daemon credential")?,
+                    .ok_or(Error::MissingCredential)?,
             )?,
             health: Value::Null,
         };
         let health = daemon.get("/health").await?;
-        ensure!(
-            health["session_id"] == self.session_id,
-            "Daemon session ID mismatch"
-        );
+        if health["session_id"] != self.session_id {
+            return Err(Error::SessionMismatch);
+        }
         daemon.health = health;
         Ok(daemon)
     }
@@ -299,7 +303,7 @@ impl Daemon {
             .await?
             .into_iter()
             .find(|s| s.session_id == id)
-            .context("Session not running")?
+            .ok_or(Error::NotRunning)?
             .connect(cwd)
             .await
     }
@@ -342,14 +346,14 @@ impl Daemon {
                 .send(),
         )
         .await??;
-        ensure!(
-            response.status().is_success()
-                && response
-                    .headers()
-                    .get("content-type")
-                    .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream")),
-            "Cannot open event stream"
-        );
+        if !response.status().is_success()
+            || !response
+                .headers()
+                .get("content-type")
+                .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
+        {
+            return Err(Error::EventStream(response.status()));
+        }
         Ok(response)
     }
 
@@ -392,10 +396,10 @@ impl Daemon {
                 .as_str()
                 .or_else(|| error["code"].as_str())
                 .unwrap_or("request rejected");
-            bail!(
-                "Polytoken returned {status}: {}",
-                reason.chars().take(512).collect::<String>()
-            );
+            return Err(Error::Rejected {
+                status,
+                reason: reason.chars().take(512).collect(),
+            });
         }
         let body = if bytes.is_empty() {
             Value::Null
@@ -409,10 +413,9 @@ impl Daemon {
         let (_, reply) = self
             .control(Method::POST, "/terminate?only_if_unattached=true", None)
             .await?;
-        ensure!(
-            reply["status"] == "terminating",
-            "Unexpected shutdown response"
-        );
+        if reply["status"] != "terminating" {
+            return Err(Error::Shutdown);
+        }
         Ok(())
     }
 
@@ -427,21 +430,21 @@ impl Daemon {
             if turn.is_null() || turn["phase"] == "idle" {
                 return Ok(None);
             }
-            let id = turn["prompt_id"]
-                .as_str()
-                .context("Missing active prompt ID")?;
+            let id = turn["prompt_id"].as_str().ok_or(Error::MissingPrompt)?;
             let generation = turn["generation"]
                 .as_u64()
-                .context("Missing turn generation")?;
+                .ok_or(Error::MissingGeneration)?;
             (id.to_owned(), Some(generation))
         };
         let target = json!({"prompt_id":id,"generation":generation});
         let reply = Self::json(self.request(Method::POST, "/turn/cancel").json(&target)).await?;
-        ensure!(reply["prompt_id"] == id, "Unexpected cancellation target");
+        if reply["prompt_id"] != id {
+            return Err(Error::CancellationTarget);
+        }
         match reply["status"].as_str() {
             Some("cancel_requested") => Ok(Some(id)),
             Some("already_terminal") => Ok(None),
-            _ => bail!("Unrecognized cancellation response"),
+            _ => Err(Error::CancellationResponse),
         }
     }
 
@@ -461,7 +464,7 @@ impl Daemon {
             .get("dequeued_item")
             .filter(|item| item["content"].is_string())
             .cloned()
-            .context("The message is no longer queued")
+            .ok_or(Error::NotQueued)
     }
 
     pub async fn jobs(&self) -> Result<Value> {
@@ -469,23 +472,21 @@ impl Daemon {
     }
 
     pub async fn local_shell(&self, command: &str, shared_with_agent: bool) -> Result<Value> {
-        ensure!(!command.trim().is_empty(), "Empty shell command");
+        if command.trim().is_empty() {
+            return Err(Error::EmptyCommand);
+        }
         // The response arrives when the foreground command exits, not on admission.
         let response = self
             .request(Method::POST, "/local-shell")
             .json(&json!({ "command": command, "shared_with_agent": shared_with_agent }))
             .send()
             .await
-            .context("Lost the shell response. Check the command's effects before retrying")?;
+            .map_err(Error::ShellResponse)?;
         match response.status() {
-            reqwest::StatusCode::OK => Ok(response.json().await?),
-            reqwest::StatusCode::CONFLICT => {
-                bail!("Wait for the current turn before sharing output")
-            }
-            reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
-                bail!("Shell mode requires a foreground command without a trailing &")
-            }
-            status => bail!("Shell request failed ({status}). Check before retrying"),
+            reqwest::StatusCode::OK => response.json().await.map_err(Error::ShellResponse),
+            reqwest::StatusCode::CONFLICT => Err(Error::TurnBusy),
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY => Err(Error::BackgroundCommand),
+            status => Err(Error::ShellStatus(status)),
         }
     }
 
@@ -510,16 +511,16 @@ impl Daemon {
         limit: Option<u64>,
     ) -> Result<Value> {
         validate_handle(handle)?;
-        ensure!(
-            matches!(channel, "stdout" | "stderr"),
-            "Invalid output channel"
-        );
-        ensure!(
-            offset.is_none_or(|value| value <= u32::MAX as u64),
-            "Invalid output offset"
-        );
+        if !matches!(channel, "stdout" | "stderr") {
+            return Err(Error::InvalidChannel);
+        }
+        if offset.is_some_and(|value| value > u32::MAX as u64) {
+            return Err(Error::OutputOffset);
+        }
         let limit = limit.unwrap_or(32 * 1024);
-        ensure!(limit <= 32 * 1024, "Output limit exceeds 32 KiB");
+        if limit > 32 * 1024 {
+            return Err(Error::OutputLimit);
+        }
         let mut request = self
             .request(Method::GET, &format!("/job/{handle}/output"))
             .query(&[("channel", channel)]);
@@ -537,12 +538,13 @@ impl Daemon {
         limit: Option<u64>,
     ) -> Result<Value> {
         validate_handle(handle)?;
-        ensure!(
-            offset.is_none_or(|value| value <= u32::MAX as u64),
-            "Invalid history offset"
-        );
+        if offset.is_some_and(|value| value > u32::MAX as u64) {
+            return Err(Error::HistoryOffset);
+        }
         let limit = limit.unwrap_or(128);
-        ensure!(limit <= 128, "History limit exceeds 128 items");
+        if limit > 128 {
+            return Err(Error::HistoryLimit);
+        }
         let mut request = self.request(Method::GET, &format!("/subagent/{handle}/history"));
         if let Some(offset) = offset {
             request = request.query(&[("offset", offset)]);
@@ -589,23 +591,28 @@ impl Daemon {
         snapshot: Value,
         policy: ReceiptPolicy,
     ) -> Result<Value> {
-        ensure!(
-            snapshot["version"] == 1,
-            "Unrecognized Polytoken sync protocol"
-        );
+        if snapshot["version"] != 1 {
+            return Err(Error::SyncVersion);
+        }
         let operation = uuid::Uuid::new_v4().to_string();
         let window = &snapshot["operation_window"];
         if !window.is_null() {
-            let epoch = snapshot["daemon_epoch"].as_str().context("Missing epoch")?;
-            let token = window["token"].as_str().context("Missing window token")?;
-            ensure!(window["window_id"].is_string(), "Missing window ID");
-            body["operation_context"] =
-                json!({"daemon_epoch":epoch,"window":token,"operation":operation});
+            let epoch = snapshot["daemon_epoch"]
+                .as_str()
+                .ok_or(Error::MissingEpoch)?;
+            let token = window["token"].as_str().ok_or(Error::MissingWindowToken)?;
+            if !window["window_id"].is_string() {
+                return Err(Error::MissingWindowId);
+            }
+            body.as_object_mut().ok_or(Error::InvalidPayload)?.insert(
+                "operation_context".to_owned(),
+                json!({"daemon_epoch":epoch,"window":token,"operation":operation}),
+            );
         }
-        let unconfirmed = if path == "/prompt" {
-            "Delivery unknown. Check the transcript and queue before resending"
+        let unconfirmed: fn(ReceiptError) -> Error = if path == "/prompt" {
+            Error::DeliveryUnknown
         } else {
-            "Daemon response lost. Check Polytoken before retrying"
+            Error::ResponseLost
         };
         // A lost receipt can only be recovered with the original signed window,
         // epoch, operation ID and payload. Never re-sync or fall back to legacy.
@@ -622,11 +629,10 @@ impl Daemon {
                 Ok(response) => {
                     let status = response.status();
                     if !status.is_success() {
-                        ensure!(
-                            !replay && !status.is_server_error(),
-                            "{unconfirmed} ({status})"
-                        );
-                        bail!("Daemon returned {status}");
+                        if replay || status.is_server_error() {
+                            return Err(unconfirmed(ReceiptError::Status(status)));
+                        }
+                        return Err(Error::HttpStatus(status));
                     }
                     match response.bytes().await {
                         Ok(bytes) => break (status, bytes),
@@ -636,7 +642,7 @@ impl Daemon {
                 Err(error) => error,
             };
             if !recover || replay || error.is_connect() {
-                return Err(error).context(unconfirmed);
+                return Err(unconfirmed(ReceiptError::Transport(error)));
             }
             replay = true;
         };
@@ -644,41 +650,38 @@ impl Daemon {
         if path.starts_with("/interrogative/") && status == 200 && bytes.is_empty() {
             return Ok(Value::Null);
         }
-        let reply: Value = serde_json::from_slice(&bytes).context(unconfirmed)?;
+        let reply: Value = serde_json::from_slice(&bytes)
+            .map_err(|source| unconfirmed(ReceiptError::Decode(source)))?;
         if !window.is_null() {
             let result = &reply["operation_result"];
-            ensure!(
-                result["operation"] == operation
-                    && result["window_id"] == window["window_id"]
-                    && result["daemon_epoch"] == snapshot["daemon_epoch"]
-                    && result["status"] == "completed",
-                "{unconfirmed}: daemon did not confirm operation"
-            );
+            if result["operation"] != operation
+                || result["window_id"] != window["window_id"]
+                || result["daemon_epoch"] != snapshot["daemon_epoch"]
+                || result["status"] != "completed"
+            {
+                return Err(unconfirmed(ReceiptError::Mismatch));
+            }
         }
         Ok(reply)
     }
 
     async fn json(request: reqwest::RequestBuilder) -> Result<Value> {
         let response = request.timeout(Duration::from_secs(15)).send().await?;
-        ensure!(
-            response.status().is_success(),
-            "Daemon returned {}",
-            response.status()
-        );
+        if !response.status().is_success() {
+            return Err(Error::HttpStatus(response.status()));
+        }
         Ok(response.json().await?)
     }
 }
 
 fn validate_handle(handle: &str) -> Result<()> {
-    ensure!(
-        !handle.is_empty()
-            && handle != "."
-            && handle != ".."
-            && handle
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.')),
-        "Invalid job handle"
-    );
+    if matches!(handle, "" | "." | "..")
+        || !handle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'))
+    {
+        return Err(Error::InvalidHandle);
+    }
     Ok(())
 }
 
@@ -692,9 +695,15 @@ mod tests {
             started_id("notice\nsession_id=abc-test port=3325\n").unwrap(),
             "abc-test"
         );
-        assert!(started_id("session_id=abc port=0").is_err());
-        assert!(started_id("session_id=a port=1\nsession_id=b port=2").is_err());
-        assert!(started_id("failed").is_err());
+        assert!(matches!(
+            started_id("session_id=abc port=0"),
+            Err(Error::MissingIdentity)
+        ));
+        assert!(matches!(
+            started_id("session_id=a port=1\nsession_id=b port=2"),
+            Err(Error::AmbiguousIdentity)
+        ));
+        assert!(matches!(started_id("failed"), Err(Error::MissingIdentity)));
     }
 
     #[test]
