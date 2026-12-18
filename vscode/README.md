@@ -55,17 +55,28 @@ Type `/` to browse commands with completion, or use the bottom bar to switch mod
 
 Type `@` to reference files, directories, skills, models, model groups, or subagents (`@skill:`/`@s:`, `@model:`/`@m:`, `@modelgroup:`/`@mg:`, `@subagent:`/`@a:`, with prefix-based search for those and files). With a model highlighted, press `[` or `]` to set the reasoning level.
 
-A few controls and shortcuts, some of which are a bit more tailored to the editor:
+### Session shortcuts
 
-- Press **Enter** to send or **Shift+Enter** for a newline. While a turn is running, **Queue** places your next message below the agent's live output, above the composer. Queued messages appear in italics until processed. **Withdraw** returns the newest one to the composer.
-- Press **Escape** or click **Stop** to interrupt the current turn. A queued message can start immediately. Escape dismisses open menus, search, and dialogs first.
-- Press **Ctrl+Enter** to interrupt and process all queued messages together, in order. If you have a draft, Polytoken queues it last before interrupting. With no draft or queued messages, **Ctrl+Enter** just stops the turn.
-- Press **Ctrl+R** (or `/history`) to search earlier prompts in the session, or press **Up** in an empty composer to step through recent prompts.
-- Press **Ctrl+F** (**Cmd+F** on macOS) to search the open transcript, including collapsed thoughts and tool output. Press **Alt+Up/Down** or drag the position bar on the right to jump between prompts.
-- Click **Ready** or **Working** in the bottom bar (or run `/inspect`) to inspect providers, MCP servers, plugins, language servers, tools, and diagnostics without disturbing your draft. Run `/feedback` to file an extension issue or send feedback to Polytoken (or the author of this extension).
-- With an empty composer, type `!` to run a private shell command in the daemon's shell, or `!!` to share the command and output with the agent on its next turn. **Enter** runs the command as you would expect. It doesn't kick off an agent turn.
-- Click the paperclip, drag and drop files, or paste images to attach up to 16 files (20 MiB total). Images that fit travel inline; larger images, PDFs, and other files are staged privately in the session directory on the workspace host and the agent will read them with `file_read`. We currently do not support audio because Polytoken does not support audio. If you want to talk at your computer like Ed (or, perhaps, regrettably, like xQc), there are apps for that.
-- Hover over a prompt, compaction, context clear, facet switch, or question (or run `/rewind`) to rewind an idle session's history, todos, and flags. Unlike in some harnesses, **this won't undo changes.** This is why you use version control (the author is a particular fan of [Jujutsu VCS](https://jj-vcs.dev/) ), work with agents in contained environments where possible, and make backups.
+| Shortcut | Action |
+| --- | --- |
+| **Enter** | Send a message, or queue it if a turn is running. |
+| **Shift+Enter** | Insert a newline. |
+| **Ctrl+Enter** | Queue your draft, interrupt the turn, and process the queue in order. |
+| **Escape** | Dismiss open menus, search, or dialogs first. Otherwise, stop the turn. |
+| **Ctrl+R** or `/history` | Search earlier prompts in this session. |
+| **Up** in an empty composer | Step through recent prompts. |
+| **Ctrl+F** (**Cmd+F** on macOS) | Search the transcript, including collapsed thoughts and tool output. |
+| **Alt+Up/Down** | Jump between prompts. You can also drag the position bar on the right. |
+
+**Queue and stop.** Queued messages appear in italics below the agent’s live output, above the composer. **Withdraw** returns the newest one to the composer. **Escape** or **Stop** interrupts the turn without sending your draft. Messages already in the queue can start immediately. **Ctrl+Enter** adds your draft last and processes the whole queue together. With no draft or queued messages, it just stops the turn.
+
+**Shell commands.** In an empty composer, type `!` to run a private command in the daemon’s shell, or `!!` to share the command and output with the agent on its next turn. **Enter** runs the command without starting an agent turn.
+
+**Session details.** Click **Ready** or **Working** in the bottom bar (or run `/inspect`) to inspect providers, MCP servers, plugins, language servers, tools, and diagnostics without disturbing your draft. Run `/feedback` to file an extension issue or send feedback to Polytoken (or the author of this extension).
+
+**Attachments.** Click the paperclip, drag and drop files, or paste images to attach up to 16 files (20 MiB total). Images that fit travel inline; larger images, PDFs, and other files are staged privately in the session directory on the workspace host and the agent will read them with `file_read`. We currently do not support audio because Polytoken does not support audio. If you want to talk at your computer like Ed (or, perhaps, regrettably, like xQc), there are apps for that.
+
+**Rewind.** Hover over a prompt, compaction, context clear, facet switch, or question (or run `/rewind`) to rewind an idle session's history, todos, and flags. Unlike in some harnesses, **this won't undo changes.** This is why you use version control (the author is a particular fan of [Jujutsu VCS](https://jj-vcs.dev/)), work with agents in contained environments where possible, and make backups.
 
 ## Reviewing code and plans
 
