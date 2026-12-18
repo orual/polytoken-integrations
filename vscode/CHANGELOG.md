@@ -1,5 +1,12 @@
 # Polytoken for VS Code
 
+## 0.2.0
+
+- See which session edited a line, even after you close the conversation. Hover over the Polytoken label at the end of the line to jump to the tool call, add a review comment, or discuss the code.
+- The editor shows session colours to the left of line numbers. Click a change marker on the right to compare the agent’s edit with your current file. Use the toolbar to jump between edits, filter by session, model, or subagent, or hide markers for the file.
+- The extension automatically indexes saved workspace sessions. Turn off `polytoken.agentAttribution` to disable indexing and hide attribution. **Polytoken: Manage Attribution Index** lets you inspect, rebuild, or clear the index.
+- **Inferred from shell** marks exact line matches from supported shell commands. Click **Possible shell edits** in the status bar to inspect Python or `sed` commands that targeted the file without recording which lines changed.
+
 ## 0.1.6
 
 - Run **Polytoken: Install and Set Up** from the sidebar or Command Palette to install the latest CLI on the workspace host and open `polytoken config ui` in a terminal.
