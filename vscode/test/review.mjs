@@ -130,13 +130,14 @@ test('response notes stay with the originating session and join file notes in on
   const other = { ...target, sessionId: 'other' };
   const quote = 'a formatted selection\n```sh\nls\n```';
   queue.focus(target);
-  queue.addResponse(target, 'row:1', quote, 'Why this?\nWhat about hidden files?');
+  const source = { id: 'row:1', quote };
+  queue.addTranscript(target, source, 'Why this?\nWhat about hidden files?');
   queue.add(thread('a.ts'), excerpt('a.ts', '/one'), 'fix this');
-  queue.addResponse(other, 'row:1', 'different reply', 'not for this session');
+  queue.addTranscript(other, { id: 'row:1', quote: 'different reply' }, 'not for this session');
   const [note] = queue.getChildren(target);
   const item = queue.getTreeItem(note);
   await commands.get(item.command.command)(...item.command.arguments);
-  assert.deepEqual(jumps, [[target, 'row:1', quote]]);
+  assert.deepEqual(jumps, [[target, source]]);
   assert.equal(queue.statusFor(target).count, 2);
   confirm = async () => undefined;
   await queue.submit();
@@ -212,7 +213,7 @@ test('comment plugin links successful replies to the submitted selection across 
   }, async () => true);
   const a = thread('/one/a.ts'), b = thread('/one/b.ts');
   queue.add(a, excerpt('a.ts', '/one'), 'First question');
-  queue.addResponse(target, 'response', 'Earlier reply', 'Why this reply?');
+  queue.addTranscript(target, { id: 'response', quote: 'Earlier reply' }, 'Why this reply?');
   queue.add(b, excerpt('b.ts', '/one'), 'Second question');
   confirm = async (_, options, action) => action;
   await queue.submit(target);

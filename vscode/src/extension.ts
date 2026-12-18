@@ -22,7 +22,7 @@ export function activate(context: vscode.ExtensionContext) {
     (uri, range) => plans.createThread(uri, range));
   const review: ReviewQueue = new ReviewQueue(path => sessions.destination(path), deliver, async target =>
     await panels.get(target.sessionId)?.conversation.supportsCommentReplies() ?? false, anchors,
-    async (session, id, quote) => (await open(session))?.revealResponse(id, quote));
+    async (session, source) => (await open(session))?.revealSource(source));
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
   const plans = new Plans(review);

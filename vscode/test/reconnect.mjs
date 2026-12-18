@@ -78,20 +78,32 @@ test('response comments can only target an assistant message in the receiving ta
   session.snapshot = async () => JSON.stringify({
     sync: {}, state: { flags: [], todos: [] }, turnInFlight: false,
     history: [{ type: 'user', content: 'hello' },
-      { type: 'assistant', blocks: [{ type: 'text', text: 'Try **this** example' }] }],
+      { type: 'assistant', blocks: [{ type: 'text', text: 'Try **this** example' },
+        { type: 'tool_use', id: 'edit', name: 'file_edit_search_replace', input: { path: 'file.ts', old_string: 'before', new_string: 'after' } }] },
+      { type: 'tool_result', call_id: 'edit', content: 'done' }],
   });
   const notes = [];
-  const { webview, messages, conversation } = panel(t, session, { addResponse: (...args) => notes.push(args) });
+  const { webview, messages, conversation } = panel(t, session, { addTranscript: (...args) => notes.push(args) });
   webview.receive({ type: 'ready' });
   await tick();
-  const [user, assistant] = messages.find(m => m.type === 'snapshot').session.messages;
+  const [user, assistant, tool] = messages.find(m => m.type === 'snapshot').session.messages;
   for (const id of [user.id, 'missing', assistant.id]) {
-    webview.receive({ type: 'commentResponse', id, quote: 'this example', comment: 'Why?', sessionId: 'other' });
+    webview.receive({ type: 'commentTranscript', source: { id, quote: 'this example' }, comment: 'Why?', sessionId: 'other' });
   }
   await tick();
-  assert.deepEqual(notes, [[{ projectPath: '/project', sessionId: session.id }, assistant.id, 'this example', 'Why?']]);
-  conversation.revealResponse(assistant.id, 'this example');
+  const response = { id: assistant.id, quote: 'this example' };
+  assert.deepEqual(notes, [[{ projectPath: '/project', sessionId: session.id }, response, 'Why?']]);
+  conversation.revealSource(response);
   assert.deepEqual(messages.at(-1), { type: 'revealMessage', id: assistant.id, query: 'this example' });
+  const removed = { id: tool.id, quote: 'before', diff: { file: 0, index: 0, kind: 'removed', path: 'file.ts' } };
+  for (const source of [removed, { ...removed, quote: 'stale' }, { ...removed, diff: { ...removed.diff, index: 1 } }]) {
+    webview.receive({ type: 'commentTranscript', source, comment: 'Keep this' });
+  }
+  await tick();
+  assert.equal(notes.length, 2);
+  assert.deepEqual(notes[1][1], removed);
+  conversation.revealSource(removed);
+  assert.deepEqual(messages.at(-1), { type: 'revealMessage', id: tool.id, query: 'before', diffRow: '0:0' });
 });
 
 test('input notifications follow new pending requests, not refreshes or reconnects', async t => {

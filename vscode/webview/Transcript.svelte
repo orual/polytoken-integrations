@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
+  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote } from "../src/protocol";
+  import { diffQuote } from "../src/diff";
   import { SvelteMap } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
   import { visible } from "./highlight";
@@ -9,11 +10,11 @@
   import Diff from "./Diff.svelte";
   import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
-  import ResponseComment from "./ResponseComment.svelte";
+  import TranscriptComment from "./TranscriptComment.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
     previews, previewAttachment, openAttachment, comment, searching = false, folds = new SvelteMap<string, boolean>() }: {
-    comment?: (id: string, quote: string, comment: string) => void;
+    comment?: (source: TranscriptQuote, comment: string) => void;
     folds?: Map<string, boolean>;
     searching?: boolean;
     previews?: Record<string, string>;
@@ -53,7 +54,7 @@
   const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   let viewer: HTMLDialogElement;
   let transcript = $state<HTMLElement>();
-  let review = $state<ResponseComment>();
+  let review = $state<TranscriptComment>();
   let selected = $state<{ src: string; name: string }>();
   function showImage(src: string, name: string) {
     selected = { src, name };
@@ -148,7 +149,11 @@
           {@render rewindButton(message)}
         </summary>
         {#if message.diff}
-          <Diff diff={message.diff} {openFile} />
+          {@const diff = message.diff}
+          <Diff {diff} {openFile} comment={comment ? (file, index) => {
+            const source = diffQuote(diff, file, index);
+            if (source) void review?.open({ id: message.id, ...source });
+          } : undefined} />
         {:else if folds.get(message.id) || searching}
           <div class="tool-detail">
             {#each message.input as field}
@@ -249,7 +254,7 @@
         {/if}
         {#if comment && message.kind === "assistant" && text}
           <button class="comment" title="Comment on response" aria-label="Comment on response"
-            onmousedown={event => event.preventDefault()} onclick={() => review?.open(message.id, text)}>
+            onmousedown={event => event.preventDefault()} onclick={() => review?.open({ id: message.id, quote: text })}>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true">
               <path d="M2 2h12v9H8l-4 3v-3H2zM5 5h6M5 8h4" />
             </svg>
@@ -272,7 +277,7 @@
 </div>
 
 {#if comment && transcript}
-  <ResponseComment bind:this={review} {transcript} add={comment} />
+  <TranscriptComment bind:this={review} {transcript} add={comment} />
 {/if}
 
 <style>

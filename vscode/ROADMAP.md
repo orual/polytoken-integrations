@@ -12,7 +12,7 @@ comments on responses, diffs, plans, and files into one review.
   collapsed, including manual overrides of automatic folding.
 - [x] Comment on any text selection in an assistant response. Include the
   selected passage when sending the review.
-- [ ] Comment on inline diffs, including deleted lines. Preserve which side
+- [x] Comment on inline diffs, including deleted lines. Preserve which side
   of the diff the reviewer selected.
 - [ ] Restore unsent review notes after a window reload without submitting them.
 - [ ] Reply from existing VS Code editor comment threads.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { transcript } from '../dist/protocol.js';
-import { previewDiff, patchDiff } from '../dist/diff.js';
+import { diffQuote, diffLabel, previewDiff, patchDiff } from '../dist/diff.js';
 
 const preview = {
   summary: 'edited', old_path: 'a.ts', new_path: 'a.ts', omitted_line_count: 3,
@@ -22,6 +22,11 @@ test('native preview numbers each side across hunks and reports truncation', () 
     { kind: 'added', text: 'new', newLine: 9 },
   ]);
   assert.equal(diff.files[0].lines[5].newLine, 23);
+  assert.equal(diffQuote(diff, 0, 0), undefined);
+  const removed = diffQuote(diff, 0, 2);
+  assert.equal(removed.quote, 'old');
+  assert.match(diffLabel(removed.diff), /a\.ts .*removed.*6/);
+  assert.match(diffLabel(diffQuote(diff, 0, 3).diff), /a\.ts .*added.*9/);
   assert.ok(diff.note);
   assert.equal(previewDiff({ ...preview, lines: [{ mystery: 'x' }] }, 'file_write'), undefined);
 });
@@ -41,6 +46,7 @@ test('patch input retains multiple files and never invents line numbers', () => 
   assert.deepEqual(diff.files.map(f => f.path), ['a', 'b']);
   assert.deepEqual(diff.files[0].lines[1], { kind: 'removed', text: 'old' });
   assert.equal(diff.files[1].lines[0].text, 'hello');
+  assert.equal(diffQuote(diff, 1, 0).diff.line, undefined);
 });
 
 test('history projection prefers native previews and preserves failed edit results', () => {

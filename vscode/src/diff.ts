@@ -13,6 +13,31 @@ export interface DiffView {
   tooltip?: string;
 }
 
+export interface DiffAnchor {
+  file: number;
+  index: number;
+  path: string;
+  kind: "added" | "removed" | "context";
+  line?: number;
+}
+
+export function diffQuote(view: DiffView, file: number, index: number) {
+  if (!Number.isSafeInteger(file) || !Number.isSafeInteger(index)) return;
+  const entry = view.files[file];
+  const row = entry?.lines[index];
+  if (!row || row.kind === "hunk") return;
+  const line = row.kind === "removed" ? row.oldLine : row.newLine;
+  const diff: DiffAnchor = { file, index, path: entry.path, kind: row.kind };
+  if (line !== undefined) diff.line = line;
+  return { quote: row.text, diff };
+}
+
+export function diffLabel(diff: DiffAnchor) {
+  const side = diff.kind === "removed" ? "original" : "updated";
+  const location = diff.line === undefined ? diff.kind : `${diff.kind}, ${side} line ${diff.line}`;
+  return `${diff.path} (${location})`;
+}
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const uint = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;

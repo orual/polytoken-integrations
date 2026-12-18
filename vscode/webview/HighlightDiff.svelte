@@ -2,7 +2,9 @@
   import type { DiffFile } from "../src/diff";
   import { requestHighlight, segments, visible, type HighlightRange } from "./highlight";
 
-  let { file }: { file: DiffFile } = $props();
+  let { file, fileIndex, comment }: {
+    file: DiffFile; fileIndex: number; comment?: (index: number) => void;
+  } = $props();
   let active = $state(false);
   let oldRanges = $state<HighlightRange[]>([]);
   let newRanges = $state<HighlightRange[]>([]);
@@ -46,7 +48,11 @@
     {#if line.kind === "hunk"}
       <div class="hunk">{line.text}</div>
     {:else}
-      <div class="line" class:added={line.kind === "added"} class:removed={line.kind === "removed"}>
+      <div class="line" data-diff-row="{fileIndex}:{index}" class:added={line.kind === "added"} class:removed={line.kind === "removed"}>
+        {#if comment}
+          <button class="comment" title="Comment on this line" aria-label={`Comment on ${line.kind} line ${line.newLine ?? line.oldLine ?? ""}`}
+            onclick={() => comment?.(index)}>+</button>
+        {/if}
         <span class="number" title={line.kind === "removed" ? "Original line" : "Updated line"}>{line.newLine ?? line.oldLine ?? ""}</span>
         <span class="sign">{line.kind === "added" ? "+" : line.kind === "removed" ? "−" : " "}</span>
         <span class="text">{#each segments(line.text, line.kind === "removed" ? oldRanges : newRanges, (line.kind === "removed" ? sides.offsets[index].old : sides.offsets[index].new) ?? 0) as part}<span class={`syntax-${part.kind}`}>{part.text}</span>{/each}</span>
@@ -58,6 +64,12 @@
 <style>
   .lines { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
   .line { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+  .comment {
+    position: sticky; left: 0; border: 0; padding: 0; border-radius: 3px; font-weight: bold;
+    background: var(--vscode-button-background, #0078d4); color: var(--vscode-button-foreground, white);
+    opacity: 0;
+  }
+  .line:hover .comment, .comment:focus-visible { opacity: 1; }
   .added { background: var(--vscode-diffEditor-insertedLineBackground, #2ea04326); }
   .removed { background: var(--vscode-diffEditor-removedLineBackground, #f8514926); }
   .number { font-variant-numeric: tabular-nums; text-align: right; padding-inline: 1ch .5ch; color: var(--vscode-editorLineNumber-foreground, #888); user-select: none; }

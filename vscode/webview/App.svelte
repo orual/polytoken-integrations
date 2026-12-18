@@ -285,6 +285,14 @@
           const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
           if (!row) return;
           if (row instanceof HTMLDetailsElement) row.open = true;
+          if (message.diffRow) {
+            const line = row.querySelector<HTMLElement>(`[data-diff-row="${CSS.escape(message.diffRow)}"]`);
+            if (line) {
+              line.scrollIntoView({ block: "center" });
+              line.animate([{ outline: "2px solid var(--vscode-focusBorder, #007fd4)" }, { outline: "2px solid transparent" }], 2200);
+              return;
+            }
+          }
           const [match] = findRanges(row, message.query);
           if (match) revealMatch(match, transcript);
           else row.scrollIntoView({ block: "center" });
@@ -583,7 +591,7 @@
             <Transcript messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
-              comment={(id, quote, comment) => vscode.postMessage({ type: "commentResponse", id, quote, comment })}
+              comment={(source, comment) => vscode.postMessage({ type: "commentTranscript", source, comment })}
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />

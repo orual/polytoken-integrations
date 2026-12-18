@@ -6,7 +6,7 @@ import type { Pending } from "./permissions";
 import type { Excerpt } from "./selection";
 import type { Settings } from "./commands";
 import type { RewindPoint as NativeRewindPoint } from "../native";
-import { inputDiff, patchDiff, previewDiff, type DiffView } from "./diff";
+import { inputDiff, patchDiff, previewDiff, type DiffAnchor, type DiffView } from "./diff";
 
 export type SessionStatus = "connecting" | "idle" | "busy" | "disconnected";
 
@@ -133,8 +133,10 @@ export function restoreSnapshot(message: SnapshotMessage, previous: SessionSnaps
   return { ...session, messages };
 }
 
+export interface TranscriptQuote { id: string; quote: string; diff?: DiffAnchor }
+
 export type HostMessage =
-  | { type: "revealMessage"; id: string; query: string }
+  | { type: "revealMessage"; id: string; query: string; diffRow?: string }
   | { type: "draftRecovery"; key?: string }
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
   | { type: "reportResult"; message: string }
@@ -179,7 +181,7 @@ export type WebviewMessage =
   | { type: "searchFiles"; query: string }
   | { type: "rewind"; messageId: string; revision: string }
   | { type: "sendNotes" }
-  | { type: "commentResponse"; id: string; quote: string; comment: string }
+  | { type: "commentTranscript"; source: TranscriptQuote; comment: string }
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
@@ -225,7 +227,8 @@ function entry(value: unknown): value is TranscriptEntry {
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
   if (!record(value)) return null;
   if (value.type === "revealMessage" && typeof value.id === "string" && typeof value.query === "string") {
-    return { type: "revealMessage", id: value.id, query: value.query };
+    return { type: "revealMessage", id: value.id, query: value.query,
+      ...(typeof value.diffRow === "string" && { diffRow: value.diffRow }) };
   }
   if (value.type === "draftRecovery" && optionalString(value.key)) {
     return { type: "draftRecovery", key: value.key as string | undefined };

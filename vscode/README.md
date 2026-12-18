@@ -88,7 +88,9 @@ Your draft stays visible at the bottom while you scroll back through the convers
 
 Select text in an agent response, including a passage of formatted text or code, and click **Comment**. To comment on the whole response, hover over it and click the speech bubble. Write your note and choose **Add to review** (Ctrl+Enter or Cmd+Enter).
 
-Response notes join file notes under **Pending Review** in that session. Click a note to jump back to its source. **Send notes** previews the quotes and comments together before you send them. You don’t need the comment plugin for this.
+In an inline diff, hover over an added, removed, or unchanged line and click **+** in the gutter. The note quotes the preview and uses the original line number for deletions or the updated number for additions, when available.
+
+Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. **Send notes** previews the quotes and comments together before you send them. You don’t need the comment plugin for this.
 
 Select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+K Ctrl+Alt+P` / `Cmd+K Cmd+Option+P`) to send it with instructions to a session. Under **More Polytoken Actions**, you can also:
 
