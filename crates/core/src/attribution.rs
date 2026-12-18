@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
+mod saved;
+pub use saved::index_saved;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
@@ -50,6 +53,18 @@ pub fn replace(
     edits: &[Edit],
 ) -> Result<()> {
     let mut conn = Connection::open(db)?;
+    let tx = begin(&mut conn)?;
+    write(&tx, project, session, title, author, edits)?;
+    // A live projection supersedes any cached archive scan.
+    tx.execute(
+        "DELETE FROM saved_attribution WHERE project=? AND session=?",
+        (project, session),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn begin(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
     // Reserve the writer before inspecting the schema. Two deferred transactions
     // upgrading read locks to writes can fail immediately instead of waiting.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -60,11 +75,26 @@ pub fn replace(
            fingerprints BLOB NOT NULL
          );
          CREATE INDEX IF NOT EXISTS by_session ON edits(project, session);
-         CREATE INDEX IF NOT EXISTS by_file ON edits(path);",
+         CREATE INDEX IF NOT EXISTS by_file ON edits(path);
+         CREATE TABLE IF NOT EXISTS saved_attribution (
+           project TEXT NOT NULL, session TEXT NOT NULL, stamp TEXT NOT NULL,
+           PRIMARY KEY (project, session)
+         ) WITHOUT ROWID;",
     )?;
     if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
         tx.execute_batch("ALTER TABLE edits ADD COLUMN worker TEXT; PRAGMA user_version=1;")?;
     }
+    Ok(tx)
+}
+
+fn write(
+    tx: &rusqlite::Transaction<'_>,
+    project: &str,
+    session: &str,
+    title: &str,
+    author: &Author,
+    edits: &[Edit],
+) -> Result<()> {
     let worker = match author {
         Author::Parent(handles) => {
             tx.execute(
@@ -113,7 +143,6 @@ pub fn replace(
             }
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -152,13 +181,10 @@ pub fn lookup(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
                     .or_insert(Some(i));
             }
         }
-        let hashes = row.get_ref(6)?.as_blob()?;
-        ensure!(
-            hashes.len() % 32 == 0,
-            "Invalid attribution fingerprint data"
-        );
+        let (hashes, remainder) = row.get_ref(6)?.as_blob()?.as_chunks::<32>();
+        ensure!(remainder.is_empty(), "Invalid attribution fingerprint data");
         let mut lines: Vec<_> = hashes
-            .chunks_exact(32)
+            .iter()
             .filter_map(|hash| positions.get(hash).copied().flatten())
             .collect();
         lines.sort_unstable();

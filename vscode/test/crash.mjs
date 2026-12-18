@@ -449,7 +449,20 @@ if (process.argv[2] === '--host') {
       assert.equal(JSON.parse(await other.settings()).model.value, 'second');
       const current = JSON.parse(await other.snapshot());
       assert.ok(current.history.some(item => item.type === 'user' && item.prompt_id === id));
+      const indexPath = path.join(process.argv[4], 'attribution.sqlite');
+      const indexSaved = () => native.indexSavedEdits(indexPath, path.dirname(before.state.session_dir),
+        process.argv[4], other.id, 'Saved fixture');
+      const matches = async file => JSON.parse(await native.matchEdits(indexPath, file, await readFile(file, 'utf8')));
+      const parentFile = path.resolve(process.argv[4], '../approval.txt');
+      const workerFile = path.join(process.argv[4], 'nested', 'worker.txt');
+      assert.equal(await indexSaved(), true);
+      assert.equal((await matches(parentFile))[0]?.callId, 'call_file_write');
+      assert.equal((await matches(workerFile))[0]?.worker, 'critic:review');
+      assert.equal(await indexSaved(), false);
       await other.rewind(point, current.historyRevision);
+      assert.equal(await indexSaved(), true);
+      assert.deepEqual(await matches(parentFile), []);
+      assert.deepEqual(await matches(workerFile), []);
       const rewound = JSON.parse(await other.snapshot());
       const restoredSettings = JSON.parse(await other.settings());
       assert.equal(restoredSettings.model.value, 'mocktest');
@@ -609,6 +622,7 @@ if (process.argv[2] === '--host') {
       const closed = [];
       await sessions.stop(ref, id => closed.push(id));
       assert.deepEqual(closed, [other.id]);
+      await indexSaved();
       await assert.rejects(native.reconnectSession(ref.projectPath, other.id), /not running/);
       assert.equal(await activity(), undefined);
       confirm = false;

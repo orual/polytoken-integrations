@@ -25,7 +25,7 @@
           "type": "boolean",
           "scope": "application",
           "default": true,
-          "description": "Highlight lines edited by Polytoken sessions and show matching sessions for the current line or selection."
+          "description": "Index edits from saved workspace sessions in the background and show attribution for the current line or selection."
         },
         "polytoken.completionNotifications": {
           "type": "string",

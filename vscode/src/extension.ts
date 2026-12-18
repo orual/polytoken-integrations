@@ -42,6 +42,7 @@ export async function activate(context: vscode.ExtensionContext) {
   const attribution = new Attribution(context.globalStorageUri.fsPath, open,
     (document, range, target) => plans.annotate({ document, range, target }),
     id => panels.get(id)?.conversation);
+  attribution.watchHistory(sessions);
   const viewType = "polytoken.session";
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
   let shuttingDown = false;

@@ -15,6 +15,11 @@ export interface SearchHit {
 
 const limit = 100;
 
+export function sessionDirectory() {
+  const data = process.env.POLYTOKEN_DATA_PATH || join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "polytoken");
+  return join(data, "sessions-v1");
+}
+
 function preview(text: string, query: string) {
   const match = text.toLowerCase().indexOf(query);
   if (match < 0) return;
@@ -70,8 +75,7 @@ async function* conversation(entry: Entry, query: string, directory: string, sig
 }
 
 export async function searchSessions(entries: Entry[], text: string, signal: AbortSignal) {
-  const data = process.env.POLYTOKEN_DATA_PATH || join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "polytoken");
-  const directory = join(data, "sessions-v1");
+  const directory = sessionDirectory();
   const query = text.trim().toLowerCase();
   const hits: SearchHit[] = [];
   let skipped = 0;

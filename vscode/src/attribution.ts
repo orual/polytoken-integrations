@@ -8,7 +8,8 @@ import { excerpt } from "./selection";
 import { AttributionDiff, attributionBase } from "./attributionDiff";
 import type { DiffView } from "./diff";
 import type { Conversation } from "./conversation";
-import { native, type SessionRef } from "./sessions";
+import { native, type SessionRef, type Sessions } from "./sessions";
+import { sessionDirectory } from "./sessionSearch";
 
 interface AuthorIndex {
   digest: string;
@@ -98,6 +99,9 @@ export class Attribution implements vscode.Disposable {
   private hoverId = 0;
   private hoverRange?: vscode.Range;
   private timer?: NodeJS.Timeout;
+  private scanTimer?: NodeJS.Timeout;
+  private scanning = false;
+  private rescan = false;
   private writes = Promise.resolve();
   private readonly indexed = new Map<string, Map<string | undefined, AuthorIndex>>();
   private scm?: AttributionDiff;
@@ -151,6 +155,56 @@ export class Attribution implements vscode.Disposable {
   }
 
   get enabled() { return enabled(); }
+
+  watchHistory(sessions: Sessions) {
+    const schedule = () => {
+      clearTimeout(this.scanTimer);
+      if (this.disposed || !enabled()) return;
+      this.scanTimer = setTimeout(() => void this.scan(sessions), 500);
+    };
+    this.subscriptions.push(
+      sessions.onDidChangeTreeData(schedule),
+      vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration("polytoken.agentAttribution")) schedule();
+      }),
+    );
+    schedule();
+  }
+
+  private async scan(sessions: Sessions) {
+    if (this.scanning) {
+      this.rescan = true;
+      return;
+    }
+    this.scanning = true;
+    let changed = false;
+    try {
+      if (!await native.cliPath()) return;
+      const directory = sessionDirectory();
+      await mkdir(this.storage, { recursive: true, mode: 0o700 });
+      do {
+        this.rescan = false;
+        // The sidebar's “all sessions” mode is not permission to read other projects.
+        const entries = await sessions.getChildren(false);
+        for (const { projectPath, sessionId, label } of entries) {
+          if (this.disposed || !enabled()) return;
+          // Enqueue one session at a time so live writes can run between scans.
+          this.writes = this.writes.then(async () => {
+            if (this.disposed || !enabled() || !sessions.inWorkspace(projectPath) || this.current(sessionId)) return;
+            if (await native.indexSavedEdits(this.db, directory, projectPath, sessionId, label)) changed = true;
+          }).catch(error => {
+            console.warn(`Polytoken: could not index saved session ${sessionId}`, error);
+          });
+          await this.writes;
+        }
+      } while (this.rescan);
+    } catch (error) {
+      console.warn("Polytoken: could not list saved sessions for attribution", error);
+    } finally {
+      this.scanning = false;
+      if (changed) this.refresh();
+    }
+  }
 
   forget(project: string, sessionId: string) {
     this.indexed.delete(JSON.stringify([project, sessionId]));
@@ -411,6 +465,7 @@ export class Attribution implements vscode.Disposable {
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this.scanTimer);
     this.clearDiff();
     this.generation++;
     clearTimeout(this.timer);

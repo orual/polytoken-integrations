@@ -120,7 +120,9 @@ Polytoken reconstructs the comparison from matching edits in open sessions, leav
 
 For context, jump to the preceding agent message or tool call in the same turn. For subagent edits, **Subagent prompt** takes you to the call that assigned the work. When the session is open, the hover can also show the assignment and link to the **Current plan**, which may have changed since the edit.
 
-The extension indexes the sessions you open on the workspace host and matches as exactly as possible at a line level, including retrospectively as best it can. It cannot track subsequent edits made elsewhere and currently requires that you open a session to index it.
+The extension indexes saved sessions for the open workspace in the background, including subagent edits. It reads saved tool results on the workspace host without opening tabs or starting daemons. Use **Refresh Sessions** to pick up edits from other clients. Showing all sessions in the sidebar doesn’t expand the background scan to other projects.
+
+The local index stores line fingerprints and edit metadata, not the code itself. Attribution needs an exact, unique line match, so later edits and repeated lines can leave gaps. Turn off `polytoken.agentAttribution` to stop indexing and hide attribution.
 
 ## Persistence
 
@@ -144,7 +146,7 @@ Polytoken can still lose messages in its queue if the daemon exits, though the d
 | `polytoken.workspaceFocus` | `follow` | How Explorer follows the focused agent's directory (`follow`, `suggest`, or `off`). |
 | `polytoken.fileComments` | `true` | Show the Polytoken comment gutter in ordinary text editors. |
 | `polytoken.multilinePlanComments` | `true` | Use VS Code's inline discussion editor for multiline plan notes. |
-| `polytoken.agentAttribution` | `true` | Index opened sessions and show matching Polytoken edits in the gutter and hover. |
+| `polytoken.agentAttribution` | `true` | Index saved workspace sessions and show matching Polytoken edits in the gutter and hover. |
 | `polytoken.githubAvatar` | `true` | Load your public GitHub avatar when one GitHub account is signed in to VS Code. |
 
 Set each notification independently to `background` (another tab is active or VS Code is unfocused), `always`, or `off`.

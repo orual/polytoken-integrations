@@ -24,7 +24,7 @@ comments on responses, diffs, plans, and files into one review.
 
 ## Attribution
 
-- [ ] Index saved sessions in the background without opening tabs or starting daemons.
+- [x] Index saved sessions in the background without opening tabs or starting daemons.
 - [x] Show session IDs and edit metadata on the cursor-line annotation.
 - [x] Link to nearby agent context, subagent assignments, and the current plan.
 - [x] Try VS Code’s SCM gutter for inline edit previews and review actions.

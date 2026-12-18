@@ -38,6 +38,28 @@ pub async fn index_edits(
 }
 
 #[napi]
+pub async fn index_saved_edits(
+    db: String,
+    root: String,
+    project: String,
+    session: String,
+    title: String,
+) -> Result<bool> {
+    tokio::task::spawn_blocking(move || {
+        polytoken_core::attribution::index_saved(
+            Path::new(&db),
+            Path::new(&root),
+            &project,
+            &session,
+            &title,
+        )
+        .map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
 pub async fn match_edits(db: String, path: String, document: String) -> Result<String> {
     tokio::task::spawn_blocking(move || {
         let hits = polytoken_core::attribution::lookup(Path::new(&db), &path, &document)
