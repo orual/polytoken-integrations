@@ -16,7 +16,7 @@ export function savedPosition(value: unknown): ReadingPosition | undefined {
 
 // Rows above the reader can change height while the webview is gone. Find
 // the first visible row without measuring the whole history on every scroll.
-export function readingPosition(viewport: HTMLElement): ReadingPosition {
+export function readingPosition(viewport: HTMLElement): ReadingPosition & { page?: number } {
   const top = viewport.scrollTop;
   const rows = viewport.querySelector(".messages")?.children;
   if (!rows) return { top };
@@ -29,6 +29,16 @@ export function readingPosition(viewport: HTMLElement): ReadingPosition {
     else end = mid;
   }
   const row = rows[start];
+  const page = row?.getAttribute("data-page");
+  if (page != null) {
+    // At a page boundary keep the real row below the estimate stationary.
+    const next = row.nextElementSibling;
+    const id = next?.getAttribute("data-message-id");
+    if (next && id && next.getBoundingClientRect().top < edge + viewport.clientHeight) {
+      return { top, page: Number(page), id, offset: edge - next.getBoundingClientRect().top };
+    }
+    return { top, page: Number(page), offset: edge - row.getBoundingClientRect().top };
+  }
   const id = row?.getAttribute("data-message-id");
   return id ? { top, id, offset: edge - row.getBoundingClientRect().top } : { top };
 }

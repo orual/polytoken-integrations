@@ -2,7 +2,9 @@
   import { tick, untrack } from "svelte";
   import { findRanges, revealMatch } from "./transcriptFind";
 
-  let { viewport, away, pause, bottom, visible = $bindable(false) }: {
+  let { viewport, away, pause, bottom, expandHistory, promptInHistory, visible = $bindable(false) }: {
+    expandHistory: () => void;
+    promptInHistory: (page: number, direction: number) => HTMLElement | undefined;
     viewport: HTMLElement;
     visible: boolean;
     away: boolean;
@@ -63,19 +65,24 @@
   }
 
   function jump(direction: number) {
-    const prompts = [...viewport.querySelectorAll<HTMLElement>(".messages > .user")];
-    if (direction < 0) prompts.reverse();
     const top = viewport.getBoundingClientRect().top;
-    const target = prompts.find(p => direction * (p.getBoundingClientRect().top - top) > 6);
-    if (target) {
+    const prompts = [...viewport.querySelectorAll<HTMLElement>(".messages > :is(.user, [data-page])")];
+    if (direction < 0) prompts.reverse();
+    for (const prompt of prompts) {
+      if (direction * (prompt.getBoundingClientRect().top - top) <= 6) continue;
+      const target = prompt.dataset.page === undefined ? prompt : promptInHistory(Number(prompt.dataset.page), direction);
+      if (!target) break;
       pause();
       target.scrollIntoView({ block: "start" });
-    } else if (direction > 0) bottom();
+      return;
+    }
+    if (direction > 0) bottom();
   }
 
   function keydown(event: KeyboardEvent) {
     if (viewport.closest("[inert]") || viewport.querySelector("dialog[open]") || event.isComposing || event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+      expandHistory();
       if (!visible) previousFocus = document.activeElement as HTMLElement | null;
       const selection = window.getSelection();
       if (selection?.anchorNode && viewport.contains(selection.anchorNode) && !selection.isCollapsed) {

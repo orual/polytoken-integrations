@@ -63,6 +63,8 @@ Type `@` to reference files, directories, skills, models, model groups, or subag
 
 Your draft stays visible at the bottom while you scroll back through the conversation. Switch tabs and come back to the same spot, with the same thoughts, tool calls, and edits expanded. Click **↓** to jump back to the latest output and follow along again.
 
+Long conversations open at the latest messages or your saved reading position. Older messages render as you scroll. The scrollbar estimates their height until then. Opening **Find** renders the full transcript, so the first search can take longer.
+
 | Shortcut | Action |
 | --- | --- |
 | **Enter** | Send a message, or queue it if a turn is running. |

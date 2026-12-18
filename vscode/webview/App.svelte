@@ -131,6 +131,7 @@
   let pending = $state<Pending>({ permissions: [], decisions: [], needsTui: false });
   let thread: HTMLElement;
   let transcript: HTMLElement = $state()!;
+  let historyView = $state<Transcript>();
   let searching = $state(false);
   let follow = $state(!initialReading);
   let viewportHeight = $state(0);
@@ -285,7 +286,9 @@
       if (!message) return;
       if (message.type === "revealMessage") {
         follow = false;
-        void tick().then(() => {
+        void tick().then(async () => {
+          historyView?.includeMessage(message.id);
+          await tick();
           const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
           if (!row) return;
           for (let parent: HTMLElement | null = row; parent && parent !== transcript; parent = parent.parentElement) {
@@ -590,7 +593,11 @@
         <div class="transcript" bind:this={transcript} bind:clientHeight={viewportHeight} onscroll={() => {
           scrollTop = transcript.scrollTop;
           follow = transcript.scrollHeight - scrollTop - transcript.clientHeight <= 2;
-          if (!follow && session) reading = readingPosition(transcript);
+          if (!follow && session) {
+            const position = readingPosition(transcript);
+            if (position.page !== undefined) historyView?.expandHistory(position.page);
+            reading = position.page === undefined ? position : readingPosition(transcript);
+          }
         }}>
           <div class="thread-content" bind:clientHeight={contentHeight}>
           {#if !session}
@@ -599,7 +606,8 @@
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
             {@const revision = session.historyRevision}
-            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
+            <Transcript bind:this={historyView} paged initialId={initialReading?.id}
+              messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               comment={(source, comment) => vscode.postMessage({ type: "commentTranscript", source, comment })}
@@ -649,6 +657,8 @@
         </div>
         {#if session && !firstMessage && transcript}
           <Navigation viewport={transcript} bind:visible={searching} away={!follow && overflow > 0} pause={() => follow = false}
+            expandHistory={() => historyView?.expandHistory()}
+            promptInHistory={(page, direction) => historyView?.promptInHistory(page, direction)}
             bottom={() => { follow = true; transcript.scrollTop = transcript.scrollHeight; }} />
         {/if}
         {#if session && session.messages.length && overflow > 0 && ticks >= 2}

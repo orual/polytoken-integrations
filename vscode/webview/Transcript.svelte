@@ -2,6 +2,9 @@
   import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote, ReviewComment, DiscussionAction } from "../src/protocol";
   import { diffQuote } from "../src/diff";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import { flushSync, untrack } from "svelte";
+  import { estimatedRowHeight, historyRows, pageSize, pageStart, promptBeyond, recentStart } from "./history";
+  import { readingPosition, restoreReading } from "./reading";
   import { modelIcons } from "./modelIcons";
   import { visible } from "./highlight";
   import { toolText } from "./toolText";
@@ -15,7 +18,9 @@
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
     previews, previewAttachment, openAttachment, comment, comments = [], submitting, updateComment, discuss,
-    searching = false, folds = new SvelteMap<string, boolean>() }: {
+    searching = false, paged = false, initialId, folds = new SvelteMap<string, boolean>() }: {
+    paged?: boolean;
+    initialId?: string;
     comments?: ReviewComment[];
     discuss?: (action: DiscussionAction) => void;
     submitting?: boolean;
@@ -46,14 +51,53 @@
     mounted.add(key);
     return () => { mounted.delete(key); };
   }
-  const visibleMessages = $derived(mounted.size ? messages.filter(row =>
-    (row.kind !== "assistant" && row.kind !== "user") || !row.replyTo ||
-    !mounted.has(row.replyTo.id) || byMessage.has(row.id)) : messages);
-  const recentFrom = $derived(recentToolsStart(visibleMessages));
+  function inlineReply(row: TranscriptEntry) {
+    return (row.kind === "assistant" || row.kind === "user") && row.replyTo &&
+      mounted.has(row.replyTo.id) && !byMessage.has(row.id);
+  }
+  let tail = $state(untrack(() => paged ? recentStart(messages.length) : 0));
+  const loaded = new SvelteSet<number>();
+  const rendered = $derived(historyRows(messages, tail, loaded).filter(row => !row.message || !inlineReply(row.message)));
+
+  export function includeMessage(id: string) {
+    if (!tail) return;
+    const index = messages.findIndex(row => row.id === id);
+    if (index >= 0) loaded.add(pageStart(index));
+  }
+  untrack(() => { if (initialId) includeMessage(initialId); });
+
+  export function promptInHistory(page: number, direction: number) {
+    const index = promptBeyond(messages, page, direction, inlineReply);
+    if (index === undefined) return;
+    expandHistory(pageStart(index));
+    return transcript?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messages[index].id)}"]`) ?? undefined;
+  }
+
+  // Keep the same row under the reader when estimates above it become
+  // measured heights. A scrollbar jump can land inside an unloaded page.
+  export function expandHistory(start?: number) {
+    const viewport = transcript?.closest<HTMLElement>(".transcript");
+    if (!viewport || !tail || (start !== undefined && loaded.has(start))) return;
+    const position = readingPosition(viewport);
+    const page = position.page;
+    if (page !== undefined && !position.id) {
+      const within = Math.max(0, Math.floor((position.offset ?? 0) / estimatedRowHeight));
+      position.id = messages[page + within]?.id;
+      position.offset = 0;
+    }
+    flushSync(() => {
+      if (page !== undefined) loaded.add(page);
+      if (start === undefined) tail = 0;
+      else loaded.add(start);
+    });
+    restoreReading(viewport, position);
+  }
+
+  const recentFrom = $derived(recentToolsStart(messages));
   const avatarRows = $derived.by(() => {
     const rows = new Set<number>();
     let previous: number | undefined;
-    for (const [index, message] of [...visibleMessages, ...streaming].entries()) {
+    function visit(message: TranscriptEntry | StreamPart, index: number) {
       if (message.kind === "user") {
         previous = undefined;
       } else if (message.kind === "assistant" || message.kind === "text") {
@@ -65,6 +109,8 @@
         previous = index;
       }
     }
+    for (const row of rendered) if (row.message) visit(row.message, row.index);
+    streaming.forEach((part, i) => visit(part, messages.length + i));
     return rows;
   });
   const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -104,6 +150,8 @@
 
 {#snippet replyLink(reply: { id: string; row: string; quote: string })}
   <button class="reply-link" title="Go to comment" onclick={() => {
+    const source = comments.find(note => note.key === reply.id)?.source;
+    flushSync(() => includeMessage(source?.id ?? reply.row));
     const target = transcript?.querySelector(`[data-discussion="${CSS.escape(reply.id)}"]`) ??
       transcript?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`);
     const tool = target?.closest("details");
@@ -201,8 +249,7 @@
   {@render rewindButton(reply)}
 {/snippet}
 
-<div class="messages" bind:this={transcript} aria-label="Transcript">
-  {#each visibleMessages as message, index (message.id)}
+{#snippet renderMessage(message: TranscriptEntry, index: number)}
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
       ? clock.format(Date.parse(message.timestamp)) : undefined}
     {#if message.kind === "thought"}
@@ -342,13 +389,23 @@
         {@render rewindButton(message)}
       </article>
     {/if}
+{/snippet}
+
+<div class="messages" bind:this={transcript} aria-label="Transcript">
+  {#each rendered as row (row.id)}
+    {#if row.message}
+      {@render renderMessage(row.message, row.index)}
+    {:else}
+      <div data-page={row.index} aria-hidden="true" style:height="{pageSize * estimatedRowHeight}px"
+        use:visible={() => expandHistory(row.index)}></div>
+    {/if}
   {/each}
   {#each streaming as part, index}
     {#if part.kind === "thought"}
-      {@render thought(part.text, index === streaming.length - 1, avatarRows.has(visibleMessages.length + index))}
+      {@render thought(part.text, index === streaming.length - 1, avatarRows.has(messages.length + index))}
     {:else}
       <article class="message" aria-label="Agent response">
-        {#if avatarRows.has(visibleMessages.length + index)}{@render agentAvatar(model)}{:else}<span></span>{/if}
+        {#if avatarRows.has(messages.length + index)}{@render agentAvatar(model)}{:else}<span></span>{/if}
         <Markdown text={part.text} />
       </article>
     {/if}
