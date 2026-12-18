@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader},
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Component, Path, PathBuf},
 };
 
 // The public projection used by search omits write_target and live_display.
@@ -42,6 +42,57 @@ struct Call {
     kind: String,
     id: Option<String>,
     name: Option<String>,
+    #[serde(default)]
+    input: Value,
+}
+
+struct PendingEdit {
+    tool: String,
+    input: Value,
+    model: Option<String>,
+    timestamp: Option<String>,
+}
+
+impl PendingEdit {
+    fn target(&self, project: &Path, preview: &Value) -> Option<String> {
+        let path = self.input["path"].as_str()?;
+        if path.is_empty() || preview["new_path"].as_str()? != path {
+            return None;
+        }
+        let path = Path::new(path);
+        if path.components().any(|part| part == Component::ParentDir) {
+            return None;
+        }
+        project.join(path).to_str().map(str::to_owned)
+    }
+
+    fn complete_write(&self, preview: &mut Value) {
+        if self.tool != "file_write" {
+            return;
+        }
+        let Some(omitted) = preview["omitted_line_count"].as_u64().filter(|n| *n > 0) else {
+            return;
+        };
+        let Some(content) = self.input["content"].as_str() else {
+            return;
+        };
+        let Some(lines) = preview["lines"].as_array_mut() else {
+            return;
+        };
+        let mut written = content.lines();
+        if lines.is_empty()
+            || !lines.iter().all(|line| {
+                line["added"]
+                    .as_str()
+                    .is_some_and(|text| written.next() == Some(text))
+            })
+            || written.clone().count() as u64 != omitted
+        {
+            return;
+        }
+        lines.extend(written.map(|text| json!({"added": text})));
+        preview["omitted_line_count"] = json!(0);
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,6 +118,7 @@ struct History {
 fn read(
     dir: &File,
     name: &str,
+    project: &Path,
     worker_model: Option<&str>,
     preview_path: Option<&str>,
 ) -> Result<History> {
@@ -80,51 +132,65 @@ fn read(
         if line.trim().is_empty() {
             continue;
         }
-        // Worker sidecars may contain bare messages rather than v1 envelopes.
+        // Legacy parent logs and worker sidecars contain bare messages.
         let (message, model) = match serde_json::from_str::<Record>(&line) {
             Ok(record) => (record.message, record.attribution.and_then(|a| a.model)),
-            Err(_) if name != "log.jsonl" => (serde_json::from_str(&line)?, None),
-            Err(error) => return Err(error.into()),
+            Err(_) => (serde_json::from_str(&line)?, None),
         };
         match message.kind.as_str() {
             "assistant" => {
                 for call in message.blocks.unwrap_or_default() {
-                    if call.kind == "tool_use"
+                    if let Some(tool) = call.name
+                        && call.kind == "tool_use"
                         && matches!(
-                            call.name.as_deref(),
-                            Some(
-                                "file_write"
-                                    | "file_edit_search_replace"
-                                    | "file_edit_hashline"
-                                    | "patch_edit"
-                            )
+                            tool.as_str(),
+                            "file_write"
+                                | "file_edit_search_replace"
+                                | "file_edit_hashline"
+                                | "patch_edit"
                         )
                         && let Some(id) = call.id
                     {
-                        calls.insert(id, (call.name, model.clone(), message.emitted_at.clone()));
+                        calls.insert(
+                            id,
+                            PendingEdit {
+                                tool,
+                                input: call.input,
+                                model: model.clone(),
+                                timestamp: message.emitted_at.clone(),
+                            },
+                        );
                     }
                 }
             }
             "tool_result" => {
                 for result in message.results.unwrap_or_default() {
-                    let Some((tool, model, timestamp)) = calls.remove(&result.tool_use_id) else {
+                    let Some(call) = calls.remove(&result.tool_use_id) else {
                         continue;
                     };
-                    let Some(path) = result.write_target else {
+                    let Some(mut preview) = result.live_display.and_then(|d| d.diff_preview) else {
                         continue;
                     };
-                    if result.is_error == Some(true) || !Path::new(&path).is_absolute() {
+                    // A worker may have run in an isolated worktree.
+                    let Some(path) = result.write_target.or_else(|| {
+                        if name != "log.jsonl" {
+                            return None;
+                        }
+                        call.target(project, &preview)
+                    }) else {
+                        continue;
+                    };
+                    if result.is_error == Some(true)
+                        || !Path::new(&path).is_absolute()
+                        || preview_path.is_some_and(|filter| path != filter)
+                    {
                         continue;
                     }
-                    let Some(preview) = result.live_display.and_then(|d| d.diff_preview) else {
-                        continue;
-                    };
-                    if let Some(filter) = preview_path {
-                        if path == filter {
-                            history.previews.push(json!({
-                                "callId": result.tool_use_id, "tool": tool, "preview": preview
-                            }));
-                        }
+                    call.complete_write(&mut preview);
+                    if preview_path.is_some() {
+                        history.previews.push(json!({
+                            "callId": result.tool_use_id, "tool": call.tool, "preview": preview
+                        }));
                         continue;
                     }
                     let Some(lines) = preview["lines"].as_array() else {
@@ -133,8 +199,8 @@ fn read(
                     history.edits.push(Edit {
                         path,
                         call_id: result.tool_use_id,
-                        model: model.or_else(|| worker_model.map(str::to_owned)),
-                        timestamp,
+                        model: call.model.or_else(|| worker_model.map(str::to_owned)),
+                        timestamp: call.timestamp,
                         additions: lines
                             .iter()
                             .filter_map(|line| line["added"].as_str().map(str::to_owned))
@@ -167,10 +233,11 @@ fn stamp(dir: &Path, title: &str) -> Result<String> {
             );
         }
     }
-    Ok(serde_json::to_string(&(title, logs))?)
+    // Include the projection version so previously skipped edits are rescanned.
+    Ok(serde_json::to_string(&(2, title, logs))?)
 }
 
-fn session_dir(root: &Path, session: &str) -> Result<File> {
+fn session_dir(root: &Path, session: &str) -> Result<(File, PathBuf)> {
     ensure!(
         !session.is_empty()
             && session
@@ -178,11 +245,16 @@ fn session_dir(root: &Path, session: &str) -> Result<File> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
         "Invalid session ID"
     );
-    Ok(File::from(open(
-        root.join(session),
+    let mut path = root.join(session);
+    if root.ends_with("sessions-v1") && !path.try_exists()? {
+        path = root.with_file_name("sessions").join(session);
+    }
+    let dir = File::from(open(
+        &path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
         Mode::empty(),
-    )?))
+    )?);
+    Ok((dir, path))
 }
 
 fn worker_log(handle: &str) -> String {
@@ -202,13 +274,14 @@ fn worker_log(handle: &str) -> String {
 /// Read only this file's edit previews; never persist their contents in the index.
 pub fn saved_previews(
     root: &Path,
+    project: &str,
     session: &str,
     worker: Option<&str>,
     path: &str,
 ) -> Result<Vec<Value>> {
-    let dir = session_dir(root, session)?;
+    let (dir, _) = session_dir(root, session)?;
     let name = worker.map(worker_log).unwrap_or_else(|| "log.jsonl".into());
-    Ok(read(&dir, &name, None, Some(path))?.previews)
+    Ok(read(&dir, &name, Path::new(project), None, Some(path))?.previews)
 }
 
 /// Refresh one workspace session without attaching to its daemon. Read logs
@@ -220,8 +293,7 @@ pub fn index_saved(
     session: &str,
     title: &str,
 ) -> Result<bool> {
-    let dir = session_dir(root, session)?;
-    let path = root.join(session);
+    let (dir, path) = session_dir(root, session)?;
     let version = stamp(&path, title)?;
     let mut conn = Connection::open(db)?;
     if conn.table_exists(None, "saved_attribution")?
@@ -236,7 +308,7 @@ pub fn index_saved(
     {
         return Ok(false);
     }
-    let parent = read(&dir, "log.jsonl", None, None)?;
+    let parent = read(&dir, "log.jsonl", Path::new(project), None, None)?;
     let mut workers = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (handle, model) in &parent.workers {
@@ -245,7 +317,7 @@ pub fn index_saved(
         if !path.join(&name).try_exists()? {
             continue;
         }
-        let child = read(&dir, &name, model.as_deref(), None)?;
+        let child = read(&dir, &name, Path::new(project), model.as_deref(), None)?;
         workers.push((Author::Worker(handle.clone()), child.edits));
     }
     let tx = begin(&mut conn)?;
@@ -277,6 +349,48 @@ mod tests {
     use super::*;
     use crate::attribution::lookup;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn legacy_writes_require_matching_paths_and_a_confirmed_prefix() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let logs = root.path().join("sessions-v1");
+        let legacy = root.path().join("sessions/session");
+        fs::create_dir_all(&legacy)?;
+        let db = root.path().join("index.sqlite");
+        let mut records = Vec::new();
+        for (id, target, prefix) in [
+            ("created", "created", "first"),
+            ("wrong", "other", "first"),
+            ("clipped", "clipped", "different"),
+            ("../escape", "../escape", "first"),
+        ] {
+            records.push(
+                json!({"type":"assistant","blocks":[{
+                    "type":"tool_use","id":id,"name":"file_write",
+                    "input":{"path":id,"content":"first\nlast\n"}
+                }]})
+                .to_string(),
+            );
+            records.push(
+                json!({"type":"tool_result","results":[{
+                    "tool_use_id":id,"live_display":{"diff_preview":{
+                        "new_path":target,"lines":[{"added":prefix}],"omitted_line_count":1
+                    }}
+                }]})
+                .to_string(),
+            );
+        }
+        fs::write(legacy.join("log.jsonl"), records.join("\n"))?;
+        index_saved(&db, &logs, "/project", "session", "Test")?;
+        let stats = super::super::manage_index(&db, "/project", false)?;
+        assert_eq!(stats.edits, 2);
+        assert_eq!(lookup(&db, "/project/created", "last")?.len(), 1);
+        assert!(lookup(&db, "/project/clipped", "last")?.is_empty());
+        let previews = saved_previews(&logs, "/project", "session", None, "/project/created")?;
+        assert_eq!(previews[0]["preview"]["lines"][1]["added"], "last");
+        assert_eq!(previews[0]["preview"]["omitted_line_count"], 0);
+        Ok(())
+    }
 
     #[test]
     fn clearing_one_project_preserves_other_projects_and_review_anchors() -> Result<()> {

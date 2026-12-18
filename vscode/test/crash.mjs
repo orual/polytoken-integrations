@@ -459,7 +459,7 @@ if (process.argv[2] === '--host') {
       assert.equal((await matches(parentFile))[0]?.callId, 'call_file_write');
       assert.equal((await matches(workerFile))[0]?.worker, 'critic:review');
       const savedPreviews = async (pathName, handle) => JSON.parse(await native.savedEditPreviews(
-        path.dirname(before.state.session_dir), other.id, pathName, handle));
+        path.dirname(before.state.session_dir), process.argv[4], other.id, pathName, handle));
       const [workerPreview] = await savedPreviews(workerFile, 'critic:review');
       assert.equal(workerPreview.callId, 'worker_edit');
       assert.equal(workerPreview.preview.lines[0].added, 'worker line');

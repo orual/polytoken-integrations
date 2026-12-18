@@ -6,7 +6,7 @@ import type { SessionSnapshot, ToolEntry } from "./protocol";
 import type { MonitorJob } from "./monitor";
 import { excerpt } from "./selection";
 import { AttributionDiff, attributionBase } from "./attributionDiff";
-import { previewDiff, type DiffView } from "./diff";
+import { attributionDiff, previewDiff, type DiffView } from "./diff";
 import { editStarts, matchPartial, type Candidate } from "./attributionMatches";
 import { previousPath } from "./changes";
 import type { Conversation } from "./conversation";
@@ -366,10 +366,12 @@ export class Attribution implements vscode.Disposable {
     const previews = new Map<string, DiffView>();
     const edits = rows.flatMap(row => {
       if (row.kind !== "tool" || !row.editCallId || !row.diff || row.status !== "Completed") return [];
-      const file = row.diff.files[0];
-      if (!file || !isAbsolute(file.path)) return [];
-      previews.set(row.editCallId, row.diff);
-      return [{ path: file.path, callId: row.editCallId, model: row.model ?? model, timestamp: row.timestamp,
+      const diff = attributionDiff(row.diff);
+      const file = diff.files[0];
+      if (!file || (!isAbsolute(file.path) && "worker" in author)) return [];
+      const path = isAbsolute(file.path) ? file.path : join(project, file.path);
+      previews.set(row.editCallId, { ...diff, files: [{ ...file, path }] });
+      return [{ path, callId: row.editCallId, model: row.model ?? model, timestamp: row.timestamp,
         additions: file.lines.flatMap(line => line.kind === "added" ? [line.text] : []) }];
     });
     const payload = JSON.stringify(edits);
@@ -485,7 +487,7 @@ export class Attribution implements vscode.Disposable {
   private async loadPreviews(edit: Edit, path: string) {
     const previews = new Map<string, DiffView>();
     try {
-      const saved = await native.savedEditPreviews(sessionDirectory(), edit.sessionId, path, edit.worker);
+      const saved = await native.savedEditPreviews(sessionDirectory(), edit.projectPath, edit.sessionId, path, edit.worker);
       for (const { callId, tool, preview } of JSON.parse(saved)) {
         const diff = previewDiff(preview, tool, path);
         if (diff) previews.set(callId, diff);

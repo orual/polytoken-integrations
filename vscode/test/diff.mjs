@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { transcript } from '../dist/protocol.js';
-import { diffQuote, diffLabel, previewDiff, patchDiff } from '../dist/diff.js';
+import { attributionDiff, diffQuote, diffLabel, previewDiff, patchDiff } from '../dist/diff.js';
 
 const preview = {
   summary: 'edited', old_path: 'a.ts', new_path: 'a.ts', omitted_line_count: 3,
@@ -60,6 +60,17 @@ test('history projection prefers native previews and preserves failed edit resul
   assert.equal(tool.editCallId, 'x');
   assert.equal(tool.text, undefined);
   assert.equal(tool.input.some(f => f.label === 'edits'), false);
+  const result = { live_display: { diff_preview: {
+    new_path: 'a', lines: [{ added: 'first' }], omitted_line_count: 1,
+  } } };
+  const write = (path, content) => transcript(history('file_write', { path, content }, result))[0];
+  const created = write('a', 'first\r\nlast\r\n');
+  assert.equal(created.editCallId, 'x');
+  assert.equal(created.diff.files[0].lines.length, 1);
+  assert.equal(attributionDiff(created.diff).files[0].lines[1].text, 'last');
+  assert.equal(attributionDiff(write('a', 'first\nlast\nextra').diff).files[0].lines.length, 1);
+  assert.equal(attributionDiff(write('a', 'different\nlast').diff).files[0].lines.length, 1);
+  assert.equal(write('other', 'first\nlast').editCallId, undefined);
   const failed = transcript(history('patch_edit', { patch: '*** Add File: a\n+x' },
     { is_error: true, content: 'partially applied' }))[0];
   assert.equal(failed.diff, undefined);

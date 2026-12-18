@@ -62,6 +62,7 @@ pub async fn index_saved_edits(
 #[napi]
 pub async fn saved_edit_previews(
     root: String,
+    project: String,
     session: String,
     path: String,
     worker: Option<String>,
@@ -69,6 +70,7 @@ pub async fn saved_edit_previews(
     tokio::task::spawn_blocking(move || {
         let previews = polytoken_core::attribution::saved_previews(
             Path::new(&root),
+            &project,
             &session,
             worker.as_deref(),
             &path,

@@ -570,8 +570,12 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         const live = record(item.live_display) ? item.live_display.diff_preview : undefined;
         const target = typeof item.write_target === "string" ? item.write_target : undefined;
         const saved = record(item.content) ? item.content.diff_preview : undefined;
-        tool.diff = previewDiff(full ?? live ?? saved, tool.title, target);
-        if (tool.diff && target && !tool.title.startsWith("scratch_")) tool.editCallId = id;
+        const written = editName === "file_write" ? tool.input.find(field => field.label === "content")?.value : undefined;
+        tool.diff = previewDiff(full ?? live ?? saved, tool.title, target, written);
+        const requested = tool.input.find(field => field.label === "path")?.value;
+        if (tool.diff && !tool.title.startsWith("scratch_") &&
+            (target || (target === undefined && requested && requested === tool.diff.files[0].path &&
+              !requested.split("/").includes("..")))) tool.editCallId = id;
         if (!tool.diff && editName === "patch_edit") {
           tool.diff = patchDiff(tool.input.find(field => field.label === "patch")?.value);
         }
