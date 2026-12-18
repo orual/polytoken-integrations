@@ -29,6 +29,7 @@
   import type { Excerpt } from "../src/selection";
   import Decision from "./Decision.svelte";
   import Feedback from "./Feedback.svelte";
+  import ReviewPreview from "./ReviewPreview.svelte";
   import { configureHighlighting, receiveHighlightResult } from "./highlight";
 
   const vscode = acquireVsCodeApi();
@@ -109,7 +110,10 @@
   }
   let withdrawing = $state(false);
   let composer: Composer;
-  let fileNotes = $state({ count: 0, submitting: false });
+  let preview = $state.raw<Extract<HostMessage, { type: "reviewPreview" }>>();
+  let fileNotes = $state.raw<Extract<HostMessage, { type: "fileNotes" }>>({
+    type: "fileNotes", count: 0, submitting: false, comments: [],
+  });
   $effect(() => {
     const identity = session ?? restored;
     if (identity?.projectPath) vscode.setState({ projectPath: identity.projectPath, sessionId: identity.id,
@@ -392,6 +396,11 @@
       }
       if (message.type === "fileNotes") {
         fileNotes = message;
+        if (!message.submitting) preview = undefined;
+        return;
+      }
+      if (message.type === "reviewPreview") {
+        preview = message;
         return;
       }
       if (message.type === "context") {
@@ -592,6 +601,8 @@
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               comment={(source, comment) => vscode.postMessage({ type: "commentTranscript", source, comment })}
+              comments={fileNotes.comments} submitting={fileNotes.submitting}
+              updateComment={(key, comment) => vscode.postMessage({ type: "updateComment", key, comment })}
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
@@ -745,9 +756,22 @@
           </div>
         {/if}
         {#if fileNotes.count}
-          <button class="terminal-button send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
+          <button class="send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
             title="Preview pending notes and send them to this conversation"
-            onclick={() => vscode.postMessage({ type: "sendNotes" })}>Send notes ({fileNotes.count})</button>
+            onclick={() => vscode.postMessage({ type: "sendNotes" })}>
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+              <path d="M2 2h12v9H8l-4 3v-3H2zM5 5h6M5 8h4"/>
+            </svg>
+            Send notes <span>{fileNotes.count}</span>
+          </button>
+        {/if}
+        {#if preview}
+          {@const batch = preview}
+          <ReviewPreview payload={batch.payload} title={session?.title || session?.id || "This conversation"}
+            disabled={session?.status === "disconnected"} finish={send => {
+              vscode.postMessage({ type: "confirmReview", id: batch.id, send });
+              preview = undefined;
+            }} />
         {/if}
       </div>
     </main>
@@ -924,7 +948,12 @@
   .provider-notice:not(.error) { color: var(--vscode-editorWarning-foreground, #cca700); }
   .saved-drafts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .saved-drafts .terminal-button { text-align: left; overflow: hidden; text-overflow: ellipsis; }
-  .send-notes { margin-bottom: 5px; color: var(--vscode-textLink-foreground); background: var(--vscode-toolbar-hoverBackground); }
+  .send-notes {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; margin-bottom: 5px;
+    color: var(--vscode-textLink-foreground, #79cbd4); background: transparent; border: 0; border-radius: 6px;
+  }
+  .send-notes:hover { background: var(--vscode-toolbar-hoverBackground, #8882); }
+  .send-notes span { background: color-mix(in srgb, currentColor 13%, transparent); border-radius: 1em; padding: 0 6px; }
   .excerpts { display: flex; flex-wrap: wrap; gap: 4px; max-height: 20vh; overflow: auto; margin-bottom: 4px; }
   .excerpt { max-width: 100%; display: flex; align-items: start; gap: 3px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 5px; padding-inline: 6px; }
   .excerpt summary { cursor: pointer; font-size: 11px; line-height: 22px; overflow-wrap: anywhere; }

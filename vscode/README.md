@@ -90,7 +90,9 @@ Select text in an agent response, including a passage of formatted text or code,
 
 In an inline diff, hover over an added, removed, or unchanged line and click **+** in the gutter. The note quotes the preview and uses the original line number for deletions or the updated number for additions, when available.
 
-Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. **Send notes** previews the quotes and comments together before you send them. You don’t need the comment plugin for this.
+Pending comments appear below the passage or diff line. In wide tabs, passage comments sit in the margin. Use the pencil to edit a comment or the trash icon to remove it.
+
+Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. **Send notes** opens a preview in the session tab. Choose **Back to editing** or confirm with **Send notes**. You don’t need the comment plugin for this.
 
 Pending reviews survive window reloads in the same workspace. VS Code stores the notes and quoted text in its encrypted secret storage until you remove or send them. Restoring a review never sends it.
 

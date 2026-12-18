@@ -2,7 +2,8 @@
   import type { DiffFile } from "../src/diff";
   import { requestHighlight, segments, visible, type HighlightRange } from "./highlight";
 
-  let { file, fileIndex, comment }: {
+  let { file, fileIndex, comment, notes }: {
+    notes?: import("svelte").Snippet<[number, number]>;
     file: DiffFile; fileIndex: number; comment?: (index: number) => void;
   } = $props();
   let active = $state(false);
@@ -57,6 +58,7 @@
         <span class="sign">{line.kind === "added" ? "+" : line.kind === "removed" ? "−" : " "}</span>
         <span class="text">{#each segments(line.text, line.kind === "removed" ? oldRanges : newRanges, (line.kind === "removed" ? sides.offsets[index].old : sides.offsets[index].new) ?? 0) as part}<span class={`syntax-${part.kind}`}>{part.text}</span>{/each}</span>
       </div>
+      {@render notes?.(fileIndex, index)}
     {/if}
   {/each}
 </div>

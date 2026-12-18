@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { commentPreamble, type TranscriptEntry, type TranscriptQuote } from "./protocol";
 import { diffLabel } from "./diff";
 import { basename } from "node:path";
@@ -18,6 +18,7 @@ interface FileNote {
 }
 
 interface TranscriptNote {
+  key: string;
   session: SessionRef;
   source: TranscriptQuote;
   comment: string;
@@ -76,7 +77,7 @@ export class ReviewQueue implements vscode.Disposable {
       const data = await secrets.get(key);
       const saved: SavedNote[] = data ? JSON.parse(data) : [];
       for (const item of saved) {
-        if ("source" in item) this.notes.add(item);
+        if ("source" in item) this.notes.add({ ...item, key: item.key ?? randomUUID() });
         else {
           const note = { ...item, uri: vscode.Uri.parse(item.uri) };
           this.notes.add(note);
@@ -165,9 +166,21 @@ export class ReviewQueue implements vscode.Disposable {
 
   addTranscript(session: SessionRef, source: TranscriptQuote, comment: string) {
     if (this.disposed || (!source.diff && !source.quote.trim()) || !comment.trim()) return;
-    const note = { session, source, comment: comment.trim() };
+    const note = { session, source, key: randomUUID(), comment: comment.trim() };
     this.notes.add(note);
     this.changed();
+  }
+
+  updateComment(session: SessionRef, key: string, comment: string | null) {
+    if (this.submitting || this.disposed) return;
+    for (const note of this.getChildren(session)) {
+      if (!("source" in note) || note.key !== key) continue;
+      if (comment === null) return this.remove(note);
+      if (typeof comment !== "string" || !comment.trim()) return;
+      note.comment = comment.trim();
+      this.changed();
+      return;
+    }
   }
 
   async remove(key: vscode.CommentThread | Note) {
@@ -263,10 +276,13 @@ export class ReviewQueue implements vscode.Disposable {
   }
 
   statusFor(session: SessionRef) {
-    return { count: this.getChildren(session).length, submitting: this.submitting };
+    const notes = this.getChildren(session);
+    const comments = notes.flatMap(note => "source" in note ?
+      [{ key: note.key, source: note.source, comment: note.comment }] : []);
+    return { count: notes.length, submitting: this.submitting, comments };
   }
 
-  async submit(destination?: SessionRef): Promise<void> {
+  async submit(destination?: SessionRef, preview?: (payload: string) => Promise<boolean>): Promise<void> {
     if (this.submitting || this.disposed || !this.notes.size) return;
     // A transcript quote belongs to its original conversation, even when the
     // command palette is invoked before a panel has taken focus.
@@ -307,11 +323,12 @@ export class ReviewQueue implements vscode.Disposable {
           quoteStart, quoteEnd: quoteStart + note.excerpt.text.length });
       }
       const action = destination ? "Send Notes" : "Submit Review";
-      const choice = await vscode.window.showInformationMessage(destination ? "Send these notes to this conversation?" : "Send this review to Polytoken?", {
+      const question = destination ? "Send these notes to this conversation?" : "Send this review to Polytoken?";
+      const approved = preview ? await preview(payload) : await vscode.window.showInformationMessage(question, {
         modal: true,
         detail: `Project: ${target.projectPath}\nSession: ${target.sessionId}\n\n${payload}`,
-      }, action);
-      if (choice !== action || this.disposed) return;
+      }, action) === action;
+      if (!approved || this.disposed) return;
       if (revision !== this.revision) {
         void vscode.window.showWarningMessage("Review notes changed. Review them again before submitting.");
         return;

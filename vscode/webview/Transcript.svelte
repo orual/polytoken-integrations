@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote } from "../src/protocol";
+  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote, PendingComment } from "../src/protocol";
   import { diffQuote } from "../src/diff";
   import { SvelteMap } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
@@ -11,9 +11,14 @@
   import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
   import TranscriptComment from "./TranscriptComment.svelte";
+  import ReviewCard from "./ReviewCard.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
-    previews, previewAttachment, openAttachment, comment, searching = false, folds = new SvelteMap<string, boolean>() }: {
+    previews, previewAttachment, openAttachment, comment, comments = [], submitting, updateComment,
+    searching = false, folds = new SvelteMap<string, boolean>() }: {
+    comments?: PendingComment[];
+    submitting?: boolean;
+    updateComment?: (key: string, comment: string | null) => void;
     comment?: (source: TranscriptQuote, comment: string) => void;
     folds?: Map<string, boolean>;
     searching?: boolean;
@@ -55,12 +60,40 @@
   let viewer: HTMLDialogElement;
   let transcript = $state<HTMLElement>();
   let review = $state<TranscriptComment>();
+  let drafts = $state.raw<PendingComment[]>([]);
+  function startComment(source: TranscriptQuote) {
+    drafts = [...drafts, { key: crypto.randomUUID(), source, comment: "" }];
+  }
+  const byMessage = $derived.by(() => {
+    const rows = new Map<string, PendingComment[]>();
+    for (const note of [...comments, ...drafts]) {
+      const row = rows.get(note.source.id) ?? [];
+      row.push(note);
+      rows.set(note.source.id, row);
+    }
+    return rows;
+  });
   let selected = $state<{ src: string; name: string }>();
   function showImage(src: string, name: string) {
     selected = { src, name };
     viewer.showModal();
   }
 </script>
+
+{#snippet cards(id: string, index: number, file?: number)}
+  {#each byMessage.get(id) ?? [] as note (note.key)}
+    {#if file === undefined ? !note.source.diff && (note.source.passage?.block ?? -1) === index :
+        note.source.diff?.file === file && note.source.diff.index === index}
+      <ReviewCard {note} {githubId} {submitting} save={value => {
+        if (note.comment) updateComment?.(note.key, value);
+        else {
+          if (value) comment?.(note.source, value);
+          drafts = drafts.filter(draft => draft.key !== note.key);
+        }
+      }} />
+    {/if}
+  {/each}
+{/snippet}
 
 <dialog bind:this={viewer} aria-label="Image preview" onclose={() => selected = undefined}>
   <button class="close" aria-label="Close preview" onclick={() => viewer.close()}>×</button>
@@ -150,7 +183,10 @@
         </summary>
         {#if message.diff}
           {@const diff = message.diff}
-          <Diff {diff} {openFile} comment={comment ? (file, index) => {
+          {#snippet lineNotes(file: number, index: number)}
+            {@render cards(message.id, index, file)}
+          {/snippet}
+          <Diff {diff} {openFile} notes={byMessage.has(message.id) ? lineNotes : undefined} comment={comment ? (file, index) => {
             const source = diffQuote(diff, file, index);
             if (source) void review?.open({ id: message.id, ...source });
           } : undefined} />
@@ -232,6 +268,9 @@
           {/if}</div>
         {:else}
           {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{:else}<span></span>{/if}
+          {#snippet blockNotes(index: number)}
+            {@render cards(message.id, index)}
+          {/snippet}
           {#if message.replyTo}
             {@const reply = message.replyTo}
             <div>
@@ -239,10 +278,10 @@
                 event.currentTarget.closest(".messages")?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`)?.scrollIntoView({ block: "center" })}>
                 ↩ {reply.quote}
               </button>
-              <Markdown text={message.text} />
+              <Markdown text={message.text} notes={comment ? blockNotes : undefined} />
             </div>
           {:else}
-            <Markdown text={message.text} />
+            <Markdown text={message.text} notes={comment ? blockNotes : undefined} />
           {/if}
         {/if}
         {#if copy && text}
@@ -277,7 +316,7 @@
 </div>
 
 {#if comment && transcript}
-  <TranscriptComment bind:this={review} {transcript} add={comment} />
+  <TranscriptComment bind:this={review} {transcript} {startComment} />
 {/if}
 
 <style>

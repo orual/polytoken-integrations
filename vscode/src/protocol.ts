@@ -133,7 +133,13 @@ export function restoreSnapshot(message: SnapshotMessage, previous: SessionSnaps
   return { ...session, messages };
 }
 
-export interface TranscriptQuote { id: string; quote: string; diff?: DiffAnchor }
+export interface TranscriptQuote {
+  id: string;
+  quote: string;
+  diff?: DiffAnchor;
+  passage?: { block: number; start: number; text: string };
+}
+export interface PendingComment { key: string; source: TranscriptQuote; comment: string }
 
 export type HostMessage =
   | { type: "revealMessage"; id: string; query: string; diffRow?: string }
@@ -155,7 +161,8 @@ export type HostMessage =
   | { type: "rewound"; text?: string }
   | { type: "avatar"; githubId?: string }
   | { type: "diffTotals"; base: string; totals?: { added: number; removed: number } }
-  | { type: "fileNotes"; count: number; submitting: boolean }
+  | { type: "fileNotes"; count: number; submitting: boolean; comments: PendingComment[] }
+  | { type: "reviewPreview"; id: string; payload: string }
   | { type: "context"; excerpts: (Excerpt & { id: number })[] }
   | { type: "highlightResult"; id: number; ranges: { start: number; end: number; kind: string }[] }
   | { type: "pending"; pending: Pending }
@@ -181,7 +188,9 @@ export type WebviewMessage =
   | { type: "searchFiles"; query: string }
   | { type: "rewind"; messageId: string; revision: string }
   | { type: "sendNotes" }
+  | { type: "confirmReview"; id: string; send: boolean }
   | { type: "commentTranscript"; source: TranscriptQuote; comment: string }
+  | { type: "updateComment"; key: string; comment: string | null }
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
@@ -284,8 +293,14 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
     if (!record(totals) || typeof totals.added !== "number" || typeof totals.removed !== "number") return null;
     return { type: "diffTotals", base: value.base, totals: { added: totals.added, removed: totals.removed } };
   }
-  if (value.type === "fileNotes" && typeof value.count === "number" && typeof value.submitting === "boolean") {
-    return { type: "fileNotes", count: value.count, submitting: value.submitting };
+  if (value.type === "reviewPreview" && typeof value.id === "string" && typeof value.payload === "string") {
+    return { type: "reviewPreview", id: value.id, payload: value.payload };
+  }
+  if (value.type === "fileNotes" && typeof value.count === "number" && typeof value.submitting === "boolean" &&
+      Array.isArray(value.comments) && value.comments.every(note => record(note) && typeof note.key === "string" &&
+        typeof note.comment === "string" && record(note.source) && typeof note.source.id === "string" &&
+        typeof note.source.quote === "string")) {
+    return { type: "fileNotes", count: value.count, submitting: value.submitting, comments: value.comments };
   }
   if (value.type === "context" && Array.isArray(value.excerpts)) return { type: "context", excerpts: value.excerpts };
   if (value.type === "pending" && record(value.pending) && typeof value.pending.needsTui === "boolean" &&

@@ -55,6 +55,7 @@ export class Conversation {
   private snapshot?: SessionSnapshot;
   private published?: SessionSnapshot["messages"];
   private panelReady = false;
+  private reviewPreview?: { id: string; finish: (approved: boolean) => void };
   private searchTarget?: { hit: SearchHit; query: string } | { source: TranscriptQuote } | { callId: string; worker?: string };
   private sequence = 0;
   private historyTotal?: number;
@@ -127,6 +128,7 @@ export class Conversation {
     );
     panel.onDidChangeViewState(() => {
       if (!panel.visible) {
+        this.reviewPreview?.finish(false);
         this.panelReady = false;
         this.published = undefined;
       }
@@ -272,6 +274,7 @@ export class Conversation {
 
   dispose() {
     this.closed = true;
+    this.reviewPreview?.finish(false);
     this.lifetime.abort();
     clearTimeout(this.totalsTimer);
     this.reviewListener.dispose();
@@ -331,6 +334,23 @@ export class Conversation {
   private sendNotesStatus() {
     const status = this.review.statusFor({ projectPath: this.projectPath, sessionId: this.sessionId });
     this.send({ type: "fileNotes", ...status });
+  }
+
+  private previewReview(payload: string): Promise<boolean> {
+    if (!this.panelReady || this.closed || this.disconnected) return Promise.resolve(false);
+    const id = randomBytes(16).toString("hex");
+    return new Promise(resolve => {
+      const finish = (approved: boolean) => {
+        if (this.reviewPreview?.id !== id) return;
+        this.reviewPreview = undefined;
+        resolve(approved && !this.closed && !this.disconnected);
+      };
+      this.reviewPreview = { id, finish };
+      const message: HostMessage = { type: "reviewPreview", id, payload };
+      void this.panel.webview.postMessage(message).then(sent => {
+        if (!sent) finish(false);
+      }, () => finish(false));
+    });
   }
 
   private send(message: HostMessage) {
@@ -1015,6 +1035,7 @@ export class Conversation {
         this.published = undefined;
         return this.publishSnapshot();
       case "ready": {
+        this.reviewPreview?.finish(false);
         this.panelReady = true;
         this.published = undefined;
         this.imageKey = undefined;
@@ -1126,9 +1147,17 @@ export class Conversation {
         this.review.addTranscript({ projectPath: this.projectPath, sessionId: this.sessionId }, source, comment);
         return;
       }
+      case "updateComment":
+        if (this.closed) return;
+        return this.review.updateComment({ projectPath: this.projectPath, sessionId: this.sessionId },
+          message.key, message.comment);
       case "sendNotes":
         if (this.closed || this.disconnected) return;
-        return this.review.submit({ projectPath: this.projectPath, sessionId: this.session.id });
+        return this.review.submit({ projectPath: this.projectPath, sessionId: this.session.id },
+          payload => this.previewReview(payload));
+      case "confirmReview":
+        if (this.reviewPreview && this.reviewPreview.id === message.id) this.reviewPreview.finish(message.send === true);
+        return;
       case "send": {
         if (this.disconnected) throw new Error("Wait for the session to reconnect.");
         const source = this.session;

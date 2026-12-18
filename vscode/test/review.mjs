@@ -132,10 +132,14 @@ test('response notes stay with the originating session and join file notes in on
   const quote = 'a formatted selection\n```sh\nls\n```';
   queue.focus(target);
   const source = { id: 'row:1', quote };
-  queue.addTranscript(target, source, 'Why this?\nWhat about hidden files?');
+  queue.addTranscript(target, source, 'Why this?');
   queue.add(thread('a.ts'), excerpt('a.ts', '/one'), 'fix this');
   queue.addTranscript(other, { id: 'row:1', quote: 'different reply' }, 'not for this session');
   const [note] = queue.getChildren(target);
+  const { comments } = queue.statusFor(target);
+  assert.deepEqual(comments, [{ key: note.key, source, comment: 'Why this?' }]);
+  await queue.updateComment(other, note.key, null);
+  await queue.updateComment(target, note.key, 'Why this?\nWhat about hidden files?');
   const item = queue.getTreeItem(note);
   await commands.get(item.command.command)(...item.command.arguments);
   assert.deepEqual(jumps, [[target, source]]);
@@ -156,7 +160,7 @@ test('response notes stay with the originating session and join file notes in on
   assert.ok(!payload.includes('different reply'));
   assert.equal(queue.statusFor(target).count, 0);
   assert.equal(queue.statusFor(other).count, 1);
-  await commands.get('polytoken.removeFileNote')(queue.getChildren(other)[0]);
+  await queue.updateComment(other, queue.statusFor(other).comments[0].key, null);
   assert.equal(queue.status.count, 0);
   queue.dispose();
 });
@@ -189,8 +193,9 @@ test('Send notes targets the current chat without picking a session and keeps no
     async (ref, content) => { deliveries.push({ ref, content }); return true; });
   queue.add(thread('/one/a.ts'), excerpt('a.ts', '/one'), 'check this');
   assert.deepEqual(queue.status, { count: 1, submitting: false });
-  confirm = async () => undefined;
-  await queue.submit(target);
+  let preview;
+  await queue.submit(target, async text => { preview = text; return false; });
+  assert.ok(preview.includes('check this'));
   assert.equal(deliveries.length, 0);
   assert.equal(queue.status.count, 1);
   const other = { ...target, sessionId: 'another-chat' };

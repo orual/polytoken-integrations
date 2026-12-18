@@ -2,7 +2,9 @@
   import { marked, type Token } from "marked";
   import Highlight from "./Highlight.svelte";
 
-  let { text, inline = false }: { text: string; inline?: boolean } = $props();
+  let { text, inline = false, notes }: {
+    text: string; inline?: boolean; notes?: import("svelte").Snippet<[number]>;
+  } = $props();
 
   // Treat raw HTML as text. Never hand model content to the HTML parser
   // or load remote images when opening a transcript.
@@ -66,10 +68,34 @@
   {/each}
 {/snippet}
 
-<div class="markdown">{@render render(tokenize(text))}</div>
+<div class="markdown">
+  {#if notes}
+    {#each tokenize(text) as token, index}
+      {#if token.type !== "space" && token.type !== "def"}
+        <div class="passage">
+          <div data-block={index}>{@render render([token])}</div>
+          {@render notes(index)}
+        </div>
+      {/if}
+    {/each}
+    {@render notes(-1)}
+  {:else}
+    {@render render(tokenize(text))}
+  {/if}
+</div>
 
 <style>
   .markdown { white-space: normal; }
+  .markdown:has(.passage) { container-type: inline-size; }
+  .passage + .passage { margin-top: .45em; }
+  [data-block] { min-width: 0; }
+  @container (min-width: 820px) {
+    .markdown:has(.passage > :global(aside)) .passage {
+      display: grid; grid-template-columns: minmax(0, 1fr) clamp(250px, 30%, 360px);
+      column-gap: 22px; align-items: start;
+    }
+    .passage > :global(aside) { grid-column: 2; }
+  }
   .markdown :global(:is(p,ul,ol,blockquote,pre,h1,h2,h3,h4,h5,h6)) { margin: .45em 0; }
   .markdown :global(:is(h1,h2,h3,h4,h5,h6)) { font-size: 1.08em; font-weight: 650; white-space: normal; overflow: visible; }
   .markdown :global(:is(ul,ol)) { padding-inline-start: 1.5em; }

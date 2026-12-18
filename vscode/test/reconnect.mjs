@@ -58,7 +58,7 @@ function panel(t, session, review = {}) {
   const messages = [];
   const dir = mkdtempSync(join(tmpdir(), 'polytoken-tab-'));
   const draft = new Draft(dir, '/project', typeof session === 'string' ? session : session.id);
-  const webview = { asWebviewUri: noop, postMessage: message => messages.push(message),
+  const webview = { asWebviewUri: noop, postMessage: async message => { messages.push(message); return true; },
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const tab = { webview, visible: false, active: false, onDidChangeViewState: noop, reveal: noop };
   const conversation = new Conversation({}, tab,
@@ -72,6 +72,29 @@ function panel(t, session, review = {}) {
   });
   return { messages, webview, conversation, draft, dir, tab };
 }
+
+test('only the current in-tab preview can approve a review; reloading cancels it', async t => {
+  const decisions = [];
+  const { webview, messages } = panel(t, source('test'), {
+    submit: async (_, preview) => decisions.push(await preview('quoted text')),
+  });
+  webview.receive({ type: 'ready' });
+  await tick();
+  webview.receive({ type: 'sendNotes' });
+  const first = parseHostMessage(messages.at(-1));
+  assert.equal(first.payload, 'quoted text');
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.deepEqual(decisions, [false]);
+  webview.receive({ type: 'sendNotes' });
+  const second = parseHostMessage(messages.at(-1));
+  webview.receive({ type: 'confirmReview', id: first.id, send: true });
+  await tick();
+  assert.deepEqual(decisions, [false]);
+  webview.receive({ type: 'confirmReview', id: second.id, send: true });
+  await tick();
+  assert.deepEqual(decisions, [false, true]);
+});
 
 test('response comments can only target an assistant message in the receiving tab', async t => {
   const session = source('test');

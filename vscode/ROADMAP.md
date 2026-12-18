@@ -15,6 +15,7 @@ comments on responses, diffs, plans, and files into one review.
 - [x] Comment on inline diffs, including deleted lines. Preserve which side
   of the diff the reviewer selected.
 - [x] Restore unsent file, response, and inline diff notes after a window reload without submitting them.
+- [x] Highlight selected passages, edit pending comments in place, and preview the review in the session tab.
 - [ ] Reply from existing VS Code editor comment threads.
 - [ ] Resolve and reopen discussions without losing their history.
 - [ ] Improve initial rendering and scrolling in very long conversations.
