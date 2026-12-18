@@ -114,9 +114,9 @@ Click any agent's directory path (or run **Polytoken: Follow Agent Directory**) 
 
 Place the cursor on an attributed line and hover over the **Polytoken** label at the end of the line to see the session title and ID, model, subagent, and edit time. Use **View edit** to jump to the tool call, **Comment** to add a pending review note, or **Discuss** to attach the code to the session’s draft. For subagent edits, comments and drafts go to the parent session.
 
-The experimental diff gutter is on by default. Click a change marker to open VS Code’s inline diff. If Git also changed those lines, pick **Polytoken** from the diff dropdown. The Polytoken and comment icons in the diff header open the edit and add a review note, respectively. Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to hide or show markers for this file.
+Attribution is on by default. The colour **left of the line number** identifies the session for each attributed line. Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to hide or show markers for this file.
 
-Polytoken reconstructs the comparison from matching edits in open or saved sessions, leaving unrelated changes alone. It reads saved diff previews on demand without starting the daemon. Where it can't reconstruct the original lines, it shows the session colour in the gutter instead.
+When Polytoken can reconstruct the original lines, click the change marker **right of the line number** to open VS Code’s inline diff. If Git also changed those lines, pick **Polytoken** from the diff dropdown. The Polytoken and comment icons in the diff header open the edit and add a review note, respectively. Polytoken reads saved diff previews on demand without starting the daemon.
 
 With attribution on, use the arrows in the editor toolbar to jump between agent edits in this file. Use the filter icon to narrow the results by session, subagent, or model. Choose **All edits** to reset the filter.
 

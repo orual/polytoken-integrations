@@ -56,7 +56,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     revealRange() {},
     setDecorations(type, items) {
       if (type.icon) {
-        if (items.length) gutters.set(type.icon, items.length);
+        if (items.length) gutters.set(type.icon, items.map(item => item.range.start.line));
         else gutters.delete(type.icon);
         return;
       }
@@ -114,7 +114,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const newest = preview('before', ['replacement', '}']);
   const older = preview('older', ['replacement']);
   const text = 'unrelated\r\nunsaved\r\nreplacement\r\n}\r\n';
-  assert.equal(attributionBase(text, [newest, older]).text, 'unrelated\r\nunsaved\r\nbefore\r\n');
+  assert.equal(attributionBase(text, [newest, older]), 'unrelated\r\nunsaved\r\nbefore\r\n');
   assert.equal(attributionBase(text.replace('}', 'changed'), [newest]), undefined);
   const attached = [], jumps = [], notes = [], plans = [];
   const attribution = new Attribution(root, async ref => {
@@ -145,7 +145,8 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const delta = (sessionHue('000010-next') - sessionHue('00000z-first') + 360) % 360;
   assert.ok(delta >= 120 && delta <= 155);
   const toggle = commands.get('polytoken.toggleAttribution');
-  assert.deepEqual([...gutters.values()], [1]);
+  // Only line 1 has a complete SCM diff. Both lines belong to the same session.
+  assert.deepEqual([...gutters.values()], [[1, 0]]);
   const uri = scm.quickDiffProvider.provideOriginalResource(editor.document.uri);
   assert.equal(provider.provideTextDocumentContent(uri), `${lines[0]}\nbefore`);
   assert.equal(scm.quickDiffProvider.provideOriginalResource('another-file'), undefined);
@@ -183,7 +184,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const [dark] = gutters.keys();
   vscode.window.activeColorTheme.kind = 1;
   themeChanged();
-  assert.deepEqual([...gutters.values()], [1]);
+  assert.deepEqual([...gutters.values()], [[1, 0]]);
   assert.ok(!gutters.has(dark));
   editor.selection = previous;
   commands.get('polytoken.nextAttribution')();
@@ -191,7 +192,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   commands.get('polytoken.previousAttribution')();
   assert.equal(editor.selection.active.line, 0);
   await commands.get('polytoken.filterAttribution')();
-  assert.equal(gutters.size, 0);
+  assert.deepEqual([...gutters.values()], [[1]]);
   commands.get('polytoken.previousAttribution')();
   assert.equal(editor.selection.active.line, 1);
   pick = 'All edits';

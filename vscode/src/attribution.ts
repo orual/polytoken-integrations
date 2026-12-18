@@ -510,18 +510,15 @@ export class Attribution implements vscode.Disposable {
         config.get<string>("diffDecorationsGutterAction") === "none") return this.clearDiff();
     const previews = this.matches.flatMap(edit => edit.diff ? [{ ...edit, diff: edit.diff,
       lines: edit.lines.filter(line => !edit.partial?.includes(line)) }] : []);
-    const base = previews.length && attributionBase(document.getText(), previews);
-    if (!base) {
-      this.clearDiff();
-      return;
-    }
+    if (!previews.length) return this.clearDiff();
+    const base = attributionBase(document.getText(), previews);
+    if (base === undefined) return this.clearDiff();
     const sessions = parents(previews);
     const name = sessions.length === 1 ? `Polytoken · ${title(sessions[0]).slice(0, 48)}` : "Polytoken edits";
     if (this.scm?.label !== name || this.scm.document !== document) {
       this.clearDiff();
-      this.scm = new AttributionDiff(document, name, base.text);
-    } else this.scm.update(base.text);
-    return base.covered;
+      this.scm = new AttributionDiff(document, name, base);
+    } else this.scm.update(base);
   }
 
   private changeRange(uri: vscode.Uri, changes: { modifiedStartLineNumber: number; modifiedEndLineNumber: number }[], index: number) {
@@ -536,7 +533,7 @@ export class Attribution implements vscode.Disposable {
   private renderGutter() {
     const editor = this.editor;
     if (!editor) return;
-    const covered = this.renderDiff(editor.document);
+    this.renderDiff(editor.document);
     const groups = new Map<string, vscode.DecorationOptions[]>();
     if (this.gutterVisible) {
       // Matches are newest first. Keep older calls in the picker without
@@ -549,7 +546,7 @@ export class Attribution implements vscode.Disposable {
         const group = groups.get(colour) ?? [];
         groups.set(colour, group);
         for (const line of edit.lines) {
-          if (seen.has(line) || covered?.has(line)) continue;
+          if (seen.has(line)) continue;
           seen.add(line);
           group.push({ range: editor.document.lineAt(line).range });
         }

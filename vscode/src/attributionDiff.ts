@@ -48,7 +48,7 @@ export function attributionBase(text: string, previews: Preview[]) {
       i += replacement.count;
     } else original.push(lines[i++]);
   }
-  return { text: original.join(eol), covered };
+  return original.join(eol);
 }
 
 export class AttributionDiff implements vscode.Disposable {
