@@ -4,8 +4,9 @@
   import { ansiRuns } from "./ansi";
   import { disclosure } from "./disclosure";
 
-  let { run, stdout, stderr, collapsed = false, follow = () => {} }: {
+  let { run, stdout, stderr, collapsed = false, folds = new Map<string, boolean>(), follow = () => {} }: {
     run?: ShellEntry;
+    folds?: Map<string, boolean>;
     collapsed?: boolean;
     stdout?: string;
     stderr?: string;
@@ -32,7 +33,7 @@
 {/snippet}
 
 {#if run}
-  <details class="terminal" use:disclosure={!collapsed}>
+  <details class="terminal" use:disclosure={{ id: run.id, folds, preferred: !collapsed }}>
     <summary title={run.command}>
       <span class="command"><Highlight language="bash" source={run.command} /></span>
       <span class="meta">

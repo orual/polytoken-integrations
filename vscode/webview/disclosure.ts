@@ -12,22 +12,34 @@ export function recentToolsStart(messages: TranscriptEntry[]) {
   return 0;
 }
 
-// Svelte can reapply `open` when a snapshot replaces a row. Change only the
-// default, and yield to manual toggles, search and attribution navigation.
-export function disclosure(node: HTMLDetailsElement, initial: boolean) {
-  let preferred = initial;
-  let overridden = false;
-  node.open = initial;
-  function changed() {
-    if (node.open !== preferred) overridden = true;
+interface Disclosure {
+  id?: string;
+  folds: Map<string, boolean>;
+  preferred: boolean;
+}
+
+// Only remember deviations from the last value we applied. Automatic folding
+// also fires toggle events and must not pin the default for later snapshots.
+export function disclosure(node: HTMLDetailsElement, initial: Disclosure) {
+  let current = initial;
+  let applied: boolean;
+  function apply(next: Disclosure) {
+    current = next;
+    applied = next.id ? next.folds.get(next.id) ?? next.preferred : next.preferred;
+    node.open = applied;
   }
+  function changed() {
+    if (node.open === applied) return;
+    applied = node.open;
+    if (current.id) current.folds.set(current.id, applied);
+  }
+  apply(initial);
   node.addEventListener("toggle", changed);
   return {
-    update(next: boolean) {
-      if (next === preferred) return;
+    update(next: Disclosure) {
+      if (!next.id && next.preferred === current.preferred) return;
       changed();
-      preferred = next;
-      if (!overridden) node.open = next;
+      apply(next);
     },
     destroy() { node.removeEventListener("toggle", changed); },
   };

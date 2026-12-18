@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry } from "../src/protocol";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
   import { visible } from "./highlight";
   import { toolText } from "./toolText";
@@ -11,7 +11,8 @@
   import UserAvatar from "./UserAvatar.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
-    previews, previewAttachment, openAttachment, searching = false }: {
+    previews, previewAttachment, openAttachment, searching = false, folds = new SvelteMap<string, boolean>() }: {
+    folds?: Map<string, boolean>;
     searching?: boolean;
     previews?: Record<string, string>;
     previewAttachment?: (path: string) => void;
@@ -28,7 +29,6 @@
     openFile: (file: ToolLocation) => void;
   } = $props();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
-  const expanded = new SvelteSet<string>();
   const autoHideThoughts = $derived(transcriptSettings.autoHideThoughts);
   const recentFrom = $derived(recentToolsStart(messages));
   const avatarRows = $derived.by(() => {
@@ -73,14 +73,14 @@
   </span>
 {/snippet}
 
-{#snippet thought(text: string, live: boolean, opening: boolean, durationMs?: number, source?: string)}
-  <div class="thought" class:opening>
+{#snippet thought(text: string, live: boolean, opening: boolean, durationMs?: number, source?: string, id?: string)}
+  <div class="thought" class:opening data-message-id={id}>
     {#if opening}{@render agentAvatar(source ?? model)}{/if}
-    {@render thoughtContent(text, live, durationMs)}
+    {@render thoughtContent(text, live, durationMs, id)}
   </div>
 {/snippet}
 
-{#snippet thoughtContent(text: string, live: boolean, durationMs?: number)}
+{#snippet thoughtContent(text: string, live: boolean, durationMs?: number, id?: string)}
   {@const label = live ? "Thinking…" : durationMs === undefined ? "Thought" : `Thought for ${durationMs / 1000}s`}
   {@const summary = live ? "" : text.trim()}
   {#if autoHideThoughts !== "always" && summary && summary.length <= 100 && !/[\r\n]/.test(summary)}
@@ -89,7 +89,7 @@
       <Markdown text={summary} inline />
     </div>
   {:else if text}
-    <details open={autoHideThoughts === "never" || (live && autoHideThoughts === "whenDone")}>
+    <details use:disclosure={{ id, folds, preferred: autoHideThoughts === "never" || (live && autoHideThoughts === "whenDone") }}>
       <summary>{label}<span class="chevron" aria-hidden="true">›</span></summary>
       <div class="reasoning">{text}</div>
     </details>
@@ -118,21 +118,18 @@
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
       ? clock.format(Date.parse(message.timestamp)) : undefined}
     {#if message.kind === "thought"}
-      {@render thought(message.text, false, avatarRows.has(index), message.durationMs, message.model)}
+      {@render thought(message.text, false, avatarRows.has(index), message.durationMs, message.model, message.id)}
     {:else if message.kind === "shell"}
-      <div class="shell-row" class:opening={avatarRows.has(index)}>
+      <div class="shell-row" data-message-id={message.id} class:opening={avatarRows.has(index)}>
         {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
-        <Terminal run={message} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
+        <Terminal run={message} {folds} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
           message.source === "Agent" && message.status !== "Running"} />
       </div>
     {:else if message.kind === "tool"}
       {@const hasDiff = !!message.diff}
       <details class="tool" data-message-id={message.id} data-edit-call={message.editCallId}
-        use:disclosure={hasDiff && (!transcriptSettings.autoCollapseEdits || index >= recentFrom)} class:failed={message.status === "Failed"}
-        ontoggle={event => {
-          if (!hasDiff && event.currentTarget.open) expanded.add(message.id);
-          else expanded.delete(message.id);
-        }}>
+        use:disclosure={{ id: message.id, folds, preferred: hasDiff && (!transcriptSettings.autoCollapseEdits || index >= recentFrom) }}
+        class:failed={message.status === "Failed"}>
         <summary title={timestamp} class:opening={avatarRows.has(index)}>
           {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
           <span class="tool-title">{message.title}</span>
@@ -148,7 +145,7 @@
         </summary>
         {#if message.diff}
           <Diff diff={message.diff} {openFile} />
-        {:else if expanded.has(message.id) || searching}
+        {:else if folds.get(message.id) || searching}
           <div class="tool-detail">
             {#each message.input as field}
               <div class="field"><span>{field.label}</span><pre>{field.value}</pre></div>
@@ -167,27 +164,27 @@
     {:else if message.kind === "compaction"}
       {@const label = message.agent ? `Context compacted · ${message.agent}` : "Context compacted"}
       {#if message.summary}
-        <details class="compaction">
+        <details class="compaction" data-message-id={message.id} use:disclosure={{ id: message.id, folds, preferred: false }}>
           <summary class="notice" title={timestamp}>{label}<span class="chevron" aria-hidden="true">›</span>{@render rewindButton(message)}</summary>
           <div class="summary"><Markdown text={message.summary} /></div>
         </details>
       {:else}
-        <div class="notice" title={timestamp}>{label}{@render rewindButton(message)}</div>
+        <div class="notice" data-message-id={message.id} title={timestamp}>{label}{@render rewindButton(message)}</div>
       {/if}
     {:else if message.kind === "diagnostic"}
-      <div class="diagnostic" class:warning={message.level === "warning"} class:failed={message.level === "error"} role="status">{message.text}</div>
+      <div class="diagnostic" data-message-id={message.id} class:warning={message.level === "warning"} class:failed={message.level === "error"} role="status">{message.text}</div>
     {:else if message.kind === "failure"}
-      <div class="failure" title={timestamp} role="alert">{message.text}</div>
+      <div class="failure" data-message-id={message.id} title={timestamp} role="alert">{message.text}</div>
     {:else if message.kind === "notice"}
       {#if message.detail}
-        <details class="interstitial">
+        <details class="interstitial" data-message-id={message.id} use:disclosure={{ id: message.id, folds, preferred: false }}>
           <summary class="notice" class:failed={message.failed} title={timestamp}>
             {message.text}<span class="chevron" aria-hidden="true">›</span>
           </summary>
           <div class="notice-detail">{message.detail}</div>
         </details>
       {:else}
-        <div class="notice" class:failed={message.failed} title={timestamp}>
+        <div class="notice" data-message-id={message.id} class:failed={message.failed} title={timestamp}>
           {message.text}
           {#if message.model}
             {@const modelInfo = [labels.get(message.model) ?? message.model, message.effort].filter(Boolean).join(" · ")}

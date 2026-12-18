@@ -61,7 +61,7 @@ Type `@` to reference files, directories, skills, models, model groups, or subag
 
 ### Session shortcuts
 
-Your draft stays visible at the bottom while you scroll back through the conversation. Click **↓** to jump back to the latest output.
+Your draft stays visible at the bottom while you scroll back through the conversation. Switch tabs and come back to the same spot, with the same thoughts, tool calls, and edits expanded. Click **↓** to jump back to the latest output and follow along again.
 
 | Shortcut | Action |
 | --- | --- |

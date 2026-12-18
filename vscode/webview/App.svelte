@@ -1,15 +1,19 @@
 <script lang="ts" module>
   import type { WebviewMessage } from "../src/protocol";
+  import type { ReadingPosition } from "./reading";
   declare function acquireVsCodeApi(): {
     postMessage(message: WebviewMessage): void;
     getState(): unknown;
     setState(state: { projectPath: string; sessionId: string; draft: string; savedDrafts: string[];
-      recoveryKey?: string; pendingDraft?: string; layout: { index: number; offset: number }[] }): void;
+      recoveryKey?: string; pendingDraft?: string; layout: { index: number; offset: number }[];
+      reading?: ReadingPosition; folds: [string, boolean][] }): void;
   };
 </script>
 
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
+  import { readingPosition, restoreReading, savedPosition } from "./reading";
   import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, transcriptDefaults, type AttachmentInfo, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
   import Transcript from "./Transcript.svelte";
   import UserAvatar from "./UserAvatar.svelte";
@@ -61,6 +65,16 @@
   let settings = $state<Settings>({});
   let matches = $state<FileMatches>();
   const saved = vscode.getState();
+  const folds = new SvelteMap<string, boolean>();
+  if (saved && typeof saved === "object" && "folds" in saved && Array.isArray(saved.folds)) {
+    for (const entry of saved.folds) {
+      if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "boolean") {
+        folds.set(entry[0], entry[1]);
+      }
+    }
+  }
+  const initialReading = savedPosition(saved && typeof saved === "object" && "reading" in saved ? saved.reading : undefined);
+  let reading = $state.raw(initialReading);
   const restored = saved && typeof saved === "object" && "projectPath" in saved && typeof saved.projectPath === "string"
     && "sessionId" in saved && typeof saved.sessionId === "string"
     ? { projectPath: saved.projectPath, id: saved.sessionId } : undefined;
@@ -100,7 +114,7 @@
     const identity = session ?? restored;
     if (identity?.projectPath) vscode.setState({ projectPath: identity.projectPath, sessionId: identity.id,
       draft: shell ? "" : draft, savedDrafts: [...savedDrafts], recoveryKey, layout,
-      pendingDraft: sending ? submittedDraft : undefined });
+      pendingDraft: sending ? submittedDraft : undefined, folds: [...folds], reading: follow ? undefined : reading });
   });
   let sending = $state(false);
   let submittedDraft = "";
@@ -114,7 +128,7 @@
   let thread: HTMLElement;
   let transcript: HTMLElement = $state()!;
   let searching = $state(false);
-  let follow = $state(true);
+  let follow = $state(!initialReading);
   let viewportHeight = $state(0);
   let contentHeight = $state(0);
   let scrollTop = $state(0);
@@ -458,6 +472,11 @@
         totals = undefined;
       }
       connectionLost = undefined;
+      const restore = !session && initialReading;
+      if (folds.size && (!session || next.messages.length < session.messages.length)) {
+        const retained = new Set(next.messages.map(row => row.id));
+        for (const id of folds.keys()) if (!retained.has(id)) folds.delete(id);
+      }
       session = next;
       if (session.providerWait || session.status === "idle") provider = session.providerWait;
       if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
@@ -465,7 +484,8 @@
       }
       // A queued prompt can take over without an intervening idle snapshot.
       if (session.status !== "busy" || session.promptId !== stoppingPrompt) stoppingPrompt = undefined;
-      if (follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
+      if (restore) void tick().then(() => restoreReading(transcript, restore));
+      else if (follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
     }
     window.addEventListener("message", receive);
     narrowWindow.addEventListener("change", resize);
@@ -550,7 +570,8 @@
         <div class="history-viewport" class:separated={!follow && overflow > 0}>
         <div class="transcript" bind:this={transcript} bind:clientHeight={viewportHeight} onscroll={() => {
           scrollTop = transcript.scrollTop;
-          follow = transcript.scrollHeight - scrollTop - transcript.clientHeight < 80;
+          follow = transcript.scrollHeight - scrollTop - transcript.clientHeight <= 2;
+          if (!follow && session) reading = readingPosition(transcript);
         }}>
           <div class="thread-content" bind:clientHeight={contentHeight}>
           {#if !session}
@@ -559,7 +580,7 @@
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
             {@const revision = session.historyRevision}
-            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching}
+            <Transcript messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               rewind={session.status === "idle" && revision && !sending

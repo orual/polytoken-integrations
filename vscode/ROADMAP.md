@@ -6,9 +6,9 @@ Let people read earlier messages while drafting a reply, then collect
 comments on responses, diffs, plans, and files into one review.
 
 - [x] Keep the draft visible while scrolling back through the transcript.
-- [ ] Restore each tab’s reading position when switching conversations. Follow
+- [x] Restore each tab’s reading position when switching conversations. Follow
   new output only if the reader was already at the bottom.
-- [ ] Remember which thoughts, tool calls, and edits the reader expanded or
+- [x] Remember which thoughts, tool calls, and edits the reader expanded or
   collapsed, including manual overrides of automatic folding.
 - [ ] Comment on any text selection in an assistant response. Include the
   selected passage when sending the review.
@@ -46,7 +46,8 @@ the IDE.
 ## Testing and distribution
 
 - [ ] Automate Chromium webview tests for scrolling, drafting, and review interactions.
-- [ ] Exercise Remote SSH, Tunnels, WSL, and dev containers on real workspace hosts.
+- [x] Exercise VS Code Tunnels and WSL on real workspace hosts.
+- [ ] Exercise Remote SSH and dev containers on real workspace hosts.
 - [ ] Recover the native `@polytoken` Chat participant after a stream disconnect.
 - [ ] Automate compatibility checks against Polytoken’s `main` in a private
   environment. Prefer upstream push events and coalesce queued builds.
@@ -55,7 +56,7 @@ the IDE.
 - [ ] Publish the existing release VSIXs to Open VSX once publisher setup is complete.
 - [ ] Switch the comment plugin to signed releases when upstream verification supports them.
 
-## Linux portability
+## Linux portability (completed)
 
 Keep the glibc release builds compatible with the [VS Code Server Linux
 baseline](https://code.visualstudio.com/docs/remote/linux). Building directly
