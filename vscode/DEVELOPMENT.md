@@ -63,7 +63,7 @@ The Linux build uses Rocky Linux 8 (glibc 2.28). The Alpine build links against 
 
 Before cutting a new release:
 
-1. Set the same version in `vscode/package.json`, `vscode/package-lock.json`, and `[workspace.package]` in the root `Cargo.toml`. Run `cargo check --workspace` to update `Cargo.lock`.
+1. Set the same version in `vscode/package.json`, `vscode/package-lock.json`, `plugins/comment/polytoken.plugin.json`, and `[workspace.package]` in the root `Cargo.toml`. Run `cargo check --workspace` to update `Cargo.lock`.
 2. Update the `fetchNpmDeps` hash in `vscode/default.nix` with `prefetch-npm-deps vscode/package-lock.json`.
 3. Add highlights at the top of [CHANGELOG.md](CHANGELOG.md) under an exact version heading such as `## 0.1.5`. Write freeform Markdown, including `###` subheadings for migration instructions or examples. VS Code displays this file on the extension’s Changelog tab.
 4. Fetch the release tags with `git fetch origin --tags`. From `vscode/`, preview the GitHub draft with `npm run --silent release-notes`. The preview reads the local changelog and committed Git history.
