@@ -288,7 +288,9 @@
         void tick().then(() => {
           const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
           if (!row) return;
-          if (row instanceof HTMLDetailsElement) row.open = true;
+          for (let parent: HTMLElement | null = row; parent && parent !== transcript; parent = parent.parentElement) {
+            if (parent instanceof HTMLDetailsElement) parent.open = true;
+          }
           if (message.diffRow) {
             const line = row.querySelector<HTMLElement>(`[data-diff-row="${CSS.escape(message.diffRow)}"]`);
             if (line) {

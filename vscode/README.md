@@ -96,7 +96,7 @@ Response and diff notes join file notes under **Pending Review** in that session
 
 Sent comments stay beside the passage or diff line. Choose **Reply** to follow up without sending your draft or other pending notes. **Resolve** folds the discussion locally. You can read the replies while it’s folded or choose **Reopen** to continue. The extension saves locations in `attribution.sqlite` and reads the text from the conversation.
 
-You can comment and follow up without the comment plugin. With the plugin enabled, agent replies addressed to a comment also appear beside it. Click the reply link in the transcript to jump back to the discussion.
+You can comment and follow up without the comment plugin. With the plugin enabled, agent replies addressed to a comment appear beside it. If the discussion is unavailable, you can still read the replies in the main transcript.
 
 Pending reviews survive window reloads in the same workspace. VS Code stores the notes and quoted text in its encrypted secret storage until you remove or send them. Restoring a review never sends it.
 

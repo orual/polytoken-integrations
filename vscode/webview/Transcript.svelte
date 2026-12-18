@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote, ReviewComment, DiscussionAction } from "../src/protocol";
   import { diffQuote } from "../src/diff";
-  import { SvelteMap } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
   import { visible } from "./highlight";
   import { toolText } from "./toolText";
@@ -39,11 +39,21 @@
   } = $props();
   const labels = $derived(new Map(models?.map(option => [option.value, option.label])));
   const autoHideThoughts = $derived(transcriptSettings.autoHideThoughts);
-  const recentFrom = $derived(recentToolsStart(messages));
+  // A saved anchor can outlive its passage. Only fold replies into cards
+  // that actually rendered, and keep replies with their own notes as roots.
+  const mounted = new SvelteSet<string>();
+  function registerDiscussion(key: string) {
+    mounted.add(key);
+    return () => { mounted.delete(key); };
+  }
+  const visibleMessages = $derived(mounted.size ? messages.filter(row =>
+    (row.kind !== "assistant" && row.kind !== "user") || !row.replyTo ||
+    !mounted.has(row.replyTo.id) || byMessage.has(row.id)) : messages);
+  const recentFrom = $derived(recentToolsStart(visibleMessages));
   const avatarRows = $derived.by(() => {
     const rows = new Set<number>();
     let previous: number | undefined;
-    for (const [index, message] of [...messages, ...streaming].entries()) {
+    for (const [index, message] of [...visibleMessages, ...streaming].entries()) {
       if (message.kind === "user") {
         previous = undefined;
       } else if (message.kind === "assistant" || message.kind === "text") {
@@ -78,7 +88,7 @@
     const threads = new Map<string, Extract<TranscriptEntry, { kind: "user" | "assistant" }>[]>();
     if (!comments.some(note => note.discussion)) return threads;
     for (const row of messages) {
-      if ((row.kind !== "user" && row.kind !== "assistant") || !row.replyTo) continue;
+      if ((row.kind !== "user" && row.kind !== "assistant") || !row.replyTo || byMessage.has(row.id)) continue;
       const entries = threads.get(row.replyTo.id) ?? [];
       entries.push(row);
       threads.set(row.replyTo.id, entries);
@@ -108,7 +118,8 @@
   {#each byMessage.get(id) ?? [] as note (note.key)}
     {#if file === undefined ? !note.source.diff && (note.source.passage?.block ?? -1) === index :
         note.source.diff?.file === file && note.source.diff.index === index}
-      <ReviewCard {note} {githubId} {agentAvatar} {model} {submitting} {discuss} replies={replies.get(note.key)} save={value => {
+      <ReviewCard {note} {githubId} {agentAvatar} {model} {submitting} {discuss} {registerDiscussion} {replyActions}
+        replies={replies.get(note.key)} save={value => {
         if (note.comment) updateComment?.(note.key, value);
         else {
           if (value) comment?.(note.source, value);
@@ -175,8 +186,23 @@
   {/if}
 {/snippet}
 
+{#snippet copyButton(text: string)}
+  {#if copy && text}
+    <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(text)}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+        <rect x="5.5" y="5.5" width="9" height="9" rx="1" /><path d="M10.5 4V2.5q0-1-1-1h-7q-1 0-1 1v7q0 1 1 1H4" />
+      </svg>
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet replyActions(reply: Extract<TranscriptEntry, { kind: "user" | "assistant" }>)}
+  {@render copyButton(reply.text)}
+  {@render rewindButton(reply)}
+{/snippet}
+
 <div class="messages" bind:this={transcript} aria-label="Transcript">
-  {#each messages as message, index (message.id)}
+  {#each visibleMessages as message, index (message.id)}
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
       ? clock.format(Date.parse(message.timestamp)) : undefined}
     {#if message.kind === "thought"}
@@ -304,13 +330,7 @@
             <Markdown text={message.text} notes={comment ? blockNotes : undefined} />
           {/if}
         {/if}
-        {#if copy && text}
-          <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(text)}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-              <rect x="5.5" y="5.5" width="9" height="9" rx="1" /><path d="M10.5 4V2.5q0-1-1-1h-7q-1 0-1 1v7q0 1 1 1H4" />
-            </svg>
-          </button>
-        {/if}
+        {@render copyButton(text)}
         {#if comment && message.kind === "assistant" && text}
           <button class="comment" title="Comment on response" aria-label="Comment on response"
             onmousedown={event => event.preventDefault()} onclick={() => review?.open({ id: message.id, quote: text })}>
@@ -325,10 +345,10 @@
   {/each}
   {#each streaming as part, index}
     {#if part.kind === "thought"}
-      {@render thought(part.text, index === streaming.length - 1, avatarRows.has(messages.length + index))}
+      {@render thought(part.text, index === streaming.length - 1, avatarRows.has(visibleMessages.length + index))}
     {:else}
       <article class="message" aria-label="Agent response">
-        {#if avatarRows.has(messages.length + index)}{@render agentAvatar(model)}{:else}<span></span>{/if}
+        {#if avatarRows.has(visibleMessages.length + index)}{@render agentAvatar(model)}{:else}<span></span>{/if}
         <Markdown text={part.text} />
       </article>
     {/if}

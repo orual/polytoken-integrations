@@ -3,8 +3,10 @@
   import Markdown from "./Markdown.svelte";
   import UserAvatar from "./UserAvatar.svelte";
 
-  let { note, githubId, agentAvatar, model, submitting, save, replies = [], discuss }: {
+  let { note, githubId, agentAvatar, model, submitting, save, replies = [], discuss, registerDiscussion, replyActions }: {
     note: ReviewComment;
+    registerDiscussion: (key: string) => () => void;
+    replyActions: import("svelte").Snippet<[Extract<TranscriptEntry, { kind: "user" | "assistant" }>]>;
     githubId?: string;
     agentAvatar: import("svelte").Snippet<[string?]>;
     model?: string;
@@ -17,8 +19,9 @@
   let draft = $state<string>();
   let editing = $derived(!note.comment || draft !== undefined);
   let marked = $state(false);
-  let showResolved = $state(false);
-  let collapsed = $derived(note.discussion?.resolved && !showResolved);
+  $effect(() => {
+    if (note.discussion) return registerDiscussion(note.key);
+  });
   let sending = $derived(!!note.discussion?.sending);
   let wasSending = false;
   $effect(() => {
@@ -125,18 +128,13 @@
     {#if !marked && !note.source.diff}
       <div class="reference">{note.source.passage ? note.source.quote : "Whole response"}</div>
     {/if}
-    {#if note.discussion?.resolved}
-      <button class="resolved" aria-expanded={showResolved} onclick={() => showResolved = !showResolved}>
-        ✓ Resolved · {replies.length} {replies.length === 1 ? "reply" : "replies"} {showResolved ? "⌃" : "⌄"}
-      </button>
-    {/if}
-    {#if !collapsed && (!editing || note.discussion)}
+    {#snippet history()}
       <div class="entry">
         <UserAvatar {githubId} />
         <div class="body"><span class="sr-only">You: </span>{note.comment}</div>
       </div>
       {#each replies as reply (reply.id)}
-        <div class="entry">
+        <div class="entry reply" data-message-id={reply.id}>
           {#if reply.kind === "user"}
             <UserAvatar {githubId} />
             <div class="body"><span class="sr-only">You: </span>{reply.text}</div>
@@ -144,8 +142,17 @@
             {@render agentAvatar(reply.model ?? model)}
             <div><span class="sr-only">{reply.model ?? model ?? "Polytoken"}: </span><Markdown text={reply.text} /></div>
           {/if}
+          {@render replyActions(reply)}
         </div>
       {/each}
+    {/snippet}
+    {#if note.discussion?.resolved}
+      <details>
+        <summary>✓ Resolved · {replies.length} {replies.length === 1 ? "reply" : "replies"}</summary>
+        {@render history()}
+      </details>
+    {:else if !editing || note.discussion}
+      {@render history()}
     {/if}
     {#if editing}
       <div class="entry">
@@ -170,7 +177,6 @@
       <div class="thread-actions">
         {#if !resolved}<button disabled={sending} onclick={() => draft = ""}>Reply</button>{/if}
         <button disabled={sending} onclick={() => {
-          showResolved = false;
           discuss?.({ type: "resolveDiscussion", key: note.key, resolved: !resolved });
         }}>{resolved ? "Reopen" : "Resolve"}</button>
       </div>
@@ -206,11 +212,17 @@
   .reference { font-size: 11px; opacity: .75; max-height: 5em; overflow: auto; margin-bottom: 4px; }
   .body { white-space: pre-wrap; }
   .entry { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; }
+  .reply { position: relative; padding-right: 22px; }
+  .reply:has(> :global(.rewind)) { padding-right: 44px; }
+  .reply:has(> :global(.rewind)) > :global(.copy) { right: 22px; }
+  .reply > :global(button) { top: 0; }
+  .reply:hover > :global(button) { opacity: 1; }
   .entry + .entry, .thread-actions { margin-top: 6px; }
-  .thread-actions, button.resolved { color: var(--vscode-descriptionForeground, #aaa); font-size: 11px; }
+  .thread-actions, summary { color: var(--vscode-descriptionForeground, #aaa); font-size: 11px; }
   .thread-actions { display: flex; gap: 10px; padding-left: 24px; }
-  .thread-actions button, button.resolved { padding: 0; }
-  .thread-actions button:hover, button.resolved:hover { color: var(--vscode-foreground, #ddd); text-decoration: underline; }
+  summary { cursor: pointer; }
+  .thread-actions button { padding: 0; }
+  .thread-actions button:hover, summary:hover { color: var(--vscode-foreground, #ddd); text-decoration: underline; }
   [role="alert"] { color: var(--vscode-errorForeground, #f48771); }
   textarea {
     display: block; width: 100%; resize: vertical; field-sizing: content; min-height: 3em; max-height: 30vh;
