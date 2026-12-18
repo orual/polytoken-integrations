@@ -92,7 +92,11 @@ In an inline diff, hover over an added, removed, or unchanged line and click **+
 
 Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. **Send notes** previews the quotes and comments together before you send them. You don’t need the comment plugin for this.
 
-Pending reviews survive window reloads in the same workspace. VS Code stores the notes and quoted text in its encrypted secret storage until you remove or send them. If a file changed, the extension restores the gutter comment only when it can find a unique match for the quote. Restoring a review never sends it.
+Pending reviews survive window reloads in the same workspace. VS Code stores the notes and quoted text in its encrypted secret storage until you remove or send them. Restoring a review never sends it.
+
+File comments follow the quoted text as it moves. If you rewrite the same number of lines, Polytoken can still locate the selection when the surrounding lines match in just one place. Open a gutter comment marked **Code changed** to compare the original selection with the current code. Use **Remove Review Note** if the edit addressed your feedback.
+
+If Polytoken can’t locate a pending note, hover over it in **Pending Review** to see the original quote. Sending a review always uses the original quote and coordinates.
 
 Select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+K Ctrl+Alt+P` / `Cmd+K Cmd+Option+P`) to send it with instructions to a session. Under **More Polytoken Actions**, you can also:
 

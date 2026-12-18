@@ -14,6 +14,15 @@ pub struct Anchor {
     pub comment_end: u32,
     pub quote_start: u32,
     pub quote_end: u32,
+    pub context: Option<String>,
+}
+
+fn has_context(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comment_anchors') WHERE name='context')",
+        [],
+        |row| row.get(0),
+    )
 }
 
 pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> Result<()> {
@@ -28,9 +37,12 @@ pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> Resu
            PRIMARY KEY (project, session, id)
          ) WITHOUT ROWID;",
     )?;
+    if !has_context(&tx)? {
+        tx.execute("ALTER TABLE comment_anchors ADD COLUMN context TEXT", [])?;
+    }
     for anchor in anchors {
         tx.execute(
-            "INSERT INTO comment_anchors VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO comment_anchors VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 project,
                 session,
@@ -40,7 +52,8 @@ pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> Resu
                 anchor.comment_start,
                 anchor.comment_end,
                 anchor.quote_start,
-                anchor.quote_end
+                anchor.quote_end,
+                anchor.context
             ],
         )?;
     }
@@ -60,10 +73,15 @@ pub fn load(db: &Path, project: &str, session: &str) -> Result<Vec<Anchor>> {
     )? {
         return Ok(Vec::new());
     }
-    let mut query = conn.prepare(
-        "SELECT id, path, digest, comment_start, comment_end, quote_start, quote_end
+    let context = if has_context(&conn)? {
+        "context"
+    } else {
+        "NULL"
+    };
+    let mut query = conn.prepare(&format!(
+        "SELECT id, path, digest, comment_start, comment_end, quote_start, quote_end, {context}
          FROM comment_anchors WHERE project=? AND session=?",
-    )?;
+    ))?;
     let rows = query.query_map((project, session), |row| {
         Ok(Anchor {
             id: row.get(0)?,
@@ -73,6 +91,7 @@ pub fn load(db: &Path, project: &str, session: &str) -> Result<Vec<Anchor>> {
             comment_end: row.get(4)?,
             quote_start: row.get(5)?,
             quote_end: row.get(6)?,
+            context: row.get(7)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

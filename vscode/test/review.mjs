@@ -36,7 +36,7 @@ const vscode = {
     showTextDocument: async (...args) => { opened = args; },
   },
 };
-let ReviewQueue, CommentAnchors;
+let ReviewQueue, CommentAnchors, selectionContext;
 const load = Module._load;
 try {
   Module._load = function (id, ...args) {
@@ -44,7 +44,7 @@ try {
     return load.call(this, id, ...args);
   };
   ({ ReviewQueue } = require('../dist/review.js'));
-  ({ CommentAnchors } = require('../dist/commentAnchors.js'));
+  ({ CommentAnchors, selectionContext } = require('../dist/commentAnchors.js'));
 } finally {
   Module._load = load;
 }
@@ -306,6 +306,87 @@ test('unsent file, response and deletion notes survive reload without delivery o
   assert.match(deliveries[0].text, /unsaved editor contents.*unique source.*removed, original line 18.*old value.*keep this/s);
   assert.doesNotMatch(deliveries[0].text, /the answer/);
   assert.equal(storage.size, 0);
+  third.dispose();
+});
+
+test('changed lines retain the original review through reload, submission, and replay', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'polytoken-context-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = join(dir, 'anchors.sqlite');
+  const uri = vscode.Uri.parse('/one/example.ts');
+  const before = 'function privateHelper() {';
+  const after = '  return result;';
+  const original = '  const result = 42;';
+  const replacement = '  const result = compute();';
+  let lines = [before, original, after];
+  const doc = {
+    uri, eol: 1, get lineCount() { return lines.length; },
+    lineAt(line) {
+      return { text: lines[line], range: { start: { line, character: 0 }, end: { line, character: lines[line].length } } };
+    },
+    getText(range) {
+      return range ? lines.slice(range.start.line, range.end.line + 1).join('\n') : lines.join('\n');
+    },
+  };
+  let change, saved, payload;
+  const prior = vscode.workspace.onDidChangeTextDocument;
+  vscode.workspace.onDidChangeTextDocument = listener => { change = listener; return disposable(); };
+  vscode.workspace.textDocuments = [doc];
+  t.after(() => {
+    vscode.workspace.textDocuments = [];
+    vscode.workspace.onDidChangeTextDocument = prior;
+  });
+  const created = [];
+  const anchors = new CommentAnchors(db, (uri, range) => {
+    const item = { ...thread(uri.fsPath), uri, range };
+    created.push(item);
+    return item;
+  });
+  const restart = async () => {
+    const queue = new ReviewQueue(async () => target, async (_, text) => { payload = text; return true; },
+      async () => true, anchors);
+    await queue.restore({ get: async () => saved, store: async (_, value) => { saved = value; },
+      delete: async () => { saved = undefined; } }, 'workspace');
+    return queue;
+  };
+  const first = await restart();
+  const part = { ...excerpt(uri.fsPath, '/one'), text: original, startLine: 2, endLine: 2, endColumn: original.length + 1 };
+  const item = anchors.create(uri, doc.lineAt(1).range);
+  first.add(item, part, 'why?', selectionContext(doc, part));
+  await first.flush();
+  const edit = () => change({ document: doc, contentChanges: [{ text: lines.join('\n') }] });
+  lines = ['// moved', before, replacement, after];
+  edit();
+  assert.equal(item.range.start.line, 2);
+  assert.deepEqual(item.comments.map(c => c.body), ['why?', original]);
+  first.dispose();
+  const second = await restart();
+  const [pending] = second.getChildren();
+  assert.equal(pending.thread.range.start.line, 2);
+  assert.equal(pending.thread.comments[1].body, original);
+  confirm = async (_, options, action) => action;
+  await second.submit(target);
+  assert.ok(payload.includes(original) && !payload.includes(replacement) && !payload.includes(before));
+  assert.ok(!(await readFile(db)).includes(before));
+  second.dispose();
+  const third = await restart();
+  const rows = transcript([{ type: 'user', content: payload }]);
+  await third.syncReplies(target, rows);
+  const sent = created.at(-1);
+  assert.equal(sent.disposed, 0);
+  assert.deepEqual(sent.comments.map(c => c.body), ['why?', original]);
+  lines[2] = original;
+  edit();
+  assert.deepEqual(sent.comments.map(c => c.body), ['why?']);
+  lines = [before, replacement, after, before, replacement, after];
+  edit();
+  assert.equal(sent.disposed, 1);
+  lines = [before, replacement, after];
+  edit();
+  assert.equal(created.at(-1).range.start.line, 1);
+  await third.remove(created.at(-1));
+  await third.syncReplies(target, rows);
+  assert.equal(created.at(-1).disposed, 1);
   third.dispose();
 });
 

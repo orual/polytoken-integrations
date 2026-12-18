@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { selectionContext } from "./commentAnchors";
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ToolLocation } from "./protocol";
@@ -77,13 +78,14 @@ export class Plans implements vscode.Disposable {
     const selection = editor.selection;
     const { document } = editor;
     const capture = excerpt(document, selection, vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath);
+    const context = selectionContext(document, capture);
     const text = await vscode.window.showInputBox({
       placeHolder: `Review note for line ${selection.start.line + 1} · Enter to add`,
     });
     if (!text?.trim() || editor.document.isClosed) return;
     const thread = this.createThread(document.uri, selection);
     if (this.documents.has(document.uri.toString())) this.add({ thread, text });
-    else this.queue.add(thread, capture, text);
+    else this.queue.add(thread, capture, text, context);
   }
 
   add({ thread, text }: vscode.CommentReply) {
@@ -91,7 +93,8 @@ export class Plans implements vscode.Disposable {
     if (!document || !thread.range || !text.trim()) return;
     if (!this.documents.has(thread.uri.toString())) {
       const project = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
-      return this.queue.add(thread, excerpt(document, thread.range, project), text);
+      const part = excerpt(document, thread.range, project);
+      return this.queue.add(thread, part, text, selectionContext(document, part));
     }
     const range = thread.range.isEmpty ? document.lineAt(thread.range.start).range : thread.range;
     const quote = document.getText(range).split(/\r?\n/).map(line => `> ${line}`).join("\n");

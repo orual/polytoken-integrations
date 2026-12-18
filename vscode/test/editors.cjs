@@ -52,7 +52,7 @@ exports.run = async () => {
   await waitForTabs(2);
   const { Plans } = require("../dist/documents.js");
   const captured = [];
-  const plans = new Plans({ add: (thread, part, comment) => captured.push({ thread, part, comment }) });
+  const plans = new Plans({ add: (thread, part, comment, context) => captured.push({ thread, part, comment, context }) });
   try {
     const text = "# Review\nCheck the write path.";
     const directory = path.resolve(root, "../test-session");
@@ -97,6 +97,22 @@ exports.run = async () => {
       assert.equal(part.startColumn, 11);
       assert.equal(part.endColumn, 13);
       assert.equal(await fs.readFile(source, "utf8"), "const x = 1;\n");
+      const { locate } = require("../dist/commentAnchors.js");
+      const sample = await vscode.workspace.openTextDocument({ content: "function f() {\r\n  return 42;\r\n}\r\n" });
+      const sampleEditor = await vscode.window.showTextDocument(sample);
+      const selection = new vscode.Range(1, 9, 1, 11);
+      plans.add({ thread: controller.createCommentThread(sample.uri, selection, []), text: "Check value" });
+      const { part: selected, context } = captured[1];
+      assert.ok(await sampleEditor.edit(edit => {
+        edit.insert(sample.lineAt(0).range.start, "// moved\n");
+        edit.replace(selection, "value");
+      }));
+      const moved = locate(sample, selected.text, context);
+      assert.ok(moved.changed && moved.range.isEqual(sample.lineAt(2).range));
+      assert.ok(await sampleEditor.edit(edit => edit.replace(new vscode.Range(2, 9, 2, 14), "42")));
+      const restored = locate(sample, selected.text, context);
+      assert.ok(!restored.changed && restored.range.isEqual(new vscode.Range(2, 9, 2, 11)));
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
       const { formatExcerpt } = require("../dist/selection.js");
       const feedback = formatExcerpt(part, captured[0].comment);
       const receiver = await native.attachSession(root, second.id);

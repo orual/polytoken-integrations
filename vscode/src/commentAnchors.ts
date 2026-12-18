@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { native, type SessionRef } from "./sessions";
 import { commentPreamble, type TranscriptEntry } from "./protocol";
+import type { Excerpt } from "./selection";
 
 export interface Anchor {
   id: string;
@@ -12,6 +13,7 @@ export interface Anchor {
   commentEnd: number;
   quoteStart: number;
   quoteEnd: number;
+  context?: string;
 }
 
 type Saved = Anchor & { digest: string };
@@ -23,16 +25,71 @@ export interface Discussion {
   target: SessionRef;
   path: string;
   quote: string;
+  context?: string;
+  changed?: boolean;
   comments: vscode.Comment[];
   thread?: vscode.CommentThread;
 }
 
-export function quoteRange(doc: vscode.TextDocument, quote: string) {
+// Keep neighbouring source out of the database and the prompt. Lengths let
+// us skip hashing most candidate pairs while typing in a large document.
+function fingerprint(before?: string, after?: string) {
+  if (!before?.trim() && !after?.trim()) return;
+  return `${before?.length ?? -1}:${after?.length ?? -1}:${digest(JSON.stringify([before, after]))}`;
+}
+
+export function selectionContext(doc: vscode.TextDocument, part: Excerpt) {
+  const first = part.startLine - 1;
+  const next = part.endColumn === 1 ? part.endLine - 1 : part.endLine;
+  const neighbours = fingerprint(first ? doc.lineAt(first - 1).text : undefined,
+    next < doc.lineCount ? doc.lineAt(next).text : undefined);
+  if (!neighbours) return;
+  const whole = part.startColumn === 1 &&
+    (part.endColumn === 1 || part.endColumn === doc.lineAt(next - 1).text.length + 1);
+  return whole ? `${neighbours}:whole` : neighbours;
+}
+
+function contextualRange(doc: vscode.TextDocument, text: string, quote: string, context: string) {
+  const neighbours = context.replace(/:whole$/, "");
+  const [before, after] = neighbours.split(":", 2).map(Number);
+  const lines = text.split(/\r?\n/);
+  const span = quote.replace(/\r?\n$/, "").split(/\r?\n/).length;
+  let match: number | undefined;
+  for (let i = 0; i + span <= lines.length; i++) {
+    const left = lines[i - 1], right = lines[i + span];
+    if ((left?.length ?? -1) !== before || (right?.length ?? -1) !== after ||
+        fingerprint(left, right) !== neighbours) continue;
+    if (match !== undefined) return;
+    match = i;
+  }
+  if (match === undefined) return;
+  const last = doc.lineAt(match + span - 1);
+  return new vscode.Range(doc.lineAt(match).range.start,
+    quote.endsWith("\n") ? last.rangeIncludingLineBreak.end : last.range.end);
+}
+
+export function locate(doc: vscode.TextDocument, quote: string, context?: string) {
   const text = doc.getText();
   const normalized = quote.replace(/\r?\n/g, doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n");
+  const range = context && contextualRange(doc, text, normalized, context);
+  if (range) {
+    const block = doc.getText(range);
+    if (block === normalized) return { range, changed: false };
+    const offset = block.indexOf(normalized);
+    if (offset < 0 || context.endsWith(":whole")) return { range, changed: true };
+    if (block.lastIndexOf(normalized) !== offset) return;
+    const start = doc.offsetAt(range.start) + offset;
+    return { range: new vscode.Range(doc.positionAt(start), doc.positionAt(start + normalized.length)), changed: false };
+  }
   const start = text.indexOf(normalized);
   if (!normalized || start < 0 || text.indexOf(normalized, start + 1) >= 0) return;
-  return new vscode.Range(doc.positionAt(start), doc.positionAt(start + normalized.length));
+  return { range: new vscode.Range(doc.positionAt(start), doc.positionAt(start + normalized.length)), changed: false };
+}
+
+export function showOriginal(comments: vscode.Comment[], quote: string, changed?: boolean) {
+  if (!changed) return comments;
+  return [...comments, { body: quote, author: { name: "Original selection · code changed" },
+    mode: vscode.CommentMode.Preview }];
 }
 
 export class CommentAnchors {
@@ -72,7 +129,7 @@ export class CommentAnchors {
       const body = text.slice(row.commentStart, row.commentEnd);
       const quote = text.slice(row.quoteStart, row.quoteEnd);
       if (!body || !quote) continue;
-      result.push({ id: row.id, target, path: row.path, quote, state: "replayed",
+      result.push({ id: row.id, target, path: row.path, quote, context: row.context, state: "replayed",
         comments: [{ body, author: { name: "You" }, mode: vscode.CommentMode.Preview }] });
     }
     return result;
@@ -80,20 +137,24 @@ export class CommentAnchors {
 
   place(note: Discussion, doc: vscode.TextDocument) {
     if (doc.uri.fsPath !== note.path || !["file", "vscode-remote"].includes(doc.uri.scheme)) return;
-    const range = quoteRange(doc, note.quote);
-    if (!range) {
+    const location = locate(doc, note.quote, note.context);
+    if (!location) {
       note.thread?.dispose();
       note.thread = undefined;
       return;
     }
-    if (note.thread) note.thread.range = range;
-    else {
+    const { range, changed } = location;
+    if (note.thread) {
+      note.thread.range = range;
+      if (changed === note.changed) return;
+    } else {
       note.thread = this.create(doc.uri, range);
       note.thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
       note.thread.canReply = false;
       note.thread.contextValue = "polytoken.sentComment";
-      note.thread.label = `Polytoken · ${note.target.sessionId}`;
-      note.thread.comments = note.comments;
     }
+    note.changed = changed;
+    note.thread.label = `Polytoken · ${note.target.sessionId}${changed ? " · Code changed" : ""}`;
+    note.thread.comments = showOriginal(note.comments, note.quote, changed);
   }
 }
