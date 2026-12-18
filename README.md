@@ -1,8 +1,8 @@
 # Polytoken integrations
 
-Editor integrations, Nix Home Manager modules, and companion tools for [Polytoken](https://polytoken.dev). If you are new to Polytoken, it is an LLM agent harness. Start with the [Polytoken documentation](https://docs.polytoken.dev). In VS Code, run **Polytoken: Install and Set Up** to install the CLI and configure a provider. The Home Manager module also installs the CLI automatically. For other integrations, install `polytoken` first.
+Editor integrations, Nix Home Manager modules, and companion tools for [Polytoken](https://polytoken.dev). If you are new to Polytoken, it is an LLM agent harness. Start with the [Polytoken documentation](https://docs.polytoken.dev). In VS Code, run **Polytoken: Install and Set Up** to install the CLI and configure a provider after you've installed the extension. The Home Manager module also installs the CLI automatically. For other integrations, install `polytoken` first.
 
-Supports Linux (x86-64, ARM64) and Apple Silicon macOS. All integrations talk to the `polytoken` CLI and daemon on your workspace host; none bundle Polytoken or its configuration.
+Supports Linux (x86-64, ARM64) and Apple Silicon macOS. All integrations talk to the `polytoken` CLI and daemon on your workspace host.
 
 ## What's in this repository
 
@@ -14,7 +14,7 @@ See [Polytoken for VS Code](vscode/README.md) for usage and installation, and [V
 
 ### ACP adapter (`polytoken-attach-acp`)
 
-Connects ACP v1 editors such as Zed to Polytoken daemon sessions. Polytoken manages the session, model, tools, and permissions; the editor is another client, so closing the editor leaves the daemon and any running turn intact.
+Connects ACP v1 editors such as Zed to Polytoken.
 
 See [ACP adapter guide](docs/acp.md) for Zed setup, session controls, and ACP-specific details.
 
