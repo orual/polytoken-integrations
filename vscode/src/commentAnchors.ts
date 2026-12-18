@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { native, type SessionRef } from "./sessions";
-import { commentPreamble, type TranscriptEntry } from "./protocol";
+import { commentPreamble, reviewPreamble, type TranscriptEntry, type TranscriptQuote } from "./protocol";
+import { diffQuote } from "./diff";
 import type { Excerpt } from "./selection";
 
 export interface Anchor {
@@ -14,6 +15,7 @@ export interface Anchor {
   quoteStart: number;
   quoteEnd: number;
   context?: string;
+  transcript?: string;
 }
 
 type Saved = Anchor & { digest: string };
@@ -29,8 +31,26 @@ export interface Discussion {
   changed?: boolean;
   resolved?: boolean;
   sending?: boolean;
+  source?: TranscriptQuote;
+  linked?: boolean;
+  error?: string;
   comments: vscode.Comment[];
   thread?: vscode.CommentThread;
+}
+
+// Store coordinates only. Both the quote and the note come from the sent prompt.
+export function transcriptLocation({ id, diff, passage }: TranscriptQuote) {
+  return JSON.stringify({ id, diff: diff && { file: diff.file, index: diff.index },
+    passage: passage && { block: passage.block, start: passage.start, length: passage.length } });
+}
+
+function restoreSource(location: string, quote: string, messages: TranscriptEntry[]): TranscriptQuote | undefined {
+  const { id, diff, passage } = JSON.parse(location);
+  const row = messages.find(message => message.id === id);
+  if (!diff) return row?.kind === "assistant" ? { id, quote, passage } : undefined;
+  if (row?.kind !== "tool" || !row.diff) return;
+  const current = diffQuote(row.diff, diff.file, diff.index);
+  if (current?.quote === quote) return { id, ...current };
 }
 
 // Keep neighbouring source out of the database and the prompt. Lengths let
@@ -139,7 +159,9 @@ export class CommentAnchors {
   async restore(target: SessionRef, messages: TranscriptEntry[]): Promise<Discussion[]> {
     const byDigest = new Map<string, string>();
     for (const row of messages) {
-      if (row.kind === "user" && row.text.startsWith(commentPreamble)) byDigest.set(digest(row.text), row.text);
+      if (row.kind === "user" && (row.text.startsWith(commentPreamble) || row.text.startsWith(reviewPreamble))) {
+        byDigest.set(digest(row.text), row.text);
+      }
     }
     if (!byDigest.size) return [];
     await this.saving;
@@ -150,8 +172,10 @@ export class CommentAnchors {
       if (!text) continue;
       const body = text.slice(row.commentStart, row.commentEnd);
       const quote = text.slice(row.quoteStart, row.quoteEnd);
-      if (!body || !quote) continue;
+      const source = row.transcript ? restoreSource(row.transcript, quote, messages) : undefined;
+      if (!body || (row.transcript ? !source : !quote)) continue;
       result.push({ id: row.id, target, path: row.path, quote, context: row.context, state: "replayed",
+        source, linked: text.startsWith(commentPreamble),
         resolved: this.state.get<boolean>(`resolvedComment.${row.id}`, false),
         comments: [{ body, author: { name: "You" }, mode: vscode.CommentMode.Preview }] });
     }
@@ -159,7 +183,7 @@ export class CommentAnchors {
   }
 
   place(note: Discussion, doc: vscode.TextDocument) {
-    if (doc.uri.fsPath !== note.path || !["file", "vscode-remote"].includes(doc.uri.scheme)) return;
+    if (note.source || doc.uri.fsPath !== note.path || !["file", "vscode-remote"].includes(doc.uri.scheme)) return;
     const location = locate(doc, note.quote, note.context);
     if (!location) {
       note.thread?.dispose();

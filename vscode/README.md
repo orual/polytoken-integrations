@@ -92,7 +92,11 @@ In an inline diff, hover over an added, removed, or unchanged line and click **+
 
 Pending comments appear below the passage or diff line. In wide tabs, passage comments sit in the margin. Use the pencil to edit a comment or the trash icon to remove it.
 
-Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. **Send notes** opens a preview in the session tab. Choose **Back to editing** or confirm with **Send notes**. You don’t need the comment plugin for this.
+Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. The send button below the draft opens a preview in the session tab. Choose **Back to editing** or confirm with **Send notes**.
+
+Sent comments stay beside the passage or diff line. Choose **Reply** to follow up without sending your draft or other pending notes. **Resolve** folds the discussion locally. You can read the replies while it’s folded or choose **Reopen** to continue. The extension saves locations in `attribution.sqlite` and reads the text from the conversation.
+
+You can comment and follow up without the comment plugin. With the plugin enabled, agent replies addressed to a comment also appear beside it. Click the reply link in the transcript to jump back to the discussion.
 
 Pending reviews survive window reloads in the same workspace. VS Code stores the notes and quoted text in its encrypted secret storage until you remove or send them. Restoring a review never sends it.
 

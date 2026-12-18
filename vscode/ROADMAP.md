@@ -18,6 +18,7 @@ comments on responses, diffs, plans, and files into one review.
 - [x] Highlight selected passages, edit pending comments in place, and preview the review in the session tab.
 - [x] Reply from existing VS Code editor comment threads.
 - [x] Resolve and reopen discussions without losing their history.
+- [x] Keep sent passage and diff comments at their source, with inline replies, resolution, and reopening in the session tab.
 - [ ] Improve initial rendering and scrolling in very long conversations.
 - [ ] Edit queued messages in place if the daemon supports it.
 

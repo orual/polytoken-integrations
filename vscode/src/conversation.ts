@@ -569,7 +569,11 @@ export class Conversation {
 
   private matchesSource(source: TranscriptQuote) {
     const row = this.snapshot?.messages.find(row => row.id === source.id);
-    if (source.diff === undefined) return row?.kind === "assistant";
+    if (source.diff === undefined) {
+      const p = source.passage;
+      return row?.kind === "assistant" && (p === undefined || !!p && Number.isSafeInteger(p.block) && p.block >= 0 &&
+        Number.isSafeInteger(p.start) && p.start >= 0 && Number.isSafeInteger(p.length) && p.length > 0);
+    }
     if (!source.diff || row?.kind !== "tool" || !row.diff) return false;
     const current = diffQuote(row.diff, source.diff.file, source.diff.index);
     return current?.quote === source.quote && isDeepStrictEqual(current?.diff, source.diff);
@@ -1147,6 +1151,10 @@ export class Conversation {
         this.review.addTranscript({ projectPath: this.projectPath, sessionId: this.sessionId }, source, comment);
         return;
       }
+      case "replyDiscussion":
+      case "resolveDiscussion":
+        if (this.closed) return;
+        return this.review.discuss({ projectPath: this.projectPath, sessionId: this.sessionId }, message);
       case "updateComment":
         if (this.closed) return;
         return this.review.updateComment({ projectPath: this.projectPath, sessionId: this.sessionId },

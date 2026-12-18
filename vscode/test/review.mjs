@@ -284,6 +284,8 @@ test('a failed inline reply can be retried without sending unrelated pending not
 });
 
 test('unsent file, response and deletion notes survive reload without delivery or stale placement', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'polytoken-review-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const storage = new Map();
   const secrets = {
     get: async key => storage.get(key),
@@ -301,7 +303,7 @@ test('unsent file, response and deletion notes survive reload without delivery o
     const queue = new ReviewQueue(async () => assert.fail('unexpected redirect'), async (ref, text) => {
       deliveries.push({ ref, text });
       return true;
-    }, undefined, new CommentAnchors('unused', (uri, range) => {
+    }, undefined, new CommentAnchors(join(dir, 'anchors.sqlite'), (uri, range) => {
       const item = { ...thread(uri.fsPath), uri, range };
       placed.push(item);
       return item;
@@ -345,6 +347,73 @@ test('unsent file, response and deletion notes survive reload without delivery o
   assert.equal(storage.size, 0);
   third.dispose();
 });
+
+for (const linked of [false, true]) {
+  test(`session discussions survive reload, follow the original prompt and rewind (plugin: ${linked})`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'polytoken-discussions-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const db = join(dir, 'anchors.sqlite');
+    const state = memento();
+    const history = [{ type: 'assistant', blocks: [
+      { type: 'text', text: 'Check **both paths**.' },
+      { type: 'tool_use', id: 'edit', name: 'file_edit_search_replace',
+        input: { path: 'a.ts', old_string: 'removed text', new_string: 'replacement' } },
+    ] }, { type: 'tool_result', call_id: 'edit', content: 'done' }];
+    const [answer, edit] = transcript(history);
+    const passage = { id: answer.id, quote: 'both paths', passage: { block: 0, start: 6, length: 10 } };
+    const deleted = { id: edit.id, quote: 'removed text',
+      diff: { file: 0, index: 0, kind: 'removed', path: 'a.ts' } };
+    const restart = () => new ReviewQueue(async () => assert.fail('unexpected picker'), async (ref, content) => {
+      assert.deepEqual(ref, target);
+      history.push({ type: 'user', content });
+      return false;
+    }, async () => linked, new CommentAnchors(db, () => assert.fail('not an editor note'), state));
+    const first = restart();
+    first.addTranscript(target, passage, 'Which paths? 🐾');
+    first.addTranscript(target, deleted, 'Why delete this?');
+    await first.submit(target, async () => true);
+    assert.equal(history[2].content.includes('plugin__comment__reply'), linked);
+    const { count, comments } = first.statusFor(target);
+    assert.equal(count, 0);
+    assert.equal(comments.length, 2);
+    const key = comments[0].key;
+    await first.discuss(target, { type: 'resolveDiscussion', key, resolved: true });
+    first.dispose();
+    const bytes = await readFile(db);
+    for (const text of ['both paths', 'removed text', 'Which paths?', 'Why delete this?']) {
+      assert.ok(!bytes.includes(text));
+    }
+    const second = restart();
+    const replay = () => second.syncReplies(target, transcript(history));
+    await replay();
+    const restored = () => second.statusFor(target).comments;
+    const note = () => restored().find(item => item.key === key);
+    assert.deepEqual(note().source, passage);
+    assert.equal(note().discussion.resolved, true);
+    assert.equal(note().comment, 'Which paths? 🐾');
+    assert.deepEqual(restored().find(item => item.key === comments[1].key).source, deleted);
+    const action = { type: 'replyDiscussion', key, text: 'Include the fallback.' };
+    await second.discuss(target, action);
+    await second.discuss(target, { type: 'resolveDiscussion', key, resolved: false });
+    await second.discuss({ ...target, projectPath: '/other' }, action);
+    assert.equal(history.length, 3);
+    await second.discuss(target, action);
+    assert.equal(history[3].content.includes('plugin__comment__reply'), linked);
+    assert.equal(transcript(history).at(-1).replyTo.id, key);
+    if (linked) {
+      history.push({ type: 'assistant', blocks: [{ type: 'tool_use', name: 'plugin__comment__reply', id: 'response',
+        input: { comment_id: key, message: 'Covered.' } }] },
+      { type: 'tool_result', call_id: 'response', content: { text: JSON.stringify({ comment_id: key }) } });
+      assert.equal(transcript(history).at(-1).replyTo.id, key);
+    }
+    await replay();
+    assert.equal(restored().length, 2);
+    history.length = 2;
+    await replay();
+    assert.deepEqual(restored(), []);
+    second.dispose();
+  });
+}
 
 test('changed lines retain the original review through reload, submission, and replay', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'polytoken-context-'));

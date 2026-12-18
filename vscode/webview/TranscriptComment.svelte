@@ -30,7 +30,7 @@
     const prefix = document.createRange();
     prefix.selectNodeContents(block);
     prefix.setEnd(start, range.startOffset);
-    const passage = { block: Number(block.dataset.block), start: prefix.toString().length, text: range.toString() };
+    const passage = { block: Number(block.dataset.block), start: prefix.toString().length, length: range.toString().length };
     selected = { source: { id: row.dataset.messageId, quote, passage }, top,
       left: Math.max(viewport.left + 4, Math.min(box.left, viewport.right - 105)) };
   }

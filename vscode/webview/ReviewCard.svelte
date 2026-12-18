@@ -1,9 +1,12 @@
 <script lang="ts">
-  import type { PendingComment } from "../src/protocol";
+  import type { ReviewComment, DiscussionAction, TranscriptEntry } from "../src/protocol";
   import UserAvatar from "./UserAvatar.svelte";
+  import Markdown from "./Markdown.svelte";
 
-  let { note, githubId, submitting, save }: {
-    note: PendingComment;
+  let { note, githubId, submitting, save, replies = [], discuss }: {
+    note: ReviewComment;
+    replies?: Extract<TranscriptEntry, { kind: "user" | "assistant" }>[];
+    discuss?: (action: DiscussionAction) => void;
     githubId?: string;
     submitting?: boolean;
     save: (value: string | null) => void;
@@ -12,6 +15,14 @@
   let draft = $state<string>();
   let editing = $derived(!note.comment || draft !== undefined);
   let marked = $state(false);
+  let showResolved = $state(false);
+  let collapsed = $derived(note.discussion?.resolved && !showResolved);
+  let sending = $derived(!!note.discussion?.sending);
+  let wasSending = false;
+  $effect(() => {
+    if (wasSending && !sending && !note.discussion?.error) draft = undefined;
+    wasSending = sending;
+  });
 
   // Syntax highlighting replaces text nodes. Rebuild the ranges from the
   // rendered selection, skipping review cards between Markdown blocks.
@@ -48,25 +59,25 @@
     const refresh = () => {
       clear();
       let skip = passage.start;
-      let remaining = passage.text;
-      blocks: for (const block of body.querySelectorAll<HTMLElement>("[data-block]")) {
+      let remaining = passage.length;
+      for (const block of body.querySelectorAll<HTMLElement>("[data-block]")) {
         if (Number(block.dataset.block) < passage.block) continue;
         const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
         while (remaining && walker.nextNode()) {
           const node = walker.currentNode as Text;
           if (skip >= node.length) { skip -= node.length; continue; }
-          const text = node.data.slice(skip, skip + remaining.length);
-          if (!remaining.startsWith(text)) break blocks;
+          const length = Math.min(node.length - skip, remaining);
           const range = new Range();
           range.setStart(node, skip);
-          range.setEnd(node, skip + text.length);
+          range.setEnd(node, skip + length);
           ranges.push(range);
-          remaining = remaining.slice(text.length);
+          remaining -= length;
           skip = 0;
         }
         if (!remaining) break;
       }
-      marked = !remaining && ranges.length > 0;
+      const compact = (text: string) => text.replace(/\s/g, "");
+      marked = !remaining && ranges.length > 0 && compact(ranges.join("")) === compact(note.source.quote);
       if (marked) for (const range of ranges) highlight.add(range);
       else clear();
       align();
@@ -93,41 +104,68 @@
   }
 
   function cancel() {
+    if (sending) return;
     if (note.comment) draft = undefined;
     else save(null);
   }
 
   function submit() {
-    if (!draft?.trim() || submitting) return;
+    if (!draft?.trim() || submitting || sending) return;
+    if (note.discussion) return discuss?.({ type: "replyDiscussion", key: note.key, text: draft.trim() });
     save(draft.trim());
     draft = undefined;
   }
 </script>
 
-<aside class:diff={!!note.source.diff} class:editing use:mark aria-label="Pending review comment">
+<aside class:diff={!!note.source.diff} class:editing use:mark data-discussion={note.discussion ? note.key : undefined}
+  aria-label={note.discussion ? "Discussion" : "Pending review comment"}>
   <UserAvatar {githubId} />
   <div class="content">
     {#if !marked && !note.source.diff}
       <div class="reference">{note.source.passage ? note.source.quote : "Whole response"}</div>
     {/if}
+    {#if note.discussion?.resolved}
+      <button class="resolved" aria-expanded={showResolved} onclick={() => showResolved = !showResolved}>
+        ✓ Resolved · {replies.length} {replies.length === 1 ? "reply" : "replies"} {showResolved ? "⌃" : "⌄"}
+      </button>
+    {/if}
+    {#if !collapsed && (!editing || note.discussion)}
+      <div class="body">{note.comment}</div>
+      {#each replies as reply (reply.id)}
+        <div class="reply">
+          <strong>{reply.kind === "user" ? "You" : reply.model || "Polytoken"}</strong>
+          {#if reply.kind === "user"}<div class="body">{reply.text}</div>
+          {:else}<Markdown text={reply.text} />{/if}
+        </div>
+      {/each}
+    {/if}
     {#if editing}
-      <textarea use:focus bind:value={draft} rows="2" aria-label="Review note" placeholder="Leave a comment…"
+      <textarea use:focus bind:value={draft} rows="2" disabled={sending}
+        aria-label={note.discussion ? "Reply" : "Review note"} placeholder={note.discussion ? "Reply…" : "Leave a comment…"}
         onkeydown={event => {
           if (event.isComposing) return;
           if (event.key === "Escape") { event.preventDefault(); cancel(); }
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
         }}></textarea>
+      {#if note.discussion?.error}<div role="alert">{note.discussion.error}</div>{/if}
       <footer>
-        <button onclick={cancel}>Cancel</button>
-        <button class="primary" disabled={!draft?.trim() || submitting} onclick={submit}>
-          {note.comment ? "Save" : "Add to review"}
+        <button disabled={sending} onclick={cancel}>Cancel</button>
+        <button class="primary" disabled={!draft?.trim() || submitting || sending} onclick={submit}>
+          {note.discussion ? sending ? "Sending…" : "Send reply" : note.comment ? "Save" : "Add to review"}
         </button>
       </footer>
-    {:else}
-      <div class="body">{note.comment}</div>
+    {:else if note.discussion}
+      {@const resolved = note.discussion.resolved}
+      <div class="thread-actions">
+        {#if !resolved}<button disabled={sending} onclick={() => draft = ""}>Reply</button>{/if}
+        <button disabled={sending} onclick={() => {
+          showResolved = false;
+          discuss?.({ type: "resolveDiscussion", key: note.key, resolved: !resolved });
+        }}>{resolved ? "Reopen" : "Resolve"}</button>
+      </div>
     {/if}
   </div>
-  {#if !editing}
+  {#if !editing && !note.discussion}
     <div class="actions">
       <button title="Edit comment" aria-label="Edit comment" disabled={submitting} onclick={() => draft = note.comment}>
         <svg viewBox="0 0 16 16"><path d="m3 10 8-8 3 3-8 8-4 1zM9 4l3 3"/></svg>
@@ -157,6 +195,12 @@
   .content { flex: 1; min-width: 0; }
   .reference { font-size: 11px; opacity: .75; max-height: 5em; overflow: auto; margin-bottom: 4px; }
   .body { white-space: pre-wrap; }
+  .reply, .thread-actions, .reply + textarea, .body + textarea { margin-top: 6px; }
+  .reply strong, .thread-actions, button.resolved { color: var(--vscode-descriptionForeground, #aaa); font-size: 11px; }
+  .thread-actions { display: flex; gap: 10px; }
+  .thread-actions button, button.resolved { padding: 0; }
+  .thread-actions button:hover, button.resolved:hover { color: var(--vscode-foreground, #ddd); text-decoration: underline; }
+  [role="alert"] { color: var(--vscode-errorForeground, #f48771); }
   textarea {
     display: block; width: 100%; resize: vertical; field-sizing: content; min-height: 3em; max-height: 30vh;
     background: transparent; border: none; padding: 0; color: inherit; outline: none;

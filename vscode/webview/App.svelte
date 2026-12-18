@@ -602,6 +602,7 @@
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
               comment={(source, comment) => vscode.postMessage({ type: "commentTranscript", source, comment })}
               comments={fileNotes.comments} submitting={fileNotes.submitting}
+              discuss={action => vscode.postMessage(action)}
               updateComment={(key, comment) => vscode.postMessage({ type: "updateComment", key, comment })}
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}

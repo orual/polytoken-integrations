@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote, PendingComment } from "../src/protocol";
+  import type { TranscriptSettings, StreamPart, ToolLocation, TranscriptEntry, TranscriptQuote, ReviewComment, DiscussionAction } from "../src/protocol";
   import { diffQuote } from "../src/diff";
   import { SvelteMap } from "svelte/reactivity";
   import { modelIcons } from "./modelIcons";
@@ -14,9 +14,10 @@
   import ReviewCard from "./ReviewCard.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
-    previews, previewAttachment, openAttachment, comment, comments = [], submitting, updateComment,
+    previews, previewAttachment, openAttachment, comment, comments = [], submitting, updateComment, discuss,
     searching = false, folds = new SvelteMap<string, boolean>() }: {
-    comments?: PendingComment[];
+    comments?: ReviewComment[];
+    discuss?: (action: DiscussionAction) => void;
     submitting?: boolean;
     updateComment?: (key: string, comment: string | null) => void;
     comment?: (source: TranscriptQuote, comment: string) => void;
@@ -60,18 +61,29 @@
   let viewer: HTMLDialogElement;
   let transcript = $state<HTMLElement>();
   let review = $state<TranscriptComment>();
-  let drafts = $state.raw<PendingComment[]>([]);
+  let drafts = $state.raw<ReviewComment[]>([]);
   function startComment(source: TranscriptQuote) {
     drafts = [...drafts, { key: crypto.randomUUID(), source, comment: "" }];
   }
   const byMessage = $derived.by(() => {
-    const rows = new Map<string, PendingComment[]>();
+    const rows = new Map<string, ReviewComment[]>();
     for (const note of [...comments, ...drafts]) {
       const row = rows.get(note.source.id) ?? [];
       row.push(note);
       rows.set(note.source.id, row);
     }
     return rows;
+  });
+  const replies = $derived.by(() => {
+    const threads = new Map<string, Extract<TranscriptEntry, { kind: "user" | "assistant" }>[]>();
+    if (!comments.some(note => note.discussion)) return threads;
+    for (const row of messages) {
+      if ((row.kind !== "user" && row.kind !== "assistant") || !row.replyTo) continue;
+      const entries = threads.get(row.replyTo.id) ?? [];
+      entries.push(row);
+      threads.set(row.replyTo.id, entries);
+    }
+    return threads;
   });
   let selected = $state<{ src: string; name: string }>();
   function showImage(src: string, name: string) {
@@ -80,9 +92,14 @@
   }
 </script>
 
-{#snippet replyLink(reply: { row: string; quote: string })}
-  <button class="reply-link" title="Go to comment" onclick={event =>
-    event.currentTarget.closest(".messages")?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`)?.scrollIntoView({ block: "center" })}>
+{#snippet replyLink(reply: { id: string; row: string; quote: string })}
+  <button class="reply-link" title="Go to comment" onclick={() => {
+    const target = transcript?.querySelector(`[data-discussion="${CSS.escape(reply.id)}"]`) ??
+      transcript?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`);
+    const tool = target?.closest("details");
+    if (tool) tool.open = true;
+    target?.scrollIntoView({ block: "center" });
+  }}>
     ↩ {reply.quote}
   </button>
 {/snippet}
@@ -91,7 +108,7 @@
   {#each byMessage.get(id) ?? [] as note (note.key)}
     {#if file === undefined ? !note.source.diff && (note.source.passage?.block ?? -1) === index :
         note.source.diff?.file === file && note.source.diff.index === index}
-      <ReviewCard {note} {githubId} {submitting} save={value => {
+      <ReviewCard {note} {githubId} {submitting} {discuss} replies={replies.get(note.key)} save={value => {
         if (note.comment) updateComment?.(note.key, value);
         else {
           if (value) comment?.(note.source, value);

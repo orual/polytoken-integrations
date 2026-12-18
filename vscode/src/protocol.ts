@@ -137,9 +137,17 @@ export interface TranscriptQuote {
   id: string;
   quote: string;
   diff?: DiffAnchor;
-  passage?: { block: number; start: number; text: string };
+  passage?: { block: number; start: number; length: number };
 }
-export interface PendingComment { key: string; source: TranscriptQuote; comment: string }
+export interface ReviewComment {
+  key: string;
+  source: TranscriptQuote;
+  comment: string;
+  discussion?: { resolved: boolean; sending?: boolean; error?: string };
+}
+export type DiscussionAction =
+  | { type: "replyDiscussion"; key: string; text: string }
+  | { type: "resolveDiscussion"; key: string; resolved: boolean };
 
 export type HostMessage =
   | { type: "revealMessage"; id: string; query: string; diffRow?: string }
@@ -161,7 +169,7 @@ export type HostMessage =
   | { type: "rewound"; text?: string }
   | { type: "avatar"; githubId?: string }
   | { type: "diffTotals"; base: string; totals?: { added: number; removed: number } }
-  | { type: "fileNotes"; count: number; submitting: boolean; comments: PendingComment[] }
+  | { type: "fileNotes"; count: number; submitting: boolean; comments: ReviewComment[] }
   | { type: "reviewPreview"; id: string; payload: string }
   | { type: "context"; excerpts: (Excerpt & { id: number })[] }
   | { type: "highlightResult"; id: number; ranges: { start: number; end: number; kind: string }[] }
@@ -191,6 +199,7 @@ export type WebviewMessage =
   | { type: "confirmReview"; id: string; send: boolean }
   | { type: "commentTranscript"; source: TranscriptQuote; comment: string }
   | { type: "updateComment"; key: string; comment: string | null }
+  | DiscussionAction
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }
@@ -358,8 +367,9 @@ function readable(value: unknown): string {
 
 export const commentTool = "plugin__comment__reply";
 export const commentPreamble = `Use ${commentTool} to respond to individual comments.\n\n`;
-export function commentReply(id: string, text: string) {
-  return `${commentPreamble}Reply to comment ${id}:\n${text}`;
+export const reviewPreamble = "Review notes:\n\n";
+export function commentReply(id: string, text: string, linked = true) {
+  return `${linked ? commentPreamble : reviewPreamble}Reply to comment ${id}:\n${text}`;
 }
 
 function toolEntry(id: string, name: string, value: unknown, timestamp?: string): ToolEntry {
@@ -669,8 +679,10 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   });
   const comments = new Map<string, { id: string; quote: string; row: string }>();
   return messages.map(message => {
-    if (message.kind === "user" && message.text.startsWith(commentPreamble)) {
-      const reply = /^Reply to comment (c_[0-9a-f]{16}):\n([\s\S]+)$/.exec(message.text.slice(commentPreamble.length));
+    if (message.kind === "user") {
+      const prefix = [commentPreamble, reviewPreamble].find(value => message.text.startsWith(value));
+      if (!prefix) return message;
+      const reply = /^Reply to comment (c_[0-9a-f]{16}):\n([\s\S]+)$/.exec(message.text.slice(prefix.length));
       if (reply) {
         const [, id, text] = reply;
         const replyTo = comments.get(id);

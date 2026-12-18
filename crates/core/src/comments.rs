@@ -15,12 +15,13 @@ pub struct Anchor {
     pub quote_start: u32,
     pub quote_end: u32,
     pub context: Option<String>,
+    pub transcript: Option<String>,
 }
 
-fn has_context(conn: &Connection) -> rusqlite::Result<bool> {
+fn has_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comment_anchors') WHERE name='context')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('comment_anchors') WHERE name=?)",
+        [name],
         |row| row.get(0),
     )
 }
@@ -37,12 +38,20 @@ pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> Resu
            PRIMARY KEY (project, session, id)
          ) WITHOUT ROWID;",
     )?;
-    if !has_context(&tx)? {
-        tx.execute("ALTER TABLE comment_anchors ADD COLUMN context TEXT", [])?;
+    for column in ["context", "transcript"] {
+        if !has_column(&tx, column)? {
+            tx.execute(
+                &format!("ALTER TABLE comment_anchors ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
     }
     for anchor in anchors {
         tx.execute(
-            "INSERT INTO comment_anchors VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO comment_anchors
+             (project, session, id, path, digest, comment_start, comment_end,
+              quote_start, quote_end, context, transcript)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 project,
                 session,
@@ -53,7 +62,8 @@ pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> Resu
                 anchor.comment_end,
                 anchor.quote_start,
                 anchor.quote_end,
-                anchor.context
+                anchor.context,
+                anchor.transcript
             ],
         )?;
     }
@@ -73,13 +83,17 @@ pub fn load(db: &Path, project: &str, session: &str) -> Result<Vec<Anchor>> {
     )? {
         return Ok(Vec::new());
     }
-    let context = if has_context(&conn)? {
-        "context"
-    } else {
-        "NULL"
-    };
+    let mut columns = String::new();
+    for column in ["context", "transcript"] {
+        columns.push_str(", ");
+        columns.push_str(if has_column(&conn, column)? {
+            column
+        } else {
+            "NULL"
+        });
+    }
     let mut query = conn.prepare(&format!(
-        "SELECT id, path, digest, comment_start, comment_end, quote_start, quote_end, {context}
+        "SELECT id, path, digest, comment_start, comment_end, quote_start, quote_end{columns}
          FROM comment_anchors WHERE project=? AND session=?",
     ))?;
     let rows = query.query_map((project, session), |row| {
@@ -92,6 +106,7 @@ pub fn load(db: &Path, project: &str, session: &str) -> Result<Vec<Anchor>> {
             quote_start: row.get(5)?,
             quote_end: row.get(6)?,
             context: row.get(7)?,
+            transcript: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
