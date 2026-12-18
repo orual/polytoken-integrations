@@ -1,6 +1,7 @@
 {
   "name": "polytoken",
   "displayName": "Polytoken",
+  "icon": "media/polytoken.png",
   "description": "Work with Polytoken sessions directly in VS Code.",
   "publisher": "orual",
   "version": "0.1.5",
