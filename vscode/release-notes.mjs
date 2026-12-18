@@ -48,7 +48,7 @@ notes.push(`## Installation
 
 Choose the VSIX for the machine hosting your workspace. Use \`linux\` for glibc 2.28+, \`alpine\` for musl, or \`darwin-arm64\` for Apple Silicon. Install Polytoken separately on that machine. [Installation instructions](${repository}/tree/${tag}/vscode#requirements-and-installation).
 
-**Optional inline replies:** \`comment.pt-plugin\` is **unsigned**. The extension works without it. Enabling \`plugin_trust.allow_unsigned_local\` permits unsigned local plugins in **all projects** for that user on the workspace host. Approval is still required. Only approve the expected comment package with zero host capabilities. Checksums do not authenticate the publisher. [Setup and rollback](${repository}/tree/${tag}/plugins/comment).
+**Optional inline replies:** [Set up the comment plugin](${repository}/tree/${tag}/plugins/comment) to let agents reply directly to review comments. The plugin is unsigned for now. Enabling \`plugin_trust.allow_unsigned_local\` applies to all your projects on that host, but you still approve each plugin individually.
 
 Maintained by orual. [Report extension bugs](${repository}/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).`);
 console.log(notes.join('\n\n'));
