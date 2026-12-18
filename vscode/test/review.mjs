@@ -26,7 +26,8 @@ const vscode = {
   TreeItem: class { constructor(label) { this.label = label; } },
   CommentMode: { Preview: 0 },
   MarkdownString: class { constructor(value) { this.value = value; } },
-  CommentThreadCollapsibleState: { Collapsed: 0 },
+  CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
+  CommentThreadState: { Unresolved: 0, Resolved: 1 },
   commands: { registerCommand(id, handler) { commands.set(id, handler); return disposable(); } },
   window: {
     registerTreeDataProvider: () => disposable(),
@@ -48,11 +49,7 @@ try {
 } finally {
   Module._load = load;
 }
-const deferred = () => {
-  let resolve;
-  const promise = new Promise(r => { resolve = r; });
-  return { promise, resolve };
-};
+const deferred = () => Promise.withResolvers();
 const thread = name => ({
   uri: { path: name }, range: { start: 3 }, disposed: 0,
   dispose() { this.disposed++; },
@@ -62,6 +59,13 @@ const excerpt = (path, projectPath) => ({
   startLine: 4, startColumn: 1, endLine: 4, endColumn: 7, dirty: false,
 });
 const target = { projectPath: '/one', sessionId: 'session-1' };
+function memento() {
+  const saved = new Map();
+  return {
+    get: (key, fallback) => saved.get(key) ?? fallback,
+    update: async (key, value) => value === undefined ? saved.delete(key) : saved.set(key, value),
+  };
+}
 
 test('reference fences cannot be closed by Markdown in an unsaved selection', () => {
   const part = { ...excerpt('/one/a.md', '/one'), language: 'markdown', text: '```js\nx\n```', dirty: true };
@@ -251,6 +255,34 @@ test('comment plugin links successful replies to the submitted selection across 
   assert.equal(b.disposed, 1);
 });
 
+test('a failed inline reply can be retried without sending unrelated pending notes', async () => {
+  const delivery = deferred();
+  const sent = [];
+  const queue = new ReviewQueue(async () => target, async (_, text) => {
+    sent.push(text);
+    if (sent.length === 2) return delivery.promise;
+    return false;
+  }, async () => true);
+  const file = thread('/one/a.ts');
+  queue.add(file, excerpt('a.ts', '/one'), 'Question');
+  await queue.submit(target, async () => true);
+  queue.addTranscript(target, { id: 'response', quote: 'A passage' }, 'Still drafting');
+  const reply = () => commands.get('polytoken.replyToComment')({ thread: file, text: 'Follow up' });
+  const first = reply();
+  await reply();
+  assert.equal(sent.length, 2);
+  delivery.reject(new Error('offline'));
+  await first;
+  assert.equal(file.canReply, true);
+  assert.equal(file.comments.length, 1);
+  await reply();
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2], sent[1]);
+  assert.ok(!sent[2].includes('Still drafting'));
+  assert.equal(queue.statusFor(target).count, 1);
+  queue.dispose();
+});
+
 test('unsent file, response and deletion notes survive reload without delivery or stale placement', async t => {
   const storage = new Map();
   const secrets = {
@@ -273,7 +305,7 @@ test('unsent file, response and deletion notes survive reload without delivery o
       const item = { ...thread(uri.fsPath), uri, range };
       placed.push(item);
       return item;
-    }));
+    }, memento()));
     await queue.restore(secrets, key);
     return queue;
   };
@@ -346,7 +378,7 @@ test('changed lines retain the original review through reload, submission, and r
     const item = { ...thread(uri.fsPath), uri, range };
     created.push(item);
     return item;
-  });
+  }, memento());
   const restart = async () => {
     const queue = new ReviewQueue(async () => target, async (_, text) => { payload = text; return true; },
       async () => true, anchors);
@@ -403,15 +435,18 @@ test('submitted anchors survive restart, move with unique code and stay removed'
   const created = [];
   const body = 'Why this 🐾?\n\nSecond paragraph.';
   const quote = 'const 🐾 = `unique selection`;\r\n// ```';
+  const state = memento();
+  const deliveries = [];
   let payload;
-  const restart = () => new ReviewQueue(async () => target, async (_, text) => {
+  const restart = () => new ReviewQueue(async () => target, async (ref, text) => {
+    deliveries.push(ref);
     payload = text;
     return false;
   }, async () => true, new CommentAnchors(db, (uri, range) => {
     const item = { ...thread(uri.fsPath), uri, range };
     created.push(item);
     return item;
-  }));
+  }, state));
   const first = restart();
   first.add({ ...thread(uri.fsPath), uri }, { ...excerpt(uri.fsPath, '/one'), text: quote }, body);
   confirm = async (_, options, action) => action;
@@ -420,10 +455,11 @@ test('submitted anchors survive restart, move with unique code and stay removed'
   const stored = await readFile(db);
   assert.ok(!stored.includes('unique selection') && !stored.includes('Second paragraph'));
   const [comment_id] = payload.match(/c_[0-9a-f]{16}/);
-  const rows = transcript([{ type: 'user', content: payload },
+  const history = [{ type: 'user', content: payload },
     { type: 'assistant', blocks: [{ type: 'tool_use', name: 'plugin__comment__reply', id: 'reply',
       input: { comment_id, message: 'Linked answer' } }] },
-    { type: 'tool_result', call_id: 'reply', content: { text: JSON.stringify({ comment_id }) } }]);
+    { type: 'tool_result', call_id: 'reply', content: { text: JSON.stringify({ comment_id }) } }];
+  const rows = transcript(history);
   let opened;
   vscode.workspace.onDidOpenTextDocument = listener => { opened = listener; return disposable(); };
   const second = restart();
@@ -444,17 +480,47 @@ test('submitted anchors survive restart, move with unique code and stay removed'
   assert.equal(created[0].range.end, text.length);
   assert.equal(created[0].comments[0].body, body);
   assert.equal(created[0].comments[1].body.value, 'Linked answer');
+  assert.equal(created[0].canReply, true);
+  second.focus({ ...target, sessionId: 'another-tab' });
+  const followUp = 'What if the file moves?\nPlease cover that too.';
+  await commands.get('polytoken.replyToComment')({ thread: created[0], text: followUp });
+  assert.deepEqual(deliveries, [target, target]);
+  assert.ok(payload.includes(comment_id) && payload.includes(followUp));
+  assert.ok(!payload.includes(quote));
+  const replies = transcript([...history, { type: 'user', content: payload },
+    { type: 'assistant', blocks: [{ type: 'tool_use', name: 'plugin__comment__reply', id: 'again',
+      input: { comment_id, message: 'Added a test.' } }] },
+    { type: 'tool_result', call_id: 'again', content: { text: JSON.stringify({ comment_id }) } }]);
+  assert.equal(replies[2].replyTo.row, rows[0].id);
+  assert.equal(replies[3].replyTo.row, replies[2].id);
+  await second.syncReplies(target, replies);
+  await second.syncReplies(target, replies);
+  assert.deepEqual(created[0].comments.map(c => c.body.value ?? c.body), [body, 'Linked answer', followUp, 'Added a test.']);
+  await commands.get('polytoken.resolveComment')(created[0]);
+  assert.equal(created[0].canReply, false);
+  await commands.get('polytoken.replyToComment')({ thread: created[0], text: 'not sent' });
+  assert.equal(deliveries.length, 2);
   await second.syncReplies(target, []);
   assert.equal(created[0].disposed, 1);
-  await second.syncReplies(target, rows);
-  opened(doc);
-  await second.remove(created[1]);
   second.dispose();
   const third = restart();
+  await third.syncReplies(target, replies);
+  opened(doc);
+  assert.equal(created[1].state, vscode.CommentThreadState.Resolved);
+  assert.equal(created[1].comments.length, 4);
+  await commands.get('polytoken.reopenComment')(created[1]);
+  assert.equal(created[1].state, vscode.CommentThreadState.Unresolved);
+  assert.equal(created[1].canReply, true);
+  assert.equal(created[1].comments.length, 4);
   await third.syncReplies(target, rows);
+  assert.equal(created[1].comments.length, 2);
+  await third.remove(created[1]);
+  third.dispose();
+  const fourth = restart();
+  await fourth.syncReplies(target, rows);
   opened(doc);
   assert.equal(created.length, 2);
-  third.dispose();
+  fourth.dispose();
 });
 
 test('immediate delivery clears the submitted notes', async () => {

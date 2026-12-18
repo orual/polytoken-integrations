@@ -148,6 +148,9 @@
       { "command": "polytoken.submitReview", "title": "Submit Plan Review", "category": "Polytoken", "icon": "$(comment-discussion)" },
       { "command": "polytoken.annotate", "title": "Annotate Plan Selection", "category": "Polytoken", "icon": "$(comment-add)" },
       { "command": "polytoken.addNote", "title": "Add Review Note", "category": "Polytoken" },
+      { "command": "polytoken.replyToComment", "title": "Send Reply", "category": "Polytoken" },
+      { "command": "polytoken.resolveComment", "title": "Resolve Discussion", "category": "Polytoken", "icon": "$(check)" },
+      { "command": "polytoken.reopenComment", "title": "Reopen Discussion", "category": "Polytoken", "icon": "$(issue-reopened)" },
       { "command": "polytoken.removeNote", "title": "Remove Review Note", "category": "Polytoken", "icon": "$(trash)" },
       { "command": "polytoken.focusWorkspace", "title": "Follow Agent Directory", "category": "Polytoken" },
       { "command": "polytoken.newSession", "title": "New Session", "category": "Polytoken", "icon": "$(add)" },
@@ -211,13 +214,19 @@
         { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan" },
         { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan" },
         { "command": "polytoken.addNote", "when": "false" },
+        { "command": "polytoken.replyToComment", "when": "false" },
+        { "command": "polytoken.resolveComment", "when": "false" },
+        { "command": "polytoken.reopenComment", "when": "false" },
         { "command": "polytoken.removeNote", "when": "false" }
       ],
       "comments/commentThread/context": [
-        { "command": "polytoken.addNote", "when": "commentController == polytoken.review", "group": "inline" }
+        { "command": "polytoken.addNote", "when": "commentController == polytoken.review && !commentThread", "group": "inline" },
+        { "command": "polytoken.replyToComment", "when": "commentController == polytoken.review && commentThread == polytoken.sentComment", "group": "inline" }
       ],
       "comments/commentThread/title": [
-        { "command": "polytoken.removeFileNote", "when": "commentThread == polytoken.fileNote || commentThread == polytoken.sentComment", "group": "inline" },
+        { "command": "polytoken.resolveComment", "when": "commentThread == polytoken.sentComment", "group": "inline@1" },
+        { "command": "polytoken.reopenComment", "when": "commentThread == polytoken.resolvedComment", "group": "inline@1" },
+        { "command": "polytoken.removeFileNote", "when": "commentThread == polytoken.fileNote || commentThread == polytoken.sentComment || commentThread == polytoken.resolvedComment", "group": "inline@2" },
         { "command": "polytoken.removeNote", "when": "commentThread == polytoken.planNote", "group": "inline" }
       ],
       "view/title": [

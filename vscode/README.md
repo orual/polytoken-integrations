@@ -107,6 +107,10 @@ Select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+
 
 If you want agents to reply inline beside your file comments, install the optional [comment plugin](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment) via **Polytoken: Install Comment Plugin…**. It is currently an unsigned preview and requires opting in to unsigned local plugins in Polytoken's user config. If you're using Home Manager, the module includes this option.
 
+With the plugin enabled, open a submitted file comment in the gutter and choose **Reply**. **Send Reply** sends your follow-up directly to the original conversation, even if another tab is active. It doesn’t submit your pending review. If the agent is busy, Polytoken queues the reply.
+
+Use **Resolve Discussion** to close a thread locally. Open the resolved thread and choose **Reopen Discussion** to continue where you left off. Both actions preserve the replies and send nothing to the agent. The trash icon removes the editor thread but keeps the conversation history.
+
 When an agent writes a plan (having them do this is strongly encouraged), click **Open plan** (or run `/plan`) to edit it beside the session. Add notes in the gutter or via **Polytoken: Annotate Plan Selection**, then click **Submit review** to send your edits and notes back to the agent. Questions, confirmations, goal proposals, and plan handoffs appear above the bottom bar.
 
 ## Monitoring subagents, jobs, and attribution

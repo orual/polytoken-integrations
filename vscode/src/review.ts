@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
 import { randomBytes, randomUUID } from "node:crypto";
-import { commentPreamble, type TranscriptEntry, type TranscriptQuote } from "./protocol";
+import { commentPreamble, commentReply, type TranscriptEntry, type TranscriptQuote } from "./protocol";
 import { diffLabel } from "./diff";
 import { basename } from "node:path";
 import { quotedExcerpt, quotedText, type Excerpt } from "./selection";
-import { locate, showOriginal, type Anchor, type CommentAnchors, type Discussion } from "./commentAnchors";
+import { displayDiscussion, locate, showOriginal, type Anchor, type CommentAnchors, type Discussion } from "./commentAnchors";
 import type { SessionRef } from "./sessions";
 
 interface FileNote {
@@ -55,6 +55,9 @@ export class ReviewQueue implements vscode.Disposable {
         if (value) return this.remove(value);
       }),
       vscode.commands.registerCommand("polytoken.revealFileNote", (note: Note) => this.reveal(note)),
+      vscode.commands.registerCommand("polytoken.replyToComment", (reply: vscode.CommentReply) => this.reply(reply)),
+      vscode.commands.registerCommand("polytoken.resolveComment", (thread: vscode.CommentThread) => this.resolve(thread, true)),
+      vscode.commands.registerCommand("polytoken.reopenComment", (thread: vscode.CommentThread) => this.resolve(thread, false)),
     ];
     if (anchors) {
       const place = (document: vscode.TextDocument) => {
@@ -183,8 +186,42 @@ export class ReviewQueue implements vscode.Disposable {
     }
   }
 
+  private discussion(thread: vscode.CommentThread) {
+    return [...this.submitted.values()].find(note => note.thread === thread);
+  }
+
+  private async reply({ thread, text }: vscode.CommentReply) {
+    const note = this.discussion(thread);
+    if (!note || note.resolved || note.sending || !text.trim()) return;
+    note.sending = true;
+    displayDiscussion(note);
+    try {
+      // The daemon's transcript is authoritative, including queued replies
+      // that may be withdrawn before they reach the agent.
+      const queued = await this.deliver(note.target, commentReply(note.id, text.trim()));
+      if (queued) void vscode.window.showInformationMessage("Reply queued in Polytoken.");
+    } catch (error) {
+      const action = await vscode.window.showErrorMessage(`Could not send reply: ${error}`, "Copy reply");
+      if (action === "Copy reply") await vscode.env.clipboard.writeText(text);
+    } finally {
+      note.sending = false;
+      if (this.submitted.get(note.id) === note) displayDiscussion(note);
+    }
+  }
+
+  private async resolve(thread: vscode.CommentThread, resolved: boolean) {
+    const note = this.discussion(thread);
+    if (!note || note.sending || !!note.resolved === resolved) return;
+    if (note.state !== "temporary") await this.anchors?.setResolved(note.id, resolved);
+    if (this.submitted.get(note.id) !== note) return;
+    note.resolved = resolved;
+    displayDiscussion(note);
+    if (note.thread) note.thread.collapsibleState = resolved ?
+      vscode.CommentThreadCollapsibleState.Collapsed : vscode.CommentThreadCollapsibleState.Expanded;
+  }
+
   async remove(key: vscode.CommentThread | Note) {
-    const sent = [...this.submitted.values()].find(item => item.thread === key);
+    const sent = "comment" in key ? undefined : this.discussion(key);
     if (sent) {
       if (this.anchors && sent.state !== "temporary") await this.anchors.remove(sent);
       this.removed.add(sent.id);
@@ -228,9 +265,9 @@ export class ReviewQueue implements vscode.Disposable {
       if (target.sessionId !== session.sessionId || target.projectPath !== session.projectPath) continue;
       const comments = [note.comments[0]];
       for (const entry of messages) {
-        if (entry.kind !== "assistant" || entry.replyTo?.id !== id) continue;
-        comments.push({ body: new vscode.MarkdownString(entry.text),
-          author: { name: entry.model || "Polytoken" }, mode: vscode.CommentMode.Preview });
+        if ((entry.kind !== "assistant" && entry.kind !== "user") || entry.replyTo?.id !== id) continue;
+        comments.push({ body: entry.kind === "user" ? entry.text : new vscode.MarkdownString(entry.text),
+          author: { name: entry.kind === "user" ? "You" : entry.model || "Polytoken" }, mode: vscode.CommentMode.Preview });
       }
       note.comments = comments;
       if (note.thread) note.thread.comments = showOriginal(comments, note.quote, note.changed);
@@ -342,15 +379,13 @@ export class ReviewQueue implements vscode.Disposable {
         else {
           const persist = !!this.anchors && ["file", "vscode-remote"].includes(note.uri.scheme);
           if (persist) saved.push(anchor);
-          this.submitted.set(anchor.id, { id: anchor.id, target, path: anchor.path, quote: note.excerpt.text,
+          const discussion: Discussion = { id: anchor.id, target, path: anchor.path, quote: note.excerpt.text,
             context: note.context, changed: note.changed,
             thread: note.thread, comments: note.thread ? [note.thread.comments[0]] :
               [{ body: note.comment, author: { name: "You" }, mode: vscode.CommentMode.Preview }],
-            state: persist ? "submitted" : "temporary" });
-          if (note.thread) {
-            note.thread.contextValue = "polytoken.sentComment";
-            note.thread.label = `Polytoken · ${target.sessionId}${note.changed ? " · Code changed" : ""}`;
-          }
+            state: persist ? "submitted" : "temporary" };
+          this.submitted.set(anchor.id, discussion);
+          displayDiscussion(discussion);
         }
       }
       this.changed();

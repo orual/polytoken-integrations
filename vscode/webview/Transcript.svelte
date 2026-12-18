@@ -80,6 +80,13 @@
   }
 </script>
 
+{#snippet replyLink(reply: { row: string; quote: string })}
+  <button class="reply-link" title="Go to comment" onclick={event =>
+    event.currentTarget.closest(".messages")?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`)?.scrollIntoView({ block: "center" })}>
+    ↩ {reply.quote}
+  </button>
+{/snippet}
+
 {#snippet cards(id: string, index: number, file?: number)}
   {#each byMessage.get(id) ?? [] as note (note.key)}
     {#if file === undefined ? !note.source.diff && (note.source.passage?.block ?? -1) === index :
@@ -245,7 +252,7 @@
         {#if message.kind === "user"}
           <UserAvatar {githubId} />
           {@const images = message.promptId ? promptImages?.[message.promptId] : undefined}
-          <div class="prompt-text">{text}{#if images?.length || message.staged}
+          <div class="prompt-text">{#if message.replyTo}{@render replyLink(message.replyTo)}{/if}{text}{#if images?.length || message.staged}
             <div class="attachments">
               {#each images ?? [] as image, index}
                 {@const name = `Attachment ${index + 1}`}
@@ -272,12 +279,8 @@
             {@render cards(message.id, index)}
           {/snippet}
           {#if message.replyTo}
-            {@const reply = message.replyTo}
             <div>
-              <button class="reply-link" title="Go to comment" onclick={event =>
-                event.currentTarget.closest(".messages")?.querySelector(`[data-message-id="${CSS.escape(reply.row)}"]`)?.scrollIntoView({ block: "center" })}>
-                ↩ {reply.quote}
-              </button>
+              {@render replyLink(message.replyTo)}
               <Markdown text={message.text} notes={comment ? blockNotes : undefined} />
             </div>
           {:else}

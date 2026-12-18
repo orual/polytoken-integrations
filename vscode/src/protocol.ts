@@ -358,6 +358,9 @@ function readable(value: unknown): string {
 
 export const commentTool = "plugin__comment__reply";
 export const commentPreamble = `Use ${commentTool} to respond to individual comments.\n\n`;
+export function commentReply(id: string, text: string) {
+  return `${commentPreamble}Reply to comment ${id}:\n${text}`;
+}
 
 function toolEntry(id: string, name: string, value: unknown, timestamp?: string): ToolEntry {
   const input = record(value) ? value : value == null ? {} : { value };
@@ -667,6 +670,14 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   const comments = new Map<string, { id: string; quote: string; row: string }>();
   return messages.map(message => {
     if (message.kind === "user" && message.text.startsWith(commentPreamble)) {
+      const reply = /^Reply to comment (c_[0-9a-f]{16}):\n([\s\S]+)$/.exec(message.text.slice(commentPreamble.length));
+      if (reply) {
+        const [, id, text] = reply;
+        const replyTo = comments.get(id);
+        if (!replyTo) return message;
+        comments.set(id, { id, quote: text.split("\n", 1)[0], row: message.id });
+        return { ...message, text, replyTo };
+      }
       for (const [, id, quote] of message.text.matchAll(/^Comment (c_[0-9a-f]{16}): (.+)$/gm)) {
         comments.set(id, { id, quote, row: message.id });
       }

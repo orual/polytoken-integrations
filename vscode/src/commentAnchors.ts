@@ -27,6 +27,8 @@ export interface Discussion {
   quote: string;
   context?: string;
   changed?: boolean;
+  resolved?: boolean;
+  sending?: boolean;
   comments: vscode.Comment[];
   thread?: vscode.CommentThread;
 }
@@ -92,11 +94,30 @@ export function showOriginal(comments: vscode.Comment[], quote: string, changed?
     mode: vscode.CommentMode.Preview }];
 }
 
+export function displayDiscussion(note: Discussion) {
+  const thread = note.thread;
+  if (!thread) return;
+  thread.state = note.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
+  thread.contextValue = note.resolved ? "polytoken.resolvedComment" : "polytoken.sentComment";
+  thread.canReply = !note.resolved && !note.sending;
+  const label = ["Polytoken", note.target.sessionId];
+  if (note.changed) label.push("Code changed");
+  if (note.resolved) label.push("Resolved");
+  if (note.sending) label.push("Sending…");
+  thread.label = label.join(" · ");
+  thread.comments = showOriginal(note.comments, note.quote, note.changed);
+}
+
 export class CommentAnchors {
   private saving: Promise<void> = Promise.resolve();
 
   constructor(private readonly db: string,
-    readonly create: (uri: vscode.Uri, range: vscode.Range) => vscode.CommentThread) {}
+    readonly create: (uri: vscode.Uri, range: vscode.Range) => vscode.CommentThread,
+    private readonly state: vscode.Memento) {}
+
+  async setResolved(id: string, resolved: boolean) {
+    await this.state.update(`resolvedComment.${id}`, resolved || undefined);
+  }
 
   save(target: SessionRef, payload: string, anchors: Anchor[]) {
     const hash = digest(payload);
@@ -112,6 +133,7 @@ export class CommentAnchors {
   async remove({ target, id }: Discussion) {
     await this.saving;
     await native.removeCommentAnchor(this.db, target.projectPath, target.sessionId, id);
+    await this.setResolved(id, false);
   }
 
   async restore(target: SessionRef, messages: TranscriptEntry[]): Promise<Discussion[]> {
@@ -130,6 +152,7 @@ export class CommentAnchors {
       const quote = text.slice(row.quoteStart, row.quoteEnd);
       if (!body || !quote) continue;
       result.push({ id: row.id, target, path: row.path, quote, context: row.context, state: "replayed",
+        resolved: this.state.get<boolean>(`resolvedComment.${row.id}`, false),
         comments: [{ body, author: { name: "You" }, mode: vscode.CommentMode.Preview }] });
     }
     return result;
@@ -150,11 +173,8 @@ export class CommentAnchors {
     } else {
       note.thread = this.create(doc.uri, range);
       note.thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
-      note.thread.canReply = false;
-      note.thread.contextValue = "polytoken.sentComment";
     }
     note.changed = changed;
-    note.thread.label = `Polytoken · ${note.target.sessionId}${changed ? " · Code changed" : ""}`;
-    note.thread.comments = showOriginal(note.comments, note.quote, changed);
+    displayDiscussion(note);
   }
 }

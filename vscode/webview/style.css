@@ -203,12 +203,13 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground, #999); 
   .topbar { gap: 4px; }
 }
 .reply-link {
+  display: block;
   background: transparent;
   border: none;
-  color: var(--vscode-textLink-foreground);
+  color: var(--vscode-descriptionForeground, #aaa);
   text-align: left;
   overflow-wrap: anywhere;
-  border-left: 2px solid currentColor;
-  padding: 2px 8px;
+  padding: 2px 0;
   margin-bottom: 5px;
 }
+.reply-link:hover { color: var(--vscode-foreground, #ddd); text-decoration: underline; }

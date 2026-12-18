@@ -16,8 +16,8 @@ comments on responses, diffs, plans, and files into one review.
   of the diff the reviewer selected.
 - [x] Restore unsent file, response, and inline diff notes after a window reload without submitting them.
 - [x] Highlight selected passages, edit pending comments in place, and preview the review in the session tab.
-- [ ] Reply from existing VS Code editor comment threads.
-- [ ] Resolve and reopen discussions without losing their history.
+- [x] Reply from existing VS Code editor comment threads.
+- [x] Resolve and reopen discussions without losing their history.
 - [ ] Improve initial rendering and scrolling in very long conversations.
 - [ ] Edit queued messages in place if the daemon supports it.
 
