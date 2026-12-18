@@ -14,6 +14,7 @@ let confirm;
 let opened;
 const disposable = () => ({ dispose() {} });
 const vscode = {
+  Uri: { parse: value => ({ scheme: 'file', fsPath: value, toString: () => value }) },
   EndOfLine: { LF: 1, CRLF: 2 },
   Range: class { constructor(start, end) { this.start = start; this.end = end; } },
   workspace: { textDocuments: [], onDidOpenTextDocument: disposable, onDidChangeTextDocument: disposable },
@@ -243,6 +244,69 @@ test('comment plugin links successful replies to the submitted selection across 
   queue.remove(b);
   queue.dispose();
   assert.equal(b.disposed, 1);
+});
+
+test('unsent file, response and deletion notes survive reload without delivery or stale placement', async t => {
+  const storage = new Map();
+  const secrets = {
+    get: async key => storage.get(key),
+    store: async (key, value) => storage.set(key, value),
+    delete: async key => storage.delete(key),
+  };
+  const deliveries = [];
+  const placed = [];
+  const uri = vscode.Uri.parse('/one/a.ts');
+  const file = { ...excerpt(uri.fsPath, '/one'), text: 'unique source', dirty: true };
+  const deleted = { id: 'edit', quote: 'old value', diff: {
+    file: 0, index: 1, path: 'a.ts', kind: 'removed', line: 18,
+  } };
+  const restart = async (key = 'workspace') => {
+    const queue = new ReviewQueue(async () => assert.fail('unexpected redirect'), async (ref, text) => {
+      deliveries.push({ ref, text });
+      return true;
+    }, undefined, new CommentAnchors('unused', (uri, range) => {
+      const item = { ...thread(uri.fsPath), uri, range };
+      placed.push(item);
+      return item;
+    }));
+    await queue.restore(secrets, key);
+    return queue;
+  };
+  const first = await restart();
+  first.focus(target);
+  first.add({ ...thread(uri.fsPath), uri }, file, 'check the file');
+  first.addTranscript(target, { id: 'answer', quote: 'the answer' }, 'explain');
+  first.addTranscript(target, deleted, 'keep this');
+  await first.flush();
+  first.dispose();
+  const separate = await restart('other workspace');
+  assert.equal(separate.status.count, 0);
+  separate.dispose();
+  const doc = { uri, getText: () => 'unique source\nunique source', positionAt: pos => pos };
+  vscode.workspace.textDocuments = [doc];
+  t.after(() => { vscode.workspace.textDocuments = []; });
+  const second = await restart();
+  assert.equal(placed.length, 0);
+  assert.equal(second.statusFor(target).count, 3);
+  assert.equal(deliveries.length, 0);
+  await second.remove(second.getChildren(target)[1]);
+  await second.flush();
+  second.dispose();
+  doc.getText = () => 'moved\nunique source';
+  const third = await restart();
+  assert.equal(placed.length, 1);
+  assert.equal(placed[0].range.start, 6);
+  assert.equal(placed[0].comments[0].body, 'check the file');
+  assert.deepEqual(third.getChildren(target)[1].source, deleted);
+  assert.equal(deliveries.length, 0);
+  confirm = async (_, options, action) => action;
+  await third.submit(target);
+  await third.flush();
+  assert.equal(deliveries.length, 1);
+  assert.match(deliveries[0].text, /unsaved editor contents.*unique source.*removed, original line 18.*old value.*keep this/s);
+  assert.doesNotMatch(deliveries[0].text, /the answer/);
+  assert.equal(storage.size, 0);
+  third.dispose();
 });
 
 test('submitted anchors survive restart, move with unique code and stay removed', async t => {

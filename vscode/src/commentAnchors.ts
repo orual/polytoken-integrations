@@ -27,11 +27,19 @@ export interface Discussion {
   thread?: vscode.CommentThread;
 }
 
+export function quoteRange(doc: vscode.TextDocument, quote: string) {
+  const text = doc.getText();
+  const normalized = quote.replace(/\r?\n/g, doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n");
+  const start = text.indexOf(normalized);
+  if (!normalized || start < 0 || text.indexOf(normalized, start + 1) >= 0) return;
+  return new vscode.Range(doc.positionAt(start), doc.positionAt(start + normalized.length));
+}
+
 export class CommentAnchors {
   private saving: Promise<void> = Promise.resolve();
 
   constructor(private readonly db: string,
-    private readonly create: (uri: vscode.Uri, range: vscode.Range) => vscode.CommentThread) {}
+    readonly create: (uri: vscode.Uri, range: vscode.Range) => vscode.CommentThread) {}
 
   save(target: SessionRef, payload: string, anchors: Anchor[]) {
     const hash = digest(payload);
@@ -72,15 +80,12 @@ export class CommentAnchors {
 
   place(note: Discussion, doc: vscode.TextDocument) {
     if (doc.uri.fsPath !== note.path || !["file", "vscode-remote"].includes(doc.uri.scheme)) return;
-    const text = doc.getText();
-    const quote = note.quote.replace(/\r?\n/g, doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n");
-    const start = text.indexOf(quote);
-    if (start < 0 || text.indexOf(quote, start + 1) >= 0) {
+    const range = quoteRange(doc, note.quote);
+    if (!range) {
       note.thread?.dispose();
       note.thread = undefined;
       return;
     }
-    const range = new vscode.Range(doc.positionAt(start), doc.positionAt(start + quote.length));
     if (note.thread) note.thread.range = range;
     else {
       note.thread = this.create(doc.uri, range);

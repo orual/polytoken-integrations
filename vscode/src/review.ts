@@ -4,11 +4,12 @@ import { commentPreamble, type TranscriptEntry, type TranscriptQuote } from "./p
 import { diffLabel } from "./diff";
 import { basename } from "node:path";
 import { quotedExcerpt, quotedText, type Excerpt } from "./selection";
-import type { Anchor, CommentAnchors, Discussion } from "./commentAnchors";
+import { quoteRange, type Anchor, type CommentAnchors, type Discussion } from "./commentAnchors";
 import type { SessionRef } from "./sessions";
 
 interface FileNote {
-  thread: vscode.CommentThread;
+  thread?: vscode.CommentThread;
+  uri: vscode.Uri;
   excerpt: Excerpt;
   comment: string;
   session?: SessionRef;
@@ -22,12 +23,12 @@ interface TranscriptNote {
 
 export type Note = FileNote | TranscriptNote;
 
-function noteKey(note: Note) {
-  return "thread" in note ? note.thread : note;
-}
+type SavedNote = TranscriptNote | (Omit<FileNote, "thread" | "uri"> & { uri: string });
 
 export class ReviewQueue implements vscode.Disposable {
-  private readonly notes = new Map<vscode.CommentThread | TranscriptNote, Note>();
+  private readonly notes = new Set<Note>();
+  private persist?: (notes: SavedNote[]) => PromiseLike<void>;
+  private saving = Promise.resolve();
   private readonly submitted = new Map<string, Discussion>();
   private readonly replay = new Map<string, number>();
   private readonly removed = new Set<string>();
@@ -48,13 +49,16 @@ export class ReviewQueue implements vscode.Disposable {
     this.subscriptions = [
       vscode.commands.registerCommand("polytoken.submitFileReview", (node?: { session?: SessionRef }) => this.submit(node?.session)),
       vscode.commands.registerCommand("polytoken.removeFileNote", (value?: Note | vscode.CommentThread) => {
-        if (value) return this.remove("thread" in value ? value.thread : value);
+        if (value) return this.remove(value);
       }),
       vscode.commands.registerCommand("polytoken.revealFileNote", (note: Note) => this.reveal(note)),
     ];
     if (anchors) {
       const place = (document: vscode.TextDocument) => {
         for (const note of this.submitted.values()) anchors.place(note, document);
+        for (const note of this.notes) {
+          if ("excerpt" in note && !note.thread) this.placePending(note, document);
+        }
       };
       this.subscriptions.push(vscode.workspace.onDidOpenTextDocument(place),
         vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
@@ -65,34 +69,92 @@ export class ReviewQueue implements vscode.Disposable {
 
   private active?: SessionRef;
 
-  focus(session: SessionRef) {
-    this.active = session;
-    for (const note of this.notes.values()) {
-      if (!note.session) note.session = session;
+  async restore(secrets: vscode.SecretStorage, key: string) {
+    try {
+      const data = await secrets.get(key);
+      const saved: SavedNote[] = data ? JSON.parse(data) : [];
+      for (const item of saved) {
+        if ("source" in item) this.notes.add(item);
+        else {
+          const note = { ...item, uri: vscode.Uri.parse(item.uri) };
+          this.notes.add(note);
+          for (const doc of vscode.workspace.textDocuments) this.placePending(note, doc);
+        }
+      }
+      this.persist = notes => notes.length ? secrets.store(key, JSON.stringify(notes)) : secrets.delete(key);
+      this.changes.fire();
+    } catch {
+      // Do not overwrite a review we could not read.
+      void vscode.window.showWarningMessage("Could not load pending reviews. New notes will only last until reload.");
+    }
+  }
+
+  flush() { return this.saving; }
+
+  private changed() {
+    this.revision++;
+    if (this.persist) {
+      const persist = this.persist;
+      const saved: SavedNote[] = Array.from(this.notes, note => "source" in note ? note : {
+        session: note.session, excerpt: note.excerpt, comment: note.comment, uri: note.uri.toString(),
+      });
+      this.saving = this.saving.then(() => persist(saved)).catch(() => {
+        void vscode.window.showWarningMessage("Could not save pending reviews. Check your notes before reloading.");
+      });
     }
     this.changes.fire();
   }
 
-  add(thread: vscode.CommentThread, excerpt: Excerpt, comment: string): void {
-    if (this.disposed || !comment.trim()) return;
+  focus(session: SessionRef) {
+    this.active = session;
+    let assigned = false;
+    for (const note of this.notes) {
+      if (!note.session) {
+        note.session = session;
+        assigned = true;
+      }
+    }
+    if (assigned) this.changed();
+    else this.changes.fire();
+  }
+
+  private placePending(note: FileNote, doc: vscode.TextDocument) {
+    if (!this.anchors || note.uri.toString() !== doc.uri.toString() ||
+        !["file", "vscode-remote"].includes(doc.uri.scheme)) return;
+    const range = quoteRange(doc, note.excerpt.text);
+    if (!range) return;
+    note.thread = this.anchors.create(doc.uri, range);
+    this.describe(note.thread, note.comment);
+  }
+
+  private describe(thread: vscode.CommentThread, comment: string) {
     thread.contextValue = "polytoken.fileNote";
     thread.canReply = false;
     thread.comments = [{ body: comment, author: { name: "You" }, mode: vscode.CommentMode.Preview }];
     thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
-    this.notes.set(thread, { thread, excerpt: { ...excerpt }, comment, session: this.active });
-    this.revision++;
-    this.changes.fire();
+  }
+
+  add(thread: vscode.CommentThread, excerpt: Excerpt, comment: string): void {
+    if (this.disposed || !comment.trim()) return;
+    this.describe(thread, comment);
+    const prior = this.forThread(thread);
+    if (prior) this.notes.delete(prior);
+    this.notes.add({ thread, uri: thread.uri, excerpt: { ...excerpt }, comment, session: prior?.session ?? this.active });
+    this.changed();
+  }
+
+  private forThread(thread: vscode.CommentThread) {
+    return [...this.notes].find(note => "excerpt" in note && note.thread === thread);
   }
 
   addTranscript(session: SessionRef, source: TranscriptQuote, comment: string) {
     if (this.disposed || (!source.diff && !source.quote.trim()) || !comment.trim()) return;
     const note = { session, source, comment: comment.trim() };
-    this.notes.set(note, note);
-    this.revision++;
-    this.changes.fire();
+    this.notes.add(note);
+    this.changed();
   }
 
-  async remove(key: vscode.CommentThread | TranscriptNote) {
+  async remove(key: vscode.CommentThread | Note) {
     const sent = [...this.submitted.values()].find(item => item.thread === key);
     if (sent) {
       if (this.anchors && sent.state !== "temporary") await this.anchors.remove(sent);
@@ -101,10 +163,10 @@ export class ReviewQueue implements vscode.Disposable {
       sent.thread?.dispose();
       return;
     }
-    if (!this.notes.delete(key)) return;
-    if ("dispose" in key) key.dispose();
-    this.revision++;
-    this.changes.fire();
+    const note = "comment" in key ? key : this.forThread(key);
+    if (!note || !this.notes.delete(note)) return;
+    if ("excerpt" in note) note.thread?.dispose();
+    this.changed();
   }
 
   async syncReplies(session: SessionRef, messages: TranscriptEntry[]) {
@@ -162,9 +224,18 @@ export class ReviewQueue implements vscode.Disposable {
   }
 
   private async reveal(note: Note): Promise<void> {
-    if (this.notes.get(noteKey(note)) !== note) return;
+    if (!this.notes.has(note)) return;
     if ("source" in note) return this.revealSource?.(note.session, note.source);
-    await vscode.window.showTextDocument(note.thread.uri, {
+    if (!note.thread && ["file", "vscode-remote"].includes(note.uri.scheme)) {
+      const doc = await vscode.workspace.openTextDocument(note.uri);
+      if (!this.notes.has(note)) return;
+      if (!note.thread) this.placePending(note, doc);
+    }
+    if (!note.thread) {
+      void vscode.window.showWarningMessage("Could not locate the original selection. The quoted text is still in your review.");
+      return;
+    }
+    await vscode.window.showTextDocument(note.uri, {
       selection: note.thread.range,
       preview: false,
     });
@@ -231,23 +302,23 @@ export class ReviewQueue implements vscode.Disposable {
       await this.deliver(target, payload);
       const saved: Anchor[] = [];
       for (const note of notes) {
-        if (this.notes.get(noteKey(note)) !== note) continue;
-        if ("source" in note) {
-          this.notes.delete(note);
-          continue;
-        }
+        if (!this.notes.delete(note) || "source" in note) continue;
         const anchor = anchors.get(note);
-        if (!anchor) void this.remove(note.thread);
+        if (!anchor) note.thread?.dispose();
         else {
-          this.notes.delete(note.thread);
-          const persist = !!this.anchors && ["file", "vscode-remote"].includes(note.thread.uri.scheme);
+          const persist = !!this.anchors && ["file", "vscode-remote"].includes(note.uri.scheme);
           if (persist) saved.push(anchor);
           this.submitted.set(anchor.id, { id: anchor.id, target, path: anchor.path, quote: note.excerpt.text,
-            thread: note.thread, comments: [...note.thread.comments], state: persist ? "submitted" : "temporary" });
-          note.thread.contextValue = "polytoken.sentComment";
-          note.thread.label = `Polytoken · ${target.sessionId}`;
+            thread: note.thread, comments: note.thread ? [...note.thread.comments] :
+              [{ body: note.comment, author: { name: "You" }, mode: vscode.CommentMode.Preview }],
+            state: persist ? "submitted" : "temporary" });
+          if (note.thread) {
+            note.thread.contextValue = "polytoken.sentComment";
+            note.thread.label = `Polytoken · ${target.sessionId}`;
+          }
         }
       }
+      this.changed();
       if (this.anchors && saved.length) {
         try {
           await this.anchors.save(target, payload, saved);
@@ -270,7 +341,7 @@ export class ReviewQueue implements vscode.Disposable {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const note of this.notes.values()) if ("thread" in note) note.thread.dispose();
+    for (const note of this.notes) if ("excerpt" in note) note.thread?.dispose();
     for (const note of this.submitted.values()) note.thread?.dispose();
     this.submitted.clear();
     this.notes.clear();

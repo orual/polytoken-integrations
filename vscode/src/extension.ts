@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Draft } from "./draft";
 import { Attribution } from "./attribution";
@@ -14,7 +15,13 @@ import { ReviewQueue } from "./review";
 import { SessionTree } from "./sessionTree";
 import { excerpt, formatExcerpt } from "./selection";
 
-export function activate(context: vscode.ExtensionContext) {
+let pendingReview: ReviewQueue | undefined;
+
+export function deactivate() {
+  return pendingReview?.flush();
+}
+
+export async function activate(context: vscode.ExtensionContext) {
   const sessions = new Sessions();
   const refresh = () => sessions.refresh();
   const panels = new Map<string, { panel: vscode.WebviewPanel; conversation: Conversation }>();
@@ -23,9 +30,14 @@ export function activate(context: vscode.ExtensionContext) {
   const review: ReviewQueue = new ReviewQueue(path => sessions.destination(path), deliver, async target =>
     await panels.get(target.sessionId)?.conversation.supportsCommentReplies() ?? false, anchors,
     async (session, source) => (await open(session))?.revealSource(source));
+  const plans = new Plans(review);
+  if (context.storageUri) {
+    const workspace = createHash("sha256").update(context.storageUri.toString()).digest("hex");
+    await review.restore(context.secrets, `pendingReview.v1.${workspace}`);
+    pendingReview = review;
+  }
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
-  const plans = new Plans(review);
   const attribution = new Attribution(context.globalStorageUri.fsPath, open);
   const viewType = "polytoken.session";
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
