@@ -1,6 +1,6 @@
 [package]
 name = "polytoken-attach-acp"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -9,6 +9,9 @@ default-run = "polytoken-attach-acp"
 [workspace]
 members = ["crates/core", "crates/highlight", "crates/native"]
 resolver = "3"
+
+[workspace.package]
+version = "0.1.7"
 
 [[bin]]
 name = "polytoken-attach-acp"
