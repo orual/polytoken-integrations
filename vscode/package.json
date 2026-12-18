@@ -137,6 +137,8 @@
       { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
       { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "media/polytoken.svg", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
+      { "command": "polytoken.viewChange", "title": "View Polytoken Edit", "category": "Polytoken", "icon": "media/polytoken.svg" },
+      { "command": "polytoken.commentChange", "title": "Comment on Polytoken Edit", "category": "Polytoken", "icon": "$(comment-add)" },
       { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Source Session", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
       { "command": "polytoken.removeAttachment", "title": "Remove Attachment", "category": "Polytoken" },
@@ -206,7 +208,13 @@
         { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan", "group": "navigation" },
         { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan", "group": "navigation" }
       ],
+      "scm/change/title": [
+        { "command": "polytoken.viewChange", "when": "originalResourceScheme == polytoken-before" },
+        { "command": "polytoken.commentChange", "when": "originalResourceScheme == polytoken-before" }
+      ],
       "commandPalette": [
+        { "command": "polytoken.viewChange", "when": "false" },
+        { "command": "polytoken.commentChange", "when": "false" },
         { "command": "polytoken.removeAttachment", "when": "false" },
         { "command": "polytoken.addContext", "when": "editorHasSelection" },
         { "command": "polytoken.commentSelection", "when": "editorTextFocus && !polytoken.reviewingPlan" },

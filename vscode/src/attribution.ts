@@ -5,8 +5,15 @@ import { isAbsolute, join } from "node:path";
 import type { SessionSnapshot, ToolEntry } from "./protocol";
 import type { MonitorJob } from "./monitor";
 import { excerpt } from "./selection";
+import { AttributionDiff, attributionBase } from "./attributionDiff";
+import type { DiffView } from "./diff";
 import type { Conversation } from "./conversation";
 import { native, type SessionRef } from "./sessions";
+
+interface AuthorIndex {
+  digest: string;
+  previews: Map<string, DiffView>;
+}
 
 interface Edit extends SessionRef {
   callId: string;
@@ -92,7 +99,8 @@ export class Attribution implements vscode.Disposable {
   private hoverRange?: vscode.Range;
   private timer?: NodeJS.Timeout;
   private writes = Promise.resolve();
-  private readonly indexed = new Map<string, Map<string | undefined, string>>();
+  private readonly indexed = new Map<string, Map<string | undefined, AuthorIndex>>();
+  private scm?: AttributionDiff;
   private disposed = false;
 
   constructor(private readonly storage: string,
@@ -122,11 +130,14 @@ export class Attribution implements vscode.Disposable {
         if (event.document === this.editor?.document && event.contentChanges.length) this.refresh();
       }),
       vscode.workspace.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration("polytoken.agentAttribution")) this.refresh();
+        if (event.affectsConfiguration("polytoken.agentAttribution") ||
+            event.affectsConfiguration("scm.diffDecorations") ||
+            event.affectsConfiguration("scm.diffDecorationsGutterAction")) this.refresh();
       }),
-      vscode.languages.registerHoverProvider([{ scheme: "file" }, { scheme: "vscode-remote" }], {
-        provideHover: (document, position) => this.hover(document, position.line),
-      }),
+      vscode.commands.registerCommand("polytoken.commentChange", (uri, changes, index) =>
+        this.discuss(this.changeRange(uri, changes, index), true)),
+      vscode.commands.registerCommand("polytoken.viewChange", (uri, changes, index) =>
+        this.show(this.changeRange(uri, changes, index))),
       vscode.commands.registerCommand(command, (id?: number) => this.show(this.range(id))),
       vscode.commands.registerCommand(discuss, (id?: number) => this.discuss(this.range(id))),
       vscode.commands.registerCommand(comment, (id: number) => this.discuss(this.range(id), true)),
@@ -141,6 +152,11 @@ export class Attribution implements vscode.Disposable {
 
   get enabled() { return enabled(); }
 
+  forget(project: string, sessionId: string) {
+    this.indexed.delete(JSON.stringify([project, sessionId]));
+    if (this.gutterVisible && !this.disposed) this.renderGutter();
+  }
+
   index(project: string, session: SessionSnapshot, workers: string[]) {
     this.write(project, session, { parent: workers }, session.messages);
   }
@@ -152,10 +168,12 @@ export class Attribution implements vscode.Disposable {
   private write(project: string, session: SessionSnapshot, author: { parent: string[] } | { worker: string },
     rows: SessionSnapshot["messages"], model?: string) {
     if (!enabled()) return;
+    const previews = new Map<string, DiffView>();
     const edits = rows.flatMap(row => {
       if (row.kind !== "tool" || !row.editCallId || !row.diff || row.status !== "Completed") return [];
       const file = row.diff.files[0];
       if (!file || !isAbsolute(file.path)) return [];
+      previews.set(row.editCallId, row.diff);
       return [{ path: file.path, callId: row.editCallId, model: row.model ?? model, timestamp: row.timestamp,
         additions: file.lines.flatMap(line => line.kind === "added" ? [line.text] : []) }];
     });
@@ -163,14 +181,15 @@ export class Attribution implements vscode.Disposable {
     const scope = JSON.stringify(author);
     const key = JSON.stringify([project, session.id]);
     const worker = "worker" in author ? author.worker : undefined;
-    const authors = this.indexed.get(key) ?? new Map<string | undefined, string>();
-    const digest = createHash("sha256").update(JSON.stringify(session.title)).update(scope).update(payload).digest("hex");
-    if (authors.get(worker) === digest) return;
+    const authors = this.indexed.get(key) ?? new Map<string | undefined, AuthorIndex>();
+    const digest = createHash("sha256").update(JSON.stringify(session.title)).update(scope).update(payload)
+      .update(JSON.stringify([...previews.values()])).digest("hex");
+    if (authors.get(worker)?.digest === digest) return;
     if ("parent" in author) {
       const retained = new Set(author.parent);
       for (const handle of authors.keys()) if (handle && !retained.has(handle)) authors.delete(handle);
     }
-    authors.set(worker, digest);
+    authors.set(worker, { digest, previews });
     this.indexed.set(key, authors);
     // Keep snapshot order even when a rewind arrives during a slow write.
     this.writes = this.writes.then(async () => {
@@ -203,10 +222,11 @@ export class Attribution implements vscode.Disposable {
     this.matches = [];
     const editor = this.editor = vscode.window.activeTextEditor;
     this.updateGutterVisibility();
+    if (!this.gutterVisible || this.scm?.document !== editor?.document) this.clearDiff();
     if (!editor || !enabled()) return;
     const doc = editor.document;
     if (!["file", "vscode-remote"].includes(doc.uri.scheme)) return;
-    if (doc.offsetAt(doc.lineAt(doc.lineCount - 1).range.end) > 2 * 1024 * 1024) return;
+    if (doc.offsetAt(doc.lineAt(doc.lineCount - 1).range.end) > 2 * 1024 * 1024) return this.clearDiff();
     this.timer = setTimeout(async () => {
       try {
         const result = await native.matchEdits(this.db, doc.uri.fsPath, doc.getText());
@@ -221,14 +241,54 @@ export class Attribution implements vscode.Disposable {
         if (this.gutterVisible) this.renderGutter();
         this.render();
       } catch (error) {
+        if (generation === this.generation) this.clearDiff();
         console.warn("Polytoken: could not match edits", error);
       }
     }, 150);
   }
 
+  private clearDiff() {
+    this.scm?.dispose();
+    this.scm = undefined;
+  }
+
+  private renderDiff(document: vscode.TextDocument) {
+    if (!this.gutterVisible) return this.clearDiff();
+    const config = vscode.workspace.getConfiguration("scm", document.uri);
+    if (!["all", "gutter"].includes(config.get("diffDecorations", "all")) ||
+        config.get<string>("diffDecorationsGutterAction") === "none") return this.clearDiff();
+    const previews = this.matches.flatMap(edit => {
+      const key = JSON.stringify([edit.projectPath, edit.sessionId]);
+      const diff = this.indexed.get(key)?.get(edit.worker ?? undefined)?.previews.get(edit.callId);
+      return diff?.files[0]?.path === document.uri.fsPath ? [{ ...edit, diff }] : [];
+    });
+    const base = previews.length && attributionBase(document.getText(), previews);
+    if (!base) {
+      this.clearDiff();
+      return;
+    }
+    const sessions = parents(previews);
+    const name = sessions.length === 1 ? `Polytoken · ${title(sessions[0]).slice(0, 48)}` : "Polytoken edits";
+    if (this.scm?.label !== name || this.scm.document !== document) {
+      this.clearDiff();
+      this.scm = new AttributionDiff(document, name, base.text);
+    } else this.scm.update(base.text);
+    return base.covered;
+  }
+
+  private changeRange(uri: vscode.Uri, changes: { modifiedStartLineNumber: number; modifiedEndLineNumber: number }[], index: number) {
+    const doc = this.scm?.document;
+    const change = changes?.[index];
+    if (!doc || doc.uri.toString() !== uri?.toString() || !change) return;
+    const { modifiedStartLineNumber: start, modifiedEndLineNumber: end } = change;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > doc.lineCount) return;
+    return new vscode.Range(doc.lineAt(start - 1).range.start, doc.lineAt(end - 1).range.end);
+  }
+
   private renderGutter() {
     const editor = this.editor;
     if (!editor) return;
+    const covered = this.renderDiff(editor.document);
     const groups = new Map<string, vscode.DecorationOptions[]>();
     if (this.gutterVisible) {
       // Matches are newest first. Keep older calls in the picker without
@@ -241,7 +301,7 @@ export class Attribution implements vscode.Disposable {
         const group = groups.get(colour) ?? [];
         groups.set(colour, group);
         for (const line of edit.lines) {
-          if (seen.has(line)) continue;
+          if (seen.has(line) || covered?.has(line)) continue;
           seen.add(line);
           group.push({ range: editor.document.lineAt(line).range });
         }
@@ -266,21 +326,12 @@ export class Attribution implements vscode.Disposable {
     return this.matches.filter(edit => edit.lines.some(line => line >= range.start.line && line <= last));
   }
 
-  private hover(document: vscode.TextDocument, line: number) {
-    const editor = this.editor;
-    if (!editor || document !== editor.document || !this.matches.length) return;
-    const selected = line === editor.selection.start.line;
-    if (!selected && !this.gutterVisible) return;
-    const range = document.lineAt(line).range;
-    const target = selected && !editor.selection.isEmpty ? editor.selection : range;
-    const hits = this.hits(target);
-    if (!hits.length) return;
+  private hover(target: vscode.Range, hits: Edit[], sessions: Edit[]) {
     // Bind links to this line, not the cursor. A refresh invalidates links
     // from a different document or an older attribution result.
     this.hoverRange = target;
     const args = `?${encodeURIComponent(JSON.stringify([++this.hoverId]))}`;
     const hover = new vscode.MarkdownString();
-    const sessions = parents(hits);
     hover.isTrusted = { enabledCommands: [command, discuss, comment, context, plan] };
     const action = sessions.length > 1 ? "Choose conversation" : hits.some(hit => hit.worker) ? "Discuss in parent" : "Discuss in session";
     const view = hits.length > 1 ? `Browse ${hits.length} edits` : hits[0].worker ? "View subagent edit" : "View edit";
@@ -310,7 +361,7 @@ export class Attribution implements vscode.Disposable {
     if (sessions.length === 1 && info?.plan) links.push(link("Current plan", plan));
     links.push(link("Comment", comment), link(action, discuss));
     hover.appendMarkdown(links.join("  ·  "));
-    return new vscode.Hover(hover, range);
+    return hover;
   }
 
   private render() {
@@ -324,7 +375,9 @@ export class Attribution implements vscode.Disposable {
       hits.length === 1 ? label(hits[0]) : `${title(hits[0]).slice(0, 48)} · ${hits.length} edits`;
     const latest = editTime(hits[0]);
     const when = latest === undefined ? "" : ` · ${hits.length > 1 ? "latest " : ""}${date.format(latest)}`;
-    editor.setDecorations(this.decoration, [{ range: line.range,
+    const end = line.range.end;
+    editor.setDecorations(this.decoration, [{ range: new vscode.Range(end, end),
+      hoverMessage: this.hover(editor.selection.isEmpty ? line.range : editor.selection, hits, sessions),
       renderOptions: { after: { contentText: `Polytoken · ${summary}${when}` } } }]);
   }
 
@@ -358,6 +411,7 @@ export class Attribution implements vscode.Disposable {
 
   dispose() {
     this.disposed = true;
+    this.clearDiff();
     this.generation++;
     clearTimeout(this.timer);
     this.decoration.dispose();

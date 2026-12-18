@@ -112,7 +112,11 @@ The **Activity** panel on the right-hand side of a Polytoken tab (hidden by defa
 
 Click any agent's directory path (or run **Polytoken: Follow Agent Directory**) to reveal it in Explorer.
 
-Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to colour-code the gutter by session. Hover over the code on a marked line to see the session title and ID, model, subagent, and edit time. Use **View edit** to jump to the tool call, **Comment** to add a pending review note, or **Discuss** to attach the code to the session’s draft. For subagent edits, comments and drafts go to the parent session.
+Place the cursor on an attributed line and hover over the **Polytoken** label at the end of the line to see the session title and ID, model, subagent, and edit time. Use **View edit** to jump to the tool call, **Comment** to add a pending review note, or **Discuss** to attach the code to the session’s draft. For subagent edits, comments and drafts go to the parent session.
+
+Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to try the experimental diff gutter. Click a change marker to open VS Code’s inline diff. If Git also changed those lines, pick **Polytoken** from the diff dropdown. The Polytoken and comment icons in the diff header open the edit and add a review note, respectively. Click the toolbar icon again to turn it off.
+
+Polytoken reconstructs the comparison from matching edits in open sessions, leaving unrelated changes alone. Where it can't reconstruct the original lines, it shows the session colour in the gutter instead.
 
 For context, jump to the preceding agent message or tool call in the same turn. For subagent edits, **Subagent prompt** takes you to the call that assigned the work. When the session is open, the hover can also show the assignment and link to the **Current plan**, which may have changed since the edit.
 

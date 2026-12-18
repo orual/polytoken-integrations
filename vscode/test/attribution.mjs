@@ -12,11 +12,12 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const lines = ['const first = 1;', 'const second = 2;'];
   const commands = new Map();
   const gutters = new Map();
-  let themeChanged, provider;
+  let themeChanged, selectionChanged, annotation, provider, scm;
   const ready = Promise.withResolvers();
   const disposable = () => ({ dispose() {} });
   const editor = {
-    document: { uri: { scheme: 'file', fsPath: path }, lineCount: 2, languageId: 'ts', isDirty: true,
+    document: { uri: { scheme: 'file', fsPath: path, toString: () => path, with: () => `before:${path}` },
+      lineCount: 2, languageId: 'ts', isDirty: true,
       getText: range => range && range.start.line === range.end.line ? lines[range.start.line] : lines.join('\n'),
       lineAt: line => ({ range: { isEmpty: false, start: { line, character: 0 },
         end: { line, character: lines[line].length } } }), offsetAt: () => 34 },
@@ -27,7 +28,8 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
         else gutters.delete(type.icon);
         return;
       }
-      const text = items[0]?.renderOptions.after.contentText;
+      annotation = items[0];
+      const text = annotation?.renderOptions.after.contentText;
       if (text?.includes('2 edits')) ready.resolve(text);
     },
   };
@@ -40,28 +42,40 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       appendText(text) { this.value += text; return this; }
       appendMarkdown(text) { this.value += text; return this; }
     },
-    Hover: class { constructor(content) { this.content = content; } },
-    languages: { registerHoverProvider(_, value) { provider = value; return disposable(); } },
+    Range: class { constructor(start, end) { this.start = start; this.end = end; } },
+    EventEmitter: class { dispose() {} },
+    scm: { createSourceControl() { return scm = { inputBox: {}, dispose() { scm = undefined; } }; } },
     commands: { executeCommand() {}, registerCommand(id, callback) { commands.set(id, callback); return disposable(); } },
-    workspace: { getConfiguration: () => ({ get: () => true }), getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
+    workspace: { registerTextDocumentContentProvider(_, value) { provider = value; return disposable(); },
+      getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
       onDidChangeConfiguration: disposable, onDidChangeTextDocument: disposable },
     window: { activeTextEditor: editor, activeColorTheme: { kind: 2 },
       onDidChangeActiveColorTheme(listener) { themeChanged = listener; return disposable(); },
       createTextEditorDecorationType({ gutterIconPath: icon }) { return { icon, dispose() { gutters.delete(icon); } }; },
-      onDidChangeActiveTextEditor: disposable, onDidChangeWindowState: disposable, onDidChangeTextEditorSelection: disposable,
+      onDidChangeActiveTextEditor: disposable, onDidChangeWindowState: disposable,
+      onDidChangeTextEditorSelection(listener) { selectionChanged = listener; return disposable(); },
       showQuickPick: async items => items.find(item => item.label.includes('worker:b')) },
   };
   const load = Module._load;
-  let Attribution, sessionHue;
+  let Attribution, sessionHue, attributionBase;
   try {
     Module._load = function (id, ...args) {
       if (id === 'vscode') return vscode;
       return load.call(this, id, ...args);
     };
     ({ Attribution, sessionHue } = createRequire(import.meta.url)('../dist/attribution.js'));
+    ({ attributionBase } = createRequire(import.meta.url)('../dist/attributionDiff.js'));
   } finally {
     Module._load = load;
   }
+  const preview = (before, after) => ({ lines: [2], diff: { files: [{ path, lines: [
+    { kind: 'removed', text: before }, ...after.map(text => ({ kind: 'added', text })),
+  ] }] } });
+  const newest = preview('before', ['replacement', '}']);
+  const older = preview('older', ['replacement']);
+  const text = 'unrelated\r\nunsaved\r\nreplacement\r\n}\r\n';
+  assert.equal(attributionBase(text, [newest, older]).text, 'unrelated\r\nunsaved\r\nbefore\r\n');
+  assert.equal(attributionBase(text.replace('}', 'changed'), [newest]), undefined);
   const attached = [], jumps = [], notes = [], plans = [];
   const attribution = new Attribution(root, async ref => {
     assert.deepEqual(ref, { projectPath: root, sessionId: 'parent123' });
@@ -80,27 +94,37 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     attribution.indexWorker(root, session, { subagentHandle, model: 'example-model' }, [{
       kind: 'tool', editCallId: 'same-call-id', status: 'Completed',
       timestamp: i ? latest : 'invalid',
-      diff: { files: [{ path, lines: [{ kind: 'added', text: lines[i] }] }] },
+      diff: { note: i ? '' : 'Previous contents unavailable',
+        files: [{ path, lines: [{ kind: 'removed', text: 'before' }, { kind: 'added', text: lines[i] }] }] },
     }]);
   });
-  const annotation = await ready.promise;
-  assert.ok(annotation.includes(new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(latest))));
-  assert.doesNotMatch(annotation, /Invalid Date/);
+  const summary = await ready.promise;
+  assert.ok(summary.includes(new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(latest))));
+  assert.doesNotMatch(summary, /Invalid Date/);
   assert.equal(sessionHue('00000z-first'), sessionHue('00000z-second'));
   const delta = (sessionHue('000010-next') - sessionHue('00000z-first') + 360) % 360;
   assert.ok(delta >= 120 && delta <= 155);
   const toggle = commands.get('polytoken.toggleAttribution');
-  const hover = line => provider.provideHover(editor.document, { line })?.content;
   assert.equal(gutters.size, 0);
-  assert.equal(hover(1), undefined);
+  assert.equal(scm, undefined);
   toggle();
-  assert.deepEqual([...gutters.values()], [2]);
-  const selection = hover(0);
+  assert.deepEqual([...gutters.values()], [1]);
+  const uri = scm.quickDiffProvider.provideOriginalResource(editor.document.uri);
+  assert.equal(provider.provideTextDocumentContent(uri), `${lines[0]}\nbefore`);
+  assert.equal(scm.quickDiffProvider.provideOriginalResource('another-file'), undefined);
+  const changes = [{ modifiedStartLineNumber: 2, modifiedEndLineNumber: 2 }];
+  await commands.get('polytoken.commentChange')(editor.document.uri, changes, 0);
+  assert.deepEqual(notes.pop(), [lines[1], { projectPath: root, sessionId: 'parent123' }]);
+  const selection = annotation.hoverMessage;
   assert.equal(selection.value.match(/Refactor/g).length, 1);
   assert.equal(selection.value.match(/parent123/g).length, 1);
   assert.match(selection.value, /worker:a/);
   assert.match(selection.value, /worker:b/);
-  const second = hover(1);
+  const previous = editor.selection;
+  editor.selection = editor.document.lineAt(1).range;
+  selectionChanged({ textEditor: editor });
+  assert.deepEqual(annotation.range.start, annotation.range.end);
+  const second = annotation.hoverMessage;
   assert.match(second.value, /example-model/);
   assert.match(second.value, /Inspect worker:b/);
   assert.doesNotMatch(second.value, /worker:a/);
@@ -122,9 +146,12 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const [dark] = gutters.keys();
   vscode.window.activeColorTheme.kind = 1;
   themeChanged();
-  assert.deepEqual([...gutters.values()], [2]);
+  assert.deepEqual([...gutters.values()], [1]);
   assert.ok(!gutters.has(dark));
   toggle();
+  assert.equal(scm, undefined);
+  editor.selection = previous;
+  selectionChanged({ textEditor: editor });
   assert.equal(gutters.size, 0);
   await commands.get('polytoken.discussAttribution')();
   assert.equal(attached.length, 1);

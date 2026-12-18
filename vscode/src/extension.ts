@@ -72,6 +72,7 @@ export async function activate(context: vscode.ExtensionContext) {
     panel.onDidChangeViewState(trackFocus);
     panel.onDidDispose(() => {
       panels.delete(sessionId);
+      attribution.forget(projectPath, sessionId);
       if (![...panels.values()].some(other => other.panel.active)) focus.clear();
       conversation.dispose();
       if (!shuttingDown) {
