@@ -135,7 +135,7 @@
     "commands": [
       { "command": "polytoken.setup", "title": "Install and Set Up", "category": "Polytoken" },
       { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
-      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "media/polytoken.svg", "toggled": "polytoken.fileAttributionVisible" },
+      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": { "light": "dist/webview/polytoken-light.svg", "dark": "dist/webview/polytoken-dark.svg" }, "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
       { "command": "polytoken.nextAttribution", "title": "Next Agent Edit", "category": "Polytoken", "icon": "$(arrow-down)" },
       { "command": "polytoken.previousAttribution", "title": "Previous Agent Edit", "category": "Polytoken", "icon": "$(arrow-up)" },
