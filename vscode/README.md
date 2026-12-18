@@ -128,6 +128,8 @@ The local index stores line fingerprints and edit metadata, not the code itself.
 
 **Inferred from shell** means the line matches text from a successful foreground command in the agent’s history. The extension recognises literal `echo` and `printf` redirects, quoted `cat` heredocs, inline `apply_patch` and `git apply` patches, and incoming `flake.lock` revisions reported by Nix. It requires an exact, unique match and never reruns the command. Use **View edit** to inspect the evidence. Arbitrary scripts, formatters, and external patch files remain unattributed.
 
+**Possible shell edits** in the status bar lists commands that targeted the file but may not have changed it. Click the count to inspect the original commands. Polytoken checks literal paths in `sed -i` and inline Python writes such as `Path(...).write_text(...)` and `open(..., "w")`. These hints don’t mark individual lines.
+
 Run **Polytoken: Manage Attribution Index** to inspect counts and the database location, rebuild the workspace index, or clear it. Clearing leaves review comments and session history intact and pauses indexing in this window until you rebuild or reload. Turn off `polytoken.agentAttribution` to stop indexing and hide attribution across reloads.
 
 ## Persistence

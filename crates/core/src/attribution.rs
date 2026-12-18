@@ -33,6 +33,7 @@ pub struct Match {
     pub timestamp: Option<String>,
     pub lines: Vec<usize>,
     pub inferred: bool,
+    pub file_only: bool,
 }
 
 fn fingerprint(line: &str) -> [u8; 32] {
@@ -137,7 +138,9 @@ fn write(
                 .filter(|line| line.chars().any(char::is_alphanumeric))
                 .map(|line| fingerprint(line))
                 .collect();
-            if !hashes.is_empty() {
+            // Only a path-only shell hint has an empty fingerprint blob. A
+            // stale line match still has fingerprints and must not become a hint.
+            if !hashes.is_empty() || (edit.inferred && edit.additions.is_empty()) {
                 insert.execute(params![
                     project,
                     session,
@@ -250,6 +253,7 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
             timestamp: row.get(5)?,
             worker: row.get(7)?,
             inferred: row.get(8)?,
+            file_only: hashes.is_empty(),
             lines,
         });
     }

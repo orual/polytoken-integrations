@@ -529,7 +529,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         const tool = toolEntry(`${prefix}:${i}`, block.name, block.input, timestamp);
         tool.model = model;
         if (tool.title === "shell_exec" && record(block.input) && block.input.background !== true &&
-            typeof block.input.command === "string" && /[<>]|^\s*nix flake /.test(block.input.command)) {
+            typeof block.input.command === "string" && /[<>]|^\s*(?:nix flake|python3?|sed)\s/.test(block.input.command)) {
           tool.editCallId = block.id;
           const cwd = directories.at(-1);
           if (cwd) shellDirectories.set(tool, cwd);

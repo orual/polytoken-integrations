@@ -48,6 +48,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const crossSession = Promise.withResolvers();
   const shellMatch = Promise.withResolvers();
   const disposable = () => ({ dispose() {} });
+  const shellStatus = { ...disposable(), show() { this.visible = true; }, hide() { this.visible = false; } };
   const editor = {
     document: { uri: { scheme: 'file', fsPath: path, toString: () => path, with: () => `before:${path}` },
       lineCount: 2, languageId: 'ts', isDirty: true,
@@ -70,6 +71,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     },
   };
   const vscode = {
+    StatusBarAlignment: { Right: 2 },
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     Uri: { parse: value => value },
     RelativePattern: class {},
@@ -92,6 +94,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
       onDidRenameFiles: disposable, onDidChangeConfiguration: disposable, onDidChangeTextDocument: disposable },
     window: { activeTextEditor: editor, activeColorTheme: { kind: 2 },
+      createStatusBarItem: () => shellStatus,
       onDidChangeActiveColorTheme(listener) { themeChanged = listener; return disposable(); },
       createTextEditorDecorationType({ gutterIconPath: icon }) { return { icon, dispose() { gutters.delete(icon); } }; },
       onDidChangeActiveTextEditor: disposable, onDidChangeWindowState: disposable,
@@ -263,6 +266,12 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const output = { text: 'exit_code=0\nstdout:\n\nstderr:\n' };
   const shellHistory = [
     { type: 'state_update', delta: { type: 'pushd', path: root } },
+    { type: 'assistant', blocks: [
+      { type: 'tool_use', id: 'sed', name: 'shell_exec', input: { command: "sed -i 's/foo/bar/' file.ts" } },
+      { type: 'tool_use', id: 'py', name: 'shell_exec', input: { command: "python3 -c 'Path(\"file.ts\").write_text(data)'" } },
+      { type: 'tool_use', id: 'read', name: 'shell_exec', input: { command: "sed -n '1p' file.ts" } },
+    ] },
+    { type: 'tool_result', results: ['sed', 'py', 'read'].map(tool_use_id => ({ tool_use_id, content: output })) },
     { type: 'assistant', blocks: ['write', 'failed', 'background', 'nonzero'].map(id => ({
       type: 'tool_use', name: 'shell_exec', id,
       input: { command: `cat > file.ts <<'EOF'\n${lines[0]}\nEOF`, background: id === 'background' },
@@ -277,10 +286,13 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const db = join(root, 'attribution.sqlite');
   const shellHits = async () => JSON.parse(await native.matchEdits(db, path, lines.join('\n')))
     .filter(hit => hit.inferred).map(hit => [hit.callId, hit.lines]);
+  const possible = async () => JSON.parse(await native.matchEdits(db, path, 'unrelated text', true))
+    .filter(hit => hit.fileOnly).map(hit => hit.callId).sort();
   await mkdir(join(logs, session.id));
   await writeFile(join(logs, session.id, 'log.jsonl'), shellHistory.map(message => JSON.stringify({ message })).join('\n'));
   await native.indexSavedEdits(db, logs, root, session.id, session.title);
   assert.deepEqual(await shellHits(), [['write', [0]]]);
+  assert.deepEqual(await possible(), ['py', 'sed']);
   // Opening the same session replaces the archive projection.
   editor.selection = editor.document.lineAt(0).range;
   pick = 'All edits';
@@ -288,7 +300,15 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   attribution.index(root, { ...session, messages: transcript(shellHistory) }, []);
   await shellMatch.promise;
   assert.deepEqual(await shellHits(), [['write', [0]]]);
+  assert.deepEqual(await possible(), ['py', 'sed']);
   assert.match(annotation.renderOptions.after.contentText, /Inferred from shell/);
   await commands.get('polytoken.showAttribution')();
   assert.deepEqual(jumps.pop(), ['write', null, false]);
+  assert.equal(shellStatus.visible, true);
+  assert.match(shellStatus.text, /2 possible/);
+  pick = 'Refactor';
+  await commands.get(shellStatus.command)();
+  assert.ok(['py', 'sed'].includes(jumps.pop()[0]));
+  toggle();
+  assert.equal(shellStatus.visible, false);
 });

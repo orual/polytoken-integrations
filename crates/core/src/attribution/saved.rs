@@ -306,7 +306,7 @@ fn stamp(dir: &Path, title: &str) -> Result<String> {
         }
     }
     // Include the projection version so previously skipped edits are rescanned.
-    Ok(serde_json::to_string(&(3, title, logs))?)
+    Ok(serde_json::to_string(&(4, title, logs))?)
 }
 
 fn session_dir(root: &Path, session: &str) -> Result<(File, PathBuf)> {

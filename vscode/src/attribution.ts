@@ -20,6 +20,7 @@ interface AuthorIndex {
 
 interface Edit extends SessionRef, Candidate {
   inferred?: boolean;
+  fileOnly?: boolean;
   callId: string;
   worker?: string;
   title: string;
@@ -31,13 +32,14 @@ interface Edit extends SessionRef, Candidate {
 type Filter = { sessionId: string; worker?: string | null } | { model: string };
 
 const command = "polytoken.showAttribution";
+const possibleShellEdits = "polytoken.possibleShellEdits";
 const discuss = "polytoken.discussAttribution";
 const comment = "polytoken.commentAttribution";
 const context = "polytoken.attributionContext";
 const plan = "polytoken.attributionPlan";
 const enabled = () => vscode.workspace.getConfiguration("polytoken").get<boolean>("agentAttribution", true);
 const title = (edit: Edit) => (edit.title || edit.sessionId).replace(/\s+/g, " ");
-const label = (edit: Edit) => [title(edit).slice(0, 48), edit.worker, edit.inferred && "Inferred from shell"].filter(Boolean).join(" · ");
+const label = (edit: Edit) => [title(edit).slice(0, 48), edit.worker, edit.inferred && !edit.fileOnly && "Inferred from shell"].filter(Boolean).join(" · ");
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -96,6 +98,7 @@ export class Attribution implements vscode.Disposable {
   });
   private readonly subscriptions: vscode.Disposable[];
   private readonly hidden = new WeakSet<vscode.TextDocument>();
+  private readonly shellStatus = vscode.window.createStatusBarItem(possibleShellEdits, vscode.StatusBarAlignment.Right);
   private readonly gutters = new Map<string, vscode.TextEditorDecorationType>();
   private gutterVisible = false;
   private editor?: vscode.TextEditor;
@@ -123,7 +126,12 @@ export class Attribution implements vscode.Disposable {
     private readonly annotate: (document: vscode.TextDocument, range: vscode.Range, target: SessionRef) => Promise<void>,
     private readonly current: (sessionId: string) => Pick<Conversation, "editContext" | "showPlan" | "reindex"> | undefined) {
     this.db = join(storage, "attribution.sqlite");
+    this.shellStatus.name = "Polytoken: Possible Shell Edits";
+    this.shellStatus.command = possibleShellEdits;
+    this.shellStatus.tooltip = "Show agent commands that targeted this file. The history doesn’t confirm which lines changed.";
     this.subscriptions = [
+      this.shellStatus,
+      vscode.commands.registerCommand(possibleShellEdits, () => this.showPossibleShellEdits()),
       vscode.commands.registerCommand("polytoken.toggleAttribution", () => {
         const doc = this.editor?.document;
         if (!doc || !this.enabled) return;
@@ -427,6 +435,7 @@ export class Attribution implements vscode.Disposable {
     }
     this.matches = this.allMatches = [];
     if (this.editor?.document !== vscode.window.activeTextEditor?.document || !this.enabled) {
+      this.shellStatus.hide();
       this.archived.clear();
       this.previous = undefined;
     }
@@ -436,7 +445,10 @@ export class Attribution implements vscode.Disposable {
     if (!editor || !this.enabled) return;
     const doc = editor.document;
     if (!["file", "vscode-remote"].includes(doc.uri.scheme)) return;
-    if (doc.offsetAt(doc.lineAt(doc.lineCount - 1).range.end) > 2 * 1024 * 1024) return this.clearDiff();
+    if (doc.offsetAt(doc.lineAt(doc.lineCount - 1).range.end) > 2 * 1024 * 1024) {
+      this.shellStatus.hide();
+      return this.clearDiff();
+    }
     this.timer = setTimeout(async () => {
       try {
         const hits = await this.findMatches(doc, doc.getText(), generation);
@@ -445,7 +457,10 @@ export class Attribution implements vscode.Disposable {
         this.allMatches = hits.sort((a, b) => (editTime(b) ?? -Infinity) - (editTime(a) ?? -Infinity));
         this.applyFilter();
       } catch (error) {
-        if (generation === this.generation) this.clearDiff();
+        if (generation === this.generation) {
+          this.shellStatus.hide();
+          this.clearDiff();
+        }
         console.warn("Polytoken: could not match edits", error);
       }
     }, 150);
@@ -463,7 +478,7 @@ export class Attribution implements vscode.Disposable {
         if (!root && !local) continue;
         if (source !== path) edit.renamedFrom = source;
         if (edit.inferred) {
-          if (edit.lines.length) hits.push(edit);
+          hits.push(edit);
           continue;
         }
         const author = this.indexed.get(JSON.stringify([edit.projectPath, edit.sessionId]))?.get(edit.worker ?? undefined);
@@ -493,7 +508,7 @@ export class Attribution implements vscode.Disposable {
       }
     }
     if (hits.some(hit => hit.diff)) matchPartial(text, hits);
-    return hits.filter(edit => edit.lines.length);
+    return hits.filter(edit => edit.fileOnly || edit.lines.length);
   }
 
   private async loadPreviews(edit: Edit, path: string) {
@@ -545,6 +560,11 @@ export class Attribution implements vscode.Disposable {
   private renderGutter() {
     const editor = this.editor;
     if (!editor) return;
+    const possible = this.matches.filter(edit => edit.fileOnly).length;
+    if (this.gutterVisible && possible) {
+      this.shellStatus.text = `$(terminal) ${possible} possible shell edit${possible === 1 ? "" : "s"}`;
+      this.shellStatus.show();
+    } else this.shellStatus.hide();
     this.renderDiff(editor.document);
     const groups = new Map<string, vscode.DecorationOptions[]>();
     if (this.gutterVisible) {
@@ -553,6 +573,7 @@ export class Attribution implements vscode.Disposable {
       const seen = new Set<number>();
       const colours = new Map<string, string>();
       for (const edit of this.matches) {
+        if (edit.fileOnly) continue;
         const colour = colours.get(edit.sessionId) ?? sessionColour(edit.sessionId, vscode.window.activeColorTheme.kind);
         colours.set(edit.sessionId, colour);
         const group = groups.get(colour) ?? [];
@@ -643,12 +664,24 @@ export class Attribution implements vscode.Disposable {
       renderOptions: { after: { contentText: `Polytoken · ${summary}${when}${partial}` } } }]);
   }
 
+  private async showPossibleShellEdits() {
+    const candidates = this.matches.filter(edit => edit.fileOnly);
+    if (!candidates.length) return vscode.window.showInformationMessage("No possible shell edits for this file.");
+    return this.openEdit(candidates, false, "Possible shell edits · file path only, changes unconfirmed");
+  }
+
   private async show(range?: vscode.Range, showContext = false) {
     const hits = this.hits(range);
+    if (!hits.length && range && !showContext && this.matches.some(edit => edit.fileOnly)) return this.showPossibleShellEdits();
     if (!hits.length) return vscode.window.showInformationMessage("No matching Polytoken edits for this selection.");
-    const edit = hits.length === 1 ? hits[0] : (await vscode.window.showQuickPick(hits.map(edit => ({
-      label: label(edit), description: edit.model, detail: [edit.sessionId, timestamp(edit)].filter(Boolean).join(" · "), edit,
-    })), { title: "Matching Polytoken edits" }))?.edit;
+    return this.openEdit(hits, showContext, "Matching Polytoken edits");
+  }
+
+  private async openEdit(hits: Edit[], showContext: boolean, pickerTitle: string) {
+    const edit = hits.length === 1 && !hits[0].fileOnly ? hits[0] : (await vscode.window.showQuickPick(hits.map(edit => ({
+      label: label(edit), description: edit.model,
+      detail: [edit.sessionId, timestamp(edit), edit.fileOnly && edit.callId].filter(Boolean).join(" · "), edit,
+    })), { title: pickerTitle }))?.edit;
     if (!edit) return;
     const conversation = await this.open({ projectPath: edit.projectPath, sessionId: edit.sessionId });
     conversation?.revealEdit(edit.callId, edit.worker, showContext);

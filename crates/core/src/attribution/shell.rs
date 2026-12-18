@@ -1,6 +1,9 @@
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(feature = "arborium")]
+mod paths;
+
 #[derive(Serialize)]
 pub struct ShellWrite {
     pub path: String,
@@ -23,8 +26,15 @@ pub fn shell_writes(
     if let Some(write) = nix_lock(project, command, stderr) {
         return vec![write];
     }
-    let Some(files) = literal_writes(command) else {
-        return writes;
+    let files = match literal_writes(command) {
+        Some(files) => files,
+        #[cfg(feature = "arborium")]
+        None => paths::possible_targets(command)
+            .into_iter()
+            .map(|path| (path, Vec::new()))
+            .collect(),
+        #[cfg(not(feature = "arborium"))]
+        None => return writes,
     };
     for (name, lines) in files {
         let path = Path::new(name);
@@ -42,9 +52,7 @@ pub fn shell_writes(
             continue;
         }
         let path: PathBuf = target.components().collect();
-        if !lines.is_empty()
-            && let Some(path) = path.to_str()
-        {
+        if let Some(path) = path.to_str() {
             writes.push(ShellWrite {
                 path: path.to_owned(),
                 additions: lines.into_iter().map(str::to_owned).collect(),
@@ -196,6 +204,7 @@ fn patch(body: &str) -> Option<Writes<'_>> {
             return None;
         }
     }
+    files.retain(|(_, lines)| !lines.is_empty());
     Some(files)
 }
 
@@ -221,7 +230,7 @@ fn unified(body: &str) -> Option<Writes<'_>> {
             added.push(text);
         }
     }
-    Some(vec![(path, added)])
+    (!added.is_empty()).then(|| vec![(path, added)])
 }
 
 #[cfg(test)]

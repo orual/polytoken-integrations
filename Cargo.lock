@@ -1498,6 +1498,7 @@ name = "polytoken-core"
 version = "0.1.7"
 dependencies = [
  "anyhow",
+ "arborium",
  "base64 0.22.1",
  "libc",
  "reqwest",
