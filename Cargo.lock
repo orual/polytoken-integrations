@@ -1492,7 +1492,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "polytoken-attach-acp"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "polytoken-core"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arborium",
@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "polytoken-highlight"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "arborium",
  "arborium-highlight",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "polytoken-native"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "eventsource-stream",
  "futures",
