@@ -311,10 +311,9 @@ fn replay_updates_with_images(
             Some("tool_result") => {
                 // Projected parent history has one result per item; raw child
                 // messages instead carry an array of native ToolResult objects.
-                let results: Vec<&Value> = match item["results"].as_array() {
-                    Some(results) => results.iter().collect(),
-                    None => vec![item],
-                };
+                let results = item["results"]
+                    .as_array()
+                    .map_or_else(|| std::slice::from_ref(item), Vec::as_slice);
                 for result in results {
                     let call_id = result["call_id"]
                         .as_str()
