@@ -17,7 +17,7 @@ export function setupCommand(refresh: () => void) {
         const destination = join(homedir(), ".local", "bin", "polytoken");
         const choice = await vscode.window.showInformationMessage(`Install Polytoken on ${hostname()}?`, {
           modal: true,
-          detail: `Download the latest CLI from https://dl.polytoken.dev to ${destination}, verify its SHA-256, and open the configurator in a terminal on this host. No shell profiles will be changed.`,
+          detail: `Download the latest CLI from https://dl.polytoken.dev to ${destination}, verify its checksum, and run setup in a terminal. Leaves your shell profiles untouched.`,
         }, "Install and Set Up");
         if (!choice) return;
         await vscode.window.withProgress({

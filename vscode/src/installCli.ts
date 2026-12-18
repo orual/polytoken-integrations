@@ -9,7 +9,7 @@ const base = "https://dl.polytoken.dev";
 export function releaseFiles(platform: string, arch: string) {
   const os = platform === "darwin" ? "macos" : platform;
   if (!["macos", "linux"].includes(os) || !["x64", "arm64"].includes(arch)) {
-    throw new Error(`Unsupported Polytoken host: ${platform}-${arch}`);
+    throw new Error(`Unsupported host: ${platform}-${arch}.`);
   }
   return { binary: `${os}-${arch === "x64" ? "amd64" : arch}/polytoken`, checksums: `SHA256SUMS.${os}` };
 }
@@ -18,7 +18,7 @@ export async function installCli(destination: string, signal: AbortSignal, chann
   const files = releaseFiles(process.platform, process.arch);
   async function download(path: string) {
     const response = await fetch(`${base}/${path}`, { signal, redirect: "error" });
-    if (!response.ok) throw new Error(`Downloading ${path} failed (HTTP ${response.status}).`);
+    if (!response.ok) throw new Error(`Could not download ${path} (HTTP ${response.status}).`);
     return response;
   }
 
@@ -26,7 +26,7 @@ export async function installCli(destination: string, signal: AbortSignal, chann
   const version = metadata?.channels?.[channel];
   if (metadata?.product !== "polytoken" || metadata.schema !== 1 ||
       typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
-    throw new Error("Invalid Polytoken release metadata.");
+    throw new Error("Invalid release metadata.");
   }
   const checksums = await (await download(`${version}/${files.checksums}`)).text();
   const expected = checksums.split(/\r?\n/).map(line => line.trim().split(/\s+/))
@@ -39,18 +39,18 @@ export async function installCli(destination: string, signal: AbortSignal, chann
   try {
     const file = join(temp, "polytoken");
     const response = await download(`${version}/${files.binary}`);
-    if (!response.body) throw new Error("Empty Polytoken download.");
+    if (!response.body) throw new Error("Download was empty.");
     const hash = createHash("sha256");
     await pipeline(response.body, async function* (chunks) {
       let size = 0;
       for await (const chunk of chunks) {
         size += chunk.length;
-        if (size > 512 * 1024 * 1024) throw new Error("Polytoken download exceeds 512 MiB.");
+        if (size > 512 * 1024 * 1024) throw new Error("Download exceeds 512 MiB.");
         hash.update(chunk);
         yield chunk;
       }
     }, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal });
-    if (hash.digest("hex") !== expected) throw new Error("Polytoken checksum mismatch. Nothing installed.");
+    if (hash.digest("hex") !== expected) throw new Error("Download checksum mismatch. Nothing was installed.");
     await chmod(file, 0o755);
     signal.throwIfAborted();
     // Publish only the verified file, without replacing another install or a symlink.

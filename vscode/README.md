@@ -10,7 +10,7 @@ Maintained by [orual](https://bsky.app/profile/nonbinary.computer). Report exten
 
 For Remote SSH, Remote Tunnels, and WSL, connect to the remote window first. Install the extension there so it runs alongside the workspace and daemon.
 
-Choose **Install and Set Up** in the Polytoken sidebar or run **Polytoken: Install and Set Up** from the Command Palette. The extension looks for `polytoken` on the workspace host’s `PATH`, then in `~/.local/bin` and `~/bin`. If it’s missing, the extension asks before downloading the latest release to `~/.local/bin/polytoken` and verifies its SHA-256 before installation. It leaves existing installations, shell profiles, and update settings alone.
+Choose **Install and Set Up** in the Polytoken sidebar or run **Polytoken: Install and Set Up** from the Command Palette. If `polytoken` is not found on the workspace host, the extension asks before downloading the latest release to `~/.local/bin/polytoken` and verifying its checksum.
 
 In the terminal that opens, [connect a provider and choose a default model](https://docs.polytoken.dev/quick-start/). Save your configuration, then click **+** in the sidebar. Run the setup command again whenever you want to reopen `polytoken config ui`.
 
@@ -61,9 +61,7 @@ Type `@` to reference files, directories, skills, models, model groups, or subag
 
 ### Session shortcuts
 
-Your draft stays visible at the bottom while you scroll back through the conversation. Switch tabs and come back to the same spot, with the same thoughts, tool calls, and edits expanded. Click **↓** to jump back to the latest output and follow along again.
-
-Long conversations open at the latest messages or your saved reading position. Older messages render as you scroll. The scrollbar estimates their height until then. Opening **Find** renders the full transcript, so the first search can take longer.
+Your draft stays visible at the bottom while you scroll back through the session. Switch tabs and come back to the same spot, with the same thoughts, tool calls, and edits expanded. Click **↓** to jump back to the latest output and follow along again.
 
 A few controls and shortcuts, some of which are a bit more tailored to the editor:
 
@@ -78,9 +76,9 @@ A few controls and shortcuts, some of which are a bit more tailored to the edito
 | **Ctrl+F** (**Cmd+F** on macOS) | Search the transcript, including collapsed thoughts and tool output. |
 | **Alt+Up/Down** | Jump between prompts. You can also drag the position bar on the right. |
 
-**Edit a queued message.** While a turn is running, **Queue** places your next message below the agent's live output, above the composer. Queued messages appear in italics until processed. Click **Edit** on the newest queued message to move it back to the composer. The tab saves your current draft text and restores the attachments and selected code for messages you queued here. Press **Enter** to send the revision. If the agent is still busy, it goes to the end of the queue.
+**Edit a queued message.** Queued messages appear below the agent's live output until processed. Click **Edit** on the newest queued message to pull it (and its attachments and selected code) back into the composer without losing your current draft.
 
-**Stop a turn.** **Escape** or **Stop** interrupts the turn without sending your draft. Messages already in the queue can start immediately. **Ctrl+Enter** adds your draft last and processes the whole queue together. With no draft or queued messages, it just stops the turn.
+**Stop a turn.** **Escape** or **Stop** interrupts the current turn without sending your draft (queued messages can start right away). **Ctrl+Enter** queues your draft first and interrupts the turn so the queue runs in order.
 
 **Shell commands.** With an empty composer, type `!` to run a private shell command in the daemon's shell, or `!!` to share the command and output with the agent on its next turn. **Enter** runs the command as you would expect. It doesn't kick off an agent turn.
 
@@ -92,34 +90,19 @@ A few controls and shortcuts, some of which are a bit more tailored to the edito
 
 ## Reviewing responses, code, and plans
 
-Select text in an agent response, including a passage of formatted text or code, and click **Comment**. To comment on the whole response, hover over it and click the speech bubble. Write your note and choose **Add to review** (Ctrl+Enter or Cmd+Enter).
+You can collect review notes across agent responses, inline diffs, and files before sending them together:
 
-In an inline diff, hover over an added, removed, or unchanged line and click **+** in the gutter. The note quotes the preview and uses the original line number for deletions or the updated number for additions, when available.
+- Select text in an agent response and click **Comment**, or hover over a response and click the speech bubble to comment on the whole message (`Ctrl+Enter` or `Cmd+Enter` adds the note).
+- Hover over any added, removed, or unchanged line in an inline diff and click **+** in the gutter.
+- Select text in any editor and right-click **More Polytoken Actions → Comment on Selection**, or use the editor gutter.
 
-Pending comments appear below the passage or diff line. In wide tabs, passage comments sit in the margin. Use the pencil to edit a comment or the trash icon to remove it.
+All pending notes gather under **Pending Review** in the session and survive window reloads. Click a note to jump back to its source, edit or remove it inline, and click **Send notes** below the composer (or run **Polytoken: Submit File Review**) to preview and send them together.
 
-Response and diff notes join file notes under **Pending Review** in that session. Click a note to jump back to its source, even for a deleted line. The send button below the draft opens a preview in the session tab. Choose **Back to editing** or confirm with **Send notes**.
+Sent comments stay attached beside the passage, diff line, or file selection. File comments track code as it moves; if the quoted lines are rewritten, the gutter marks them **Code changed** so you can compare before and after. Click **Reply** on any sent comment to follow up directly in the original session without submitting other pending notes, and use **Resolve** / **Reopen** to fold or reopen the discussion locally without sending anything to the agent.
 
-Sent comments stay beside the passage or diff line. Choose **Reply** to follow up without sending your draft or other pending notes. **Resolve** folds the discussion locally. You can read the replies while it’s folded or choose **Reopen** to continue. The extension saves locations in `attribution.sqlite` and reads the text from the conversation.
+If you want agents to reply inline beside your comments, install the optional [comment plugin](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment) via **Polytoken: Install Comment Plugin…**. It is currently an unsigned preview and requires opting in to unsigned local plugins in Polytoken's user config. If you're using Home Manager, the module includes this option.
 
-You can comment and follow up without the comment plugin. With the plugin enabled, agent replies addressed to a comment appear beside it. If the discussion is unavailable, you can still read the replies in the main transcript.
-
-Pending reviews survive window reloads in the same workspace. VS Code stores the notes and quoted text in its encrypted secret storage until you remove or send them. Restoring a review never sends it.
-
-File comments follow the quoted text as it moves. If you rewrite the same number of lines, Polytoken can still locate the selection when the surrounding lines match in just one place. Open a gutter comment marked **Code changed** to compare the original selection with the current code. Use **Remove Review Note** if the edit addressed your feedback.
-
-If Polytoken can’t locate a pending note, hover over it in **Pending Review** to see the original quote. Sending a review always uses the original quote and coordinates.
-
-Select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+K Ctrl+Alt+P` / `Cmd+K Cmd+Option+P`) to send it with instructions to a session. Under **More Polytoken Actions**, you can also:
-
-- **Add to Context** to attach the selection to a session's draft message.
-- **Comment on Selection** (or use the editor gutter) to collect local notes under **Pending Review**, then send them together from the sidebar, the **Send notes** button, or **Polytoken: Submit File Review**.
-
-If you want agents to reply inline beside your file comments, install the optional [comment plugin](https://github.com/orual/polytoken-integrations/tree/main/plugins/comment) via **Polytoken: Install Comment Plugin…**. It is currently an unsigned preview and requires opting in to unsigned local plugins in Polytoken's user config. If you're using Home Manager, the module includes this option.
-
-With the plugin enabled, open a submitted file comment in the gutter and choose **Reply**. **Send Reply** sends your follow-up directly to the original conversation, even if another tab is active. It doesn’t submit your pending review. If the agent is busy, Polytoken queues the reply.
-
-Use **Resolve Discussion** to close a thread locally. Open the resolved thread and choose **Reopen Discussion** to continue where you left off. Both actions preserve the replies and send nothing to the agent. The trash icon removes the editor thread but keeps the conversation history.
+For quick one-off selections without starting a review, select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+K Ctrl+Alt+P` / `Cmd+K Cmd+Option+P`) to send it with instructions, or choose **More Polytoken Actions → Add to Context** to attach it to a session's draft.
 
 When an agent writes a plan (having them do this is strongly encouraged), click **Open plan** (or run `/plan`) to edit it beside the session. Add notes in the gutter or via **Polytoken: Annotate Plan Selection**, then click **Submit review** to send your edits and notes back to the agent. Questions, confirmations, goal proposals, and plan handoffs appear above the bottom bar.
 
@@ -133,7 +116,7 @@ Click the colour icon in the editor toolbar (or run **Polytoken: Toggle File Att
 
 ## Persistence
 
-Open tabs keep draft text, attachments, and selected code across window reloads. If the daemon stops responding, the tab tries to reconnect and catch up. **Retry** looks for a running daemon. **Resume session** can also start a stopped daemon and run the project's startup hooks. If the connection drops while sending a message, the conversation editor can retry once with the same operation ID, to avoid an accidental duplicate message. If you see **Delivery unknown**, check the transcript and queue before re-attempting.
+Open tabs keep draft text, attachments, and selected code across window reloads. If the daemon stops responding, the tab reconnects and catches up: **Retry** looks for a running daemon, while **Resume session** can also restart a stopped daemon and run the project's startup hooks. If the connection drops mid-send, the extension retries once with the same operation ID to avoid duplicates. If you see **Delivery unknown**, check the transcript and queue before resending.
 
 Polytoken can still lose messages in its queue if the daemon exits, though the daemon is in practice extremely resilient (your agents will 100% load your system and your connection, if non-local, will die before it crashes). The tab nonetheless keeps an encrypted copy of messages you queue from its composer, including attachments and selected code just in case. If the daemon restarts before the tab sees the queue drain, **Restore draft** brings the message back so you can pick up where you left off. **Closing the tab clears its recovery copies.** Keep that in mind if you're in the scenario where you've lost connection to the daemon host and have some important stuff in the buffer.
 

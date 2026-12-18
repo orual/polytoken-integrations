@@ -4,7 +4,7 @@
   "icon": "media/polytoken.png",
   "description": "Work with Polytoken sessions directly in VS Code.",
   "publisher": "orual",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "license": "Apache-2.0",
   "repository": "https://github.com/orual/polytoken-integrations",
   "bugs": { "url": "https://github.com/orual/polytoken-integrations/issues" },
@@ -34,7 +34,7 @@
           "default": "background",
           "enumDescriptions": [
             "Notify when another tab is active or the VS Code window is unfocused.",
-            "Notify even when the conversation is active.",
+            "Notify even when the session is active.",
             "Do not show completion notifications."
           ],
           "description": "Show a notification when the main agent completes a turn successfully in an open session."
@@ -46,7 +46,7 @@
           "default": "background",
           "enumDescriptions": [
             "Notify when another tab is active or the VS Code window is unfocused.",
-            "Notify even when the conversation is active.",
+            "Notify even when the session is active.",
             "Do not show input notifications."
           ],
           "description": "Show a notification when an open session needs permission, an answer, or another decision."
@@ -58,7 +58,7 @@
           "default": "background",
           "enumDescriptions": [
             "Notify when another tab is active or the VS Code window is unfocused.",
-            "Notify even when the conversation is active.",
+            "Notify even when the session is active.",
             "Do not show failure notifications."
           ],
           "description": "Show a notification when the main agent’s turn fails in an open session."

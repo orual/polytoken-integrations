@@ -99,7 +99,7 @@ export class ReviewQueue implements vscode.Disposable {
       this.changes.fire();
     } catch {
       // Do not overwrite a review we could not read.
-      void vscode.window.showWarningMessage("Could not load pending reviews. New notes will only last until reload.");
+      void vscode.window.showWarningMessage("Could not load pending review notes. New notes will be lost on reload.");
     }
   }
 
@@ -113,7 +113,7 @@ export class ReviewQueue implements vscode.Disposable {
         session: note.session, excerpt: note.excerpt, context: note.context, comment: note.comment, uri: note.uri.toString(),
       });
       this.saving = this.saving.then(() => persist(saved)).catch(() => {
-        void vscode.window.showWarningMessage("Could not save pending reviews. Check your notes before reloading.");
+        void vscode.window.showWarningMessage("Could not save pending review notes. They may be lost on reload.");
       });
     }
     this.changes.fire();
@@ -391,7 +391,7 @@ export class ReviewQueue implements vscode.Disposable {
           quoteStart, quoteEnd: quoteStart + ("source" in note ? note.source.quote : note.excerpt.text).length });
       }
       const action = destination ? "Send Notes" : "Submit Review";
-      const question = destination ? "Send these notes to this conversation?" : "Send this review to Polytoken?";
+      const question = destination ? "Send these notes to this session?" : "Send this review to Polytoken?";
       const approved = preview ? await preview(payload) : await vscode.window.showInformationMessage(question, {
         modal: true,
         detail: `Project: ${target.projectPath}\nSession: ${target.sessionId}\n\n${payload}`,

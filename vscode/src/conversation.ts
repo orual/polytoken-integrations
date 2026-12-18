@@ -1154,7 +1154,7 @@ export class Conversation {
       case "commentTranscript": {
         const { source, comment } = message;
         if (this.closed || typeof source?.quote !== "string" || typeof comment !== "string") return;
-        if (!this.matchesSource(source)) throw new Error("The original passage is no longer in this conversation.");
+        if (!this.matchesSource(source)) throw new Error("The original passage is no longer in this transcript.");
         this.review.addTranscript({ projectPath: this.projectPath, sessionId: this.sessionId }, source, comment);
         return;
       }
@@ -1206,7 +1206,7 @@ export class Conversation {
           // failed stop must never put an already delivered draft back.
           if (queued && message.interruptPromptId && message.interruptPromptId === this.promptId && source === this.live?.session) {
             void source.cancel(message.interruptPromptId).catch(error =>
-              this.failed(`Message queued, but could not stop the previous turn: ${error}`, "cancel"));
+              this.failed(`Message queued, but could not stop the current turn: ${error}`, "cancel"));
           }
           this.refreshTotals();
           for (const id of ids) this.excerpts.delete(id);

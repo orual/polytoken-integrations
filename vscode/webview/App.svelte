@@ -683,7 +683,7 @@
             disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
           {#if fileNotes.count}
             <button class="send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
-              title="Preview pending notes and send them to this conversation"
+              title="Preview and send pending notes"
               onclick={() => vscode.postMessage({ type: "sendNotes" })}>
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor">
                 <path d="M2 2h12v9H8l-4 3v-3H2zM5 5h6M5 8h4"/>
@@ -698,14 +698,14 @@
         <div class="notices">
         {#if connectionLost === "offline"}
           <div class="error" role="alert">
-            <span>Disconnected. Resume starts the daemon if it stopped.</span>
+            <span>Disconnected. Resume session restarts the daemon if it stopped.</span>
             <button class="terminal-button" onclick={() => vscode.postMessage({ type: "reconnect" })}>Retry</button>
             <button class="terminal-button" onclick={() => vscode.postMessage({ type: "resume" })}>Resume session</button>
           </div>
         {/if}
         {#if session?.blocked}<div class="error" role="alert">{session.blocked}</div>{/if}
         {#if session?.interruptedQueue?.length && !connectionLost}
-          <div role="status">Daemon restarted. Check the transcript before resending these queued messages.</div>
+          <div role="status">Daemon restarted. Check the transcript before resending.</div>
           <div class="saved-drafts">
             {#each session.interruptedQueue as item (item.id)}
               <button class="terminal-button" disabled={!!shell || sending || withdrawing || !!uploading || !!files.length || !!excerpts.length}
@@ -780,7 +780,7 @@
         {/if}
         {#if preview}
           {@const batch = preview}
-          <ReviewPreview payload={batch.payload} title={session?.title || session?.id || "This conversation"}
+          <ReviewPreview payload={batch.payload} title={session?.title || session?.id || "This session"}
             disabled={session?.status === "disconnected"} finish={send => {
               vscode.postMessage({ type: "confirmReview", id: batch.id, send });
               preview = undefined;

@@ -158,7 +158,7 @@
       <div class="entry">
         <UserAvatar {githubId} />
         <textarea use:focus bind:value={draft} rows="2" disabled={sending}
-          aria-label={note.discussion ? "Reply" : "Review note"} placeholder={note.discussion ? "Reply…" : "Leave a comment…"}
+          aria-label={note.discussion ? "Reply" : "Review comment"} placeholder={note.discussion ? "Reply…" : "Leave a comment…"}
           onkeydown={event => {
             if (event.isComposing) return;
             if (event.key === "Escape") { event.preventDefault(); cancel(); }

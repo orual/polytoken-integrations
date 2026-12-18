@@ -1,15 +1,24 @@
 # Polytoken for VS Code
 
+## 0.1.6
+
+- Run **Polytoken: Install and Set Up** from the sidebar or Command Palette to install the latest CLI on the workspace host and open `polytoken config ui` in a terminal.
+- Comment inline on selected passages, whole assistant responses, inline diff lines (including deleted lines), and files. Pending notes collect under **Pending Review**, survive window reloads, and can be edited or previewed in the session tab before sending.
+- Reply directly to sent comments beside their source without submitting other pending notes, and fold or reopen discussions locally with **Resolve** and **Reopen**. File comments track surrounding lines when quoted code changes.
+- Your draft stays visible while scrolling earlier messages, tabs remember your reading position and manual folds, and long transcripts render in pages as you scroll.
+- Click **Edit** on the newest queued message to move it (and its attachments and selected code) back into the composer without losing your current draft.
+- Added the Polytoken icon to the extension listing.
+
 ## 0.1.5
 
 - Open sessions now notify you when an agent needs input or a turn fails. Configure these alerts separately from successful completions. All three default to `background`.
-- Failed jobs move into **Finished** after a minute. Expand it to see the failure details.
+- Failed jobs move into **Finished** after a minute. Expand a job to see its failure details.
 - Read the release history in the extension’s **Changelog** tab.
 
 ## 0.1.4
 
 - Linux builds now support glibc 2.28 on x64 and ARM64. Alpine Linux gets separate musl builds for both architectures.
-- Conversation tabs reconnect after a dropped or stalled connection. **Resume session** can restart a stopped daemon without closing the tab.
+- Session tabs reconnect after a dropped or stalled connection. **Resume session** can restart a stopped daemon without closing the tab.
 - The editor can recover a lost prompt receipt without duplicating the message. If the daemon restarts before the editor sees your queue drain, you can restore queued drafts with their attachments and selected code. Check the transcript before resending.
 - The Home Manager desktop integration keeps VS Code settings writable by default.
 
@@ -21,7 +30,7 @@
 
 ## 0.1.2
 
-- Open multiple conversations in independent tabs, reconnect to running turns, and search saved sessions.
-- Trace code back to the agent or subagent that edited it and discuss a selection in the originating conversation.
+- Open multiple sessions in independent tabs, reconnect to running turns, and search saved sessions.
+- Trace code back to the agent or subagent that edited it and discuss a selection in the source session.
 - Multi-step tool calls no longer leave duplicate streamed text below the transcript.
 - Try inline comment replies with the optional unsigned `comment.pt-plugin`.

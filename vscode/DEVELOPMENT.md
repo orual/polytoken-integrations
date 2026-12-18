@@ -25,7 +25,7 @@ Set `POLYTOKEN_TEST_VSCODE` to the absolute path of `code` to also run multi-tab
 
 ### CLI compatibility
 
-[VS Code CLI compatibility](../.github/workflows/vscode-compat.yml) builds the extension once on Linux x64 and runs the daemon integration suite against both public channels daily at 06:23 UTC. You can also start it from GitHub Actions. These checks do not publish anything.
+[VS Code CLI compatibility](../.github/workflows/vscode-compat.yml) builds the extension once on Linux x64 and runs the daemon integration suite against both public channels daily at 06:23 UTC (or on manual dispatch).
 
 After `npm run build`, run either check from `vscode/` on Linux:
 
@@ -34,7 +34,7 @@ npm run test:compat -- stable
 npm run test:compat -- latest
 ```
 
-The runner uses the extension’s checksum-verified installer in a temporary directory. It prints the CLI version and removes the download after the test.
+The runner downloads the CLI into a temporary directory, prints its version, and removes the download after the test.
 
 To test **Polytoken’s `main` tip** before release, build the CLI at that revision in the private project’s build environment. Run the same suite there against the resulting executable, recording the upstream commit alongside the result:
 
