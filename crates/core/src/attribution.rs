@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
 mod saved;
+mod shell;
 pub use saved::{index_saved, saved_previews};
+pub use shell::shell_writes;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +17,8 @@ pub struct Edit {
     pub model: Option<String>,
     pub timestamp: Option<String>,
     pub additions: Vec<String>,
+    #[serde(default)]
+    pub inferred: bool,
 }
 
 #[derive(Serialize)]
@@ -28,6 +32,7 @@ pub struct Match {
     pub model: Option<String>,
     pub timestamp: Option<String>,
     pub lines: Vec<usize>,
+    pub inferred: bool,
 }
 
 fn fingerprint(line: &str) -> [u8; 32] {
@@ -81,8 +86,12 @@ fn begin(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
            PRIMARY KEY (project, session)
          ) WITHOUT ROWID;",
     )?;
-    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
-        tx.execute_batch("ALTER TABLE edits ADD COLUMN worker TEXT; PRAGMA user_version=1;")?;
+    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+    if version < 1 {
+        tx.execute_batch("ALTER TABLE edits ADD COLUMN worker TEXT;")?;
+    }
+    if version < 2 {
+        tx.execute_batch("ALTER TABLE edits ADD COLUMN inferred INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2;")?;
     }
     Ok(tx)
 }
@@ -118,8 +127,8 @@ fn write(
     };
     {
         let mut insert = tx.prepare(
-            "INSERT INTO edits (project, session, title, path, call_id, model, timestamp, fingerprints, worker)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO edits (project, session, title, path, call_id, model, timestamp, fingerprints, worker, inferred)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )?;
         for edit in edits {
             let hashes: Vec<_> = edit
@@ -138,7 +147,8 @@ fn write(
                     edit.model,
                     edit.timestamp,
                     hashes.as_flattened(),
-                    worker
+                    worker,
+                    edit.inferred
                 ])?;
             }
         }
@@ -202,12 +212,13 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
     )? {
         return Ok(Vec::new());
     }
-    let worker = match conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-        0 => "NULL",
-        _ => "worker",
+    let metadata = match conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+        0 => "NULL, 0",
+        1 => "worker, 0",
+        _ => "worker, inferred",
     };
     let mut query = conn.prepare(&format!(
-        "SELECT project, session, title, call_id, model, timestamp, fingerprints, {worker}
+        "SELECT project, session, title, call_id, model, timestamp, fingerprints, {metadata}
          FROM edits WHERE path=? ORDER BY timestamp DESC, rowid DESC"
     ))?;
     let mut rows = query.query([path])?;
@@ -238,6 +249,7 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
             model: row.get(4)?,
             timestamp: row.get(5)?,
             worker: row.get(7)?,
+            inferred: row.get(8)?,
             lines,
         });
     }
@@ -265,6 +277,7 @@ mod tests {
                         model: None,
                         timestamp: None,
                         additions: vec!["shared line".into()],
+                        inferred: false,
                     };
                     replace(db, "/work", session, "", &Author::Parent(vec![]), &[edit])
                         .expect("independent session write");
@@ -288,6 +301,7 @@ mod tests {
             model: None,
             timestamp: None,
             additions: vec!["first".into(), "same".into(), "}".into(), "changed".into()],
+            inferred: false,
         }];
         for session in ["a", "b", "b"] {
             replace(&db, "/work", session, "", &Author::Parent(vec![]), &edits)?;

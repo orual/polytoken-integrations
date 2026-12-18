@@ -33,7 +33,7 @@
 {/snippet}
 
 {#if run}
-  <details class="terminal" use:disclosure={{ id: run.id, folds, preferred: !collapsed }}>
+  <details class="terminal" data-edit-call={run.editCallId} use:disclosure={{ id: run.id, folds, preferred: !collapsed }}>
     <summary title={run.command}>
       <span class="command"><Highlight language="bash" source={run.command} /></span>
       <span class="meta">

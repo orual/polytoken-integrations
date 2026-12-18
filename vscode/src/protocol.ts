@@ -23,6 +23,7 @@ export interface InputQueue {
 }
 
 export interface ToolLocation { path: string; line?: number }
+export type EditEntry = ToolEntry | ShellEntry;
 type RewindPoint = NativeRewindPoint & { batch?: string };
 export interface ToolEntry {
   rewind?: RewindPoint;
@@ -484,6 +485,8 @@ export function queuedNotice(event: Record<string, unknown>): Notice | undefined
 export function transcript(history: unknown[], failures?: ReadonlyMap<string, string>): TranscriptEntry[] {
   const messages: TranscriptEntry[] = [];
   const tools = new Map<string, ToolEntry>();
+  const directories: string[] = [];
+  const shellDirectories = new Map<ToolEntry, string>();
   let batch: RewindPoint | undefined;
   const spawns = new Map<string, NonNullable<ReturnType<typeof spawnSelection>>>();
   for (const item of history) {
@@ -525,6 +528,12 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         const tool = toolEntry(`${prefix}:${i}`, block.name, block.input, timestamp);
         tool.model = model;
+        if (tool.title === "shell_exec" && record(block.input) && block.input.background !== true &&
+            typeof block.input.command === "string" && /[<>]|^\s*nix flake /.test(block.input.command)) {
+          tool.editCallId = block.id;
+          const cwd = directories.at(-1);
+          if (cwd) shellDirectories.set(tool, cwd);
+        }
         if (point && block.name === "ask_user_question") tool.rewind = { ...point, callId: block.id, batch: batch?.batch };
         tools.set(block.id, tool);
         messages.push(tool);
@@ -596,6 +605,11 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
   }
   history.forEach((item, i) => {
     if (!record(item)) return;
+    if (item.type === "context_cleared") directories.length = 0;
+    if (item.type === "state_update" && record(item.delta)) {
+      if (item.delta.type === "pushd" && typeof item.delta.path === "string") directories.push(item.delta.path);
+      if (item.delta.type === "popd") directories.pop();
+    }
     const point = typeof item.item_id === "string" ? { itemId: item.item_id } : undefined;
     const origin = {
       rawIndex: typeof item.raw_history_index === "number" ? item.raw_history_index : undefined,
@@ -703,7 +717,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       }
     }
     if (message.kind !== "tool") return message;
-    if (message.title === "shell_exec") return agentShellEntry(message);
+    if (message.title === "shell_exec") return agentShellEntry(message, shellDirectories.get(message));
     if (message.title === commentTool && message.status === "Completed") {
       const id = message.input.find(field => field.label === "comment id")?.value;
       const body = message.input.find(field => field.label === "message")?.value;

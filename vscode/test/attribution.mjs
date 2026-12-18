@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { transcript } from '../dist/protocol.js';
 import { editStarts, matchPartial } from '../dist/attributionMatches.js';
 
 test('partial attribution needs unique context, yields to exact matches and never crosses hunks', () => {
@@ -45,6 +46,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   let themeChanged, selectionChanged, logChanged, annotation, provider, scm, pick = 'worker:b';
   const ready = Promise.withResolvers();
   const crossSession = Promise.withResolvers();
+  const shellMatch = Promise.withResolvers();
   const disposable = () => ({ dispose() {} });
   const editor = {
     document: { uri: { scheme: 'file', fsPath: path, toString: () => path, with: () => `before:${path}` },
@@ -64,6 +66,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       const text = annotation?.renderOptions.after.contentText;
       if (text?.includes('2 edits')) ready.resolve(text);
       if (annotation?.hoverMessage.value.includes('Archived session')) crossSession.resolve();
+      if (annotation?.hoverMessage.value.includes('Inferred from shell')) shellMatch.resolve();
     },
   };
   const vscode = {
@@ -256,4 +259,36 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   await commands.get('polytoken.commentChange')(editor.document.uri, changes, 0);
   assert.deepEqual(notes.pop(), [lines[1], { projectPath: root, sessionId: 'archive' }]);
   assert.equal(attached.length, 1);
+
+  const output = { text: 'exit_code=0\nstdout:\n\nstderr:\n' };
+  const shellHistory = [
+    { type: 'state_update', delta: { type: 'pushd', path: root } },
+    { type: 'assistant', blocks: ['write', 'failed', 'background', 'nonzero'].map(id => ({
+      type: 'tool_use', name: 'shell_exec', id,
+      input: { command: `cat > file.ts <<'EOF'\n${lines[0]}\nEOF`, background: id === 'background' },
+    })) },
+    { type: 'tool_result', results: [
+      { tool_use_id: 'write', content: output },
+      { tool_use_id: 'failed', content: output, is_error: true },
+      { tool_use_id: 'background', content: output },
+      { tool_use_id: 'nonzero', content: { text: 'exit_code=1\nstdout:\n\nstderr:\n' } },
+    ] },
+  ];
+  const db = join(root, 'attribution.sqlite');
+  const shellHits = async () => JSON.parse(await native.matchEdits(db, path, lines.join('\n')))
+    .filter(hit => hit.inferred).map(hit => [hit.callId, hit.lines]);
+  await mkdir(join(logs, session.id));
+  await writeFile(join(logs, session.id, 'log.jsonl'), shellHistory.map(message => JSON.stringify({ message })).join('\n'));
+  await native.indexSavedEdits(db, logs, root, session.id, session.title);
+  assert.deepEqual(await shellHits(), [['write', [0]]]);
+  // Opening the same session replaces the archive projection.
+  editor.selection = editor.document.lineAt(0).range;
+  pick = 'All edits';
+  await commands.get('polytoken.filterAttribution')();
+  attribution.index(root, { ...session, messages: transcript(shellHistory) }, []);
+  await shellMatch.promise;
+  assert.deepEqual(await shellHits(), [['write', [0]]]);
+  assert.match(annotation.renderOptions.after.contentText, /Inferred from shell/);
+  await commands.get('polytoken.showAttribution')();
+  assert.deepEqual(jumps.pop(), ['write', null, false]);
 });

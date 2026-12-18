@@ -14,7 +14,7 @@ import { events, native, openTui, resumeSession } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type ToolEntry } from "./protocol";
+import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type EditEntry } from "./protocol";
 import { localShellEntry } from "./shell";
 import { commands, parseCommand, settingNames, type Setting, type Settings } from "./commands";
 import { ActivityMonitor } from "./activity";
@@ -186,7 +186,7 @@ export class Conversation {
     if (this.snapshot && this.live) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
   }
 
-  private readonly indexWorker = (job: MonitorJob, calls: ToolEntry[]) => {
+  private readonly indexWorker = (job: MonitorJob, calls: EditEntry[]) => {
     if (this.snapshot && !this.closed) this.attribution?.indexWorker(this.projectPath, this.snapshot, job, calls);
   };
 
@@ -592,7 +592,7 @@ export class Conversation {
       const prompt = launch?.kind === "tool" ? launch.input.find(field => field.label === "prompt")?.value : undefined;
       return { plan, row: launch, prompt };
     }
-    const index = rows.findIndex(row => row.kind === "tool" && row.editCallId === callId);
+    const index = rows.findIndex(row => "editCallId" in row && row.editCallId === callId);
     for (let i = index - 1; i >= 0; i--) {
       const row = rows[i];
       if (row.kind === "user" || row.kind === "compaction") break;
@@ -629,7 +629,7 @@ export class Conversation {
     }
     const query = "query" in target ? target.query : "";
     const row = "hit" in target ? matchingRow(this.snapshot.messages, target.hit, query) :
-      this.snapshot.messages.find(message => message.kind === "tool" && message.editCallId === target.callId);
+      this.snapshot.messages.find(message => "editCallId" in message && message.editCallId === target.callId);
     if (row) this.send({ type: "revealMessage", id: row.id, query });
     else this.failed("The matching message is no longer in this transcript.");
   }

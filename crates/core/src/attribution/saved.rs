@@ -34,6 +34,10 @@ struct Message {
     model: Option<String>,
     blocks: Option<Vec<Call>>,
     results: Option<Vec<Receipt>>,
+    #[serde(default)]
+    delta: Value,
+    #[serde(default)]
+    launch: Value,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +53,7 @@ struct Call {
 struct PendingEdit {
     tool: String,
     input: Value,
+    cwd: Option<PathBuf>,
     model: Option<String>,
     timestamp: Option<String>,
 }
@@ -98,6 +103,8 @@ impl PendingEdit {
 #[derive(Deserialize)]
 struct Receipt {
     tool_use_id: String,
+    #[serde(default)]
+    content: Value,
     is_error: Option<bool>,
     write_target: Option<String>,
     live_display: Option<Display>,
@@ -111,15 +118,20 @@ struct Display {
 #[derive(Default)]
 struct History {
     edits: Vec<Edit>,
-    workers: BTreeMap<String, Option<String>>,
+    workers: BTreeMap<String, Worker>,
     previews: Vec<Value>,
+}
+
+struct Worker {
+    model: Option<String>,
+    cwd: Option<PathBuf>,
 }
 
 fn read(
     dir: &File,
     name: &str,
     project: &Path,
-    worker_model: Option<&str>,
+    worker: Option<&Worker>,
     preview_path: Option<&str>,
 ) -> Result<History> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -127,6 +139,12 @@ fn read(
     ensure!(file.metadata()?.is_file(), "Not a session log");
     let mut history = History::default();
     let mut calls = HashMap::new();
+    let launch = match worker {
+        Some(worker) => worker.cwd.as_deref(),
+        None if name == "log.jsonl" => Some(project),
+        None => None,
+    };
+    let mut stack = Vec::new();
     for line in BufReader::new(file).lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -138,6 +156,14 @@ fn read(
             Err(_) => (serde_json::from_str(&line)?, None),
         };
         match message.kind.as_str() {
+            "context_cleared" => stack.clear(),
+            "state_update" => match message.delta["type"].as_str() {
+                Some("pushd") => stack.push(message.delta["path"].as_str().map(PathBuf::from)),
+                Some("popd") => {
+                    stack.pop();
+                }
+                _ => {}
+            },
             "assistant" => {
                 for call in message.blocks.unwrap_or_default() {
                     if let Some(tool) = call.name
@@ -148,6 +174,7 @@ fn read(
                                 | "file_edit_search_replace"
                                 | "file_edit_hashline"
                                 | "patch_edit"
+                                | "shell_exec"
                         )
                         && let Some(id) = call.id
                     {
@@ -156,6 +183,10 @@ fn read(
                             PendingEdit {
                                 tool,
                                 input: call.input,
+                                cwd: stack
+                                    .last()
+                                    .cloned()
+                                    .unwrap_or_else(|| launch.map(Path::to_owned)),
                                 model: model.clone(),
                                 timestamp: message.emitted_at.clone(),
                             },
@@ -168,6 +199,41 @@ fn read(
                     let Some(call) = calls.remove(&result.tool_use_id) else {
                         continue;
                     };
+                    if result.is_error == Some(true) {
+                        continue;
+                    }
+                    let model = call.model.clone().or_else(|| worker?.model.clone());
+                    if call.tool == "shell_exec" {
+                        let Some(command) = call.input["command"].as_str() else {
+                            continue;
+                        };
+                        let output = result
+                            .content
+                            .as_str()
+                            .or_else(|| result.content["text"].as_str())
+                            .and_then(|text| text.strip_prefix("exit_code=0\nstdout:\n"));
+                        let Some((_, stderr)) =
+                            output.and_then(|text| text.split_once("\nstderr:\n"))
+                        else {
+                            continue;
+                        };
+                        if preview_path.is_some() || call.input["background"] == true {
+                            continue;
+                        }
+                        for write in
+                            super::shell_writes(project, call.cwd.as_deref(), command, stderr)
+                        {
+                            history.edits.push(Edit {
+                                path: write.path,
+                                additions: write.additions,
+                                inferred: true,
+                                call_id: result.tool_use_id.clone(),
+                                model: model.clone(),
+                                timestamp: call.timestamp.clone(),
+                            });
+                        }
+                        continue;
+                    }
                     let Some(mut preview) = result.live_display.and_then(|d| d.diff_preview) else {
                         continue;
                     };
@@ -180,8 +246,7 @@ fn read(
                     }) else {
                         continue;
                     };
-                    if result.is_error == Some(true)
-                        || !Path::new(&path).is_absolute()
+                    if !Path::new(&path).is_absolute()
                         || preview_path.is_some_and(|filter| path != filter)
                     {
                         continue;
@@ -199,7 +264,8 @@ fn read(
                     history.edits.push(Edit {
                         path,
                         call_id: result.tool_use_id,
-                        model: call.model.or_else(|| worker_model.map(str::to_owned)),
+                        model,
+                        inferred: false,
                         timestamp: call.timestamp,
                         additions: lines
                             .iter()
@@ -210,7 +276,13 @@ fn read(
             }
             "subagent_spawn" | "subagent_spawn_v0" | "subagent_spawn_v1" | "subagent_spawn_v2" => {
                 if let Some(handle) = message.handle {
-                    history.workers.insert(handle, message.model);
+                    history.workers.insert(
+                        handle,
+                        Worker {
+                            model: message.model,
+                            cwd: message.launch["cwd"].as_str().map(PathBuf::from),
+                        },
+                    );
                 }
             }
             _ => {}
@@ -234,7 +306,7 @@ fn stamp(dir: &Path, title: &str) -> Result<String> {
         }
     }
     // Include the projection version so previously skipped edits are rescanned.
-    Ok(serde_json::to_string(&(2, title, logs))?)
+    Ok(serde_json::to_string(&(3, title, logs))?)
 }
 
 fn session_dir(root: &Path, session: &str) -> Result<(File, PathBuf)> {
@@ -311,13 +383,13 @@ pub fn index_saved(
     let parent = read(&dir, "log.jsonl", Path::new(project), None, None)?;
     let mut workers = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (handle, model) in &parent.workers {
+    for (handle, worker) in &parent.workers {
         let name = worker_log(handle);
         ensure!(seen.insert(name.clone()), "Ambiguous subagent log name");
         if !path.join(&name).try_exists()? {
             continue;
         }
-        let child = read(&dir, &name, Path::new(project), model.as_deref(), None)?;
+        let child = read(&dir, &name, Path::new(project), Some(worker), None)?;
         workers.push((Author::Worker(handle.clone()), child.edits));
     }
     let tx = begin(&mut conn)?;

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import type { SessionSnapshot, ToolEntry } from "./protocol";
+import type { EditEntry, SessionSnapshot } from "./protocol";
 import type { MonitorJob } from "./monitor";
 import { excerpt } from "./selection";
 import { AttributionDiff, attributionBase } from "./attributionDiff";
@@ -19,6 +19,7 @@ interface AuthorIndex {
 }
 
 interface Edit extends SessionRef, Candidate {
+  inferred?: boolean;
   callId: string;
   worker?: string;
   title: string;
@@ -36,7 +37,7 @@ const context = "polytoken.attributionContext";
 const plan = "polytoken.attributionPlan";
 const enabled = () => vscode.workspace.getConfiguration("polytoken").get<boolean>("agentAttribution", true);
 const title = (edit: Edit) => (edit.title || edit.sessionId).replace(/\s+/g, " ");
-const label = (edit: Edit) => [title(edit).slice(0, 48), edit.worker].filter(Boolean).join(" · ");
+const label = (edit: Edit) => [title(edit).slice(0, 48), edit.worker, edit.inferred && "Inferred from shell"].filter(Boolean).join(" · ");
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -356,7 +357,7 @@ export class Attribution implements vscode.Disposable {
     this.write(project, session, { parent: workers }, session.messages);
   }
 
-  indexWorker(project: string, session: SessionSnapshot, job: MonitorJob, calls: ToolEntry[]) {
+  indexWorker(project: string, session: SessionSnapshot, job: MonitorJob, calls: EditEntry[]) {
     if (job.subagentHandle) this.write(project, session, { worker: job.subagentHandle }, calls, job.model);
   }
 
@@ -365,6 +366,13 @@ export class Attribution implements vscode.Disposable {
     if (!this.enabled) return;
     const previews = new Map<string, DiffView>();
     const edits = rows.flatMap(row => {
+      if (row.kind === "shell" && row.source === "Agent" && row.editCallId && row.exitCode === 0) {
+        const cwd = row.cwd ?? ("parent" in author ? project : undefined);
+        const writes: { path: string; additions: string[] }[] = JSON.parse(native.shellWrites(project, row.command, row.stderr, cwd));
+        const callId = row.editCallId;
+        return writes.map(write => ({ ...write, inferred: true, callId,
+          model: row.model ?? model, timestamp: row.timestamp }));
+      }
       if (row.kind !== "tool" || !row.editCallId || !row.diff || row.status !== "Completed") return [];
       const diff = attributionDiff(row.diff);
       const file = diff.files[0];
@@ -454,6 +462,10 @@ export class Attribution implements vscode.Disposable {
         const local = vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === edit.projectPath);
         if (!root && !local) continue;
         if (source !== path) edit.renamedFrom = source;
+        if (edit.inferred) {
+          if (edit.lines.length) hits.push(edit);
+          continue;
+        }
         const author = this.indexed.get(JSON.stringify([edit.projectPath, edit.sessionId]))?.get(edit.worker ?? undefined);
         if (author) edit.diff = author.previews.get(edit.callId);
         else if (local) {
@@ -584,7 +596,7 @@ export class Attribution implements vscode.Disposable {
       hover.appendMarkdown("**").appendText(title(session)).appendMarkdown("**");
       if (title(session) !== session.sessionId) hover.appendMarkdown(" · ").appendText(session.sessionId);
       const edits = hits.filter(edit => edit.sessionId === session.sessionId && edit.projectPath === session.projectPath);
-      const details = new Set(edits.map(edit => [edit.worker, edit.model, timestamp(edit)].filter(Boolean).join(" · ")));
+      const details = new Set(edits.map(edit => [edit.inferred && "Inferred from shell", edit.worker, edit.model, timestamp(edit)].filter(Boolean).join(" · ")));
       for (const detail of [...details].slice(0, 5)) {
         if (detail) hover.appendMarkdown("  \n").appendText(detail);
       }

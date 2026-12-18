@@ -33,9 +33,9 @@ comments on responses, diffs, plans, and files into one review.
   match is unambiguous.
 - [x] Jump between agent-authored edits and filter them by conversation or agent.
 - [x] Let users inspect, rebuild, and clear the local index.
-- [x] Investigate changes outside structured file tools. Polytoken `423635e3f`
-  records no file write targets for shell tools. Leave these unattributed until
-  the daemon can identify the writer and the changed lines.
+- [x] Infer exact lines from successful literal shell writes, inline patches,
+  and Nix lockfile updates in saved and open sessions. Label inferred matches
+  and link to the command. General shell tracking needs daemon write records.
 
 ## Multi-agent activity and worktrees
 

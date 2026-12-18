@@ -1,4 +1,4 @@
-import type { ToolEntry, TranscriptEntry } from "./protocol";
+import type { EditEntry, TranscriptEntry } from "./protocol";
 import type { DiffFile } from "./diff";
 
 export interface ChangedFile {
@@ -76,7 +76,7 @@ export type MonitorDetail =
   | { handle: string; state: "loading" }
   | { handle: string; state: "error"; message: string }
   | { handle: string; state: "output"; stdout?: string; stderr?: string }
-  | { handle: string; state: "transcript"; messages: TranscriptEntry[]; changes: ChangesOverview; earlierEdit?: ToolEntry };
+  | { handle: string; state: "transcript"; messages: TranscriptEntry[]; changes: ChangesOverview; earlierEdit?: EditEntry };
 
 export interface Activity {
   revealEdit?: string;

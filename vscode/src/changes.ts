@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { transcript, type ToolEntry } from "./protocol";
+import { transcript, type EditEntry } from "./protocol";
 import type { DiffFile, DiffLine } from "./diff";
 import type { ChangedFile, ChangesOverview } from "./monitor";
 
@@ -30,13 +30,13 @@ function add(files: Map<string, ChangedFile>, path: string, preview: DiffFile) {
 export class ToolChanges {
   private readonly pending = new Map<string, { block: any; cwd?: string; timestamp?: string }>();
   private readonly files = new Map<string, ChangedFile>();
-  readonly calls: ToolEntry[] = [];
+  readonly calls: EditEntry[] = [];
 
   accept(item: any, cwd?: string) {
     if (item?.type === "assistant" && Array.isArray(item.blocks)) {
       for (const block of item.blocks) {
         if (block?.type === "tool_use" && typeof block.id === "string" &&
-            editTools.has(block.name)) {
+            (editTools.has(block.name) || block.name === "shell_exec")) {
           this.pending.set(block.id, { block, cwd, timestamp: item.emitted_at });
         }
       }
@@ -51,6 +51,9 @@ export class ToolChanges {
       if (result.is_error === true) continue;
       const tool = transcript([{ type: "assistant", blocks: [pending.block], emitted_at: pending.timestamp },
         { type: "tool_result", ...result }])[0];
+      if (tool?.kind === "shell" && tool.editCallId) {
+        this.calls.push({ ...tool, cwd: pending.cwd });
+      }
       if (tool?.kind !== "tool") continue;
       if (tool.editCallId && tool.diff) this.calls.push(tool);
       const previews = tool.diff?.files ?? tool.locations.map(location => ({ path: location.path, lines: [] }));

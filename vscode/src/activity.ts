@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { Session } from "../native";
 import { running, type Activity, type MonitorJob, type MonitorFocus, type MonitorDetail } from "./monitor";
-import { isCompletion, isSpawn, spawnSelection, transcript, type ToolEntry } from "./protocol";
+import { isCompletion, isSpawn, spawnSelection, transcript, type EditEntry } from "./protocol";
 import { ToolChanges, workspaceChanges } from "./changes";
 
 type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory" | "cancelJob">;
@@ -134,9 +134,9 @@ export class ActivityMonitor {
     private readonly publish: (activity: Activity) => void,
     private readonly failed: (error: unknown) => void,
     private readonly projectPath?: string,
-    private indexWorker?: (job: MonitorJob, calls: ToolEntry[]) => void) {}
+    private indexWorker?: (job: MonitorJob, calls: EditEntry[]) => void) {}
 
-  setIndexer(indexWorker?: (job: MonitorJob, calls: ToolEntry[]) => void) {
+  setIndexer(indexWorker?: (job: MonitorJob, calls: EditEntry[]) => void) {
     this.indexWorker = indexWorker;
     this.indexed.clear();
     this.refresh();
@@ -329,7 +329,7 @@ export class ActivityMonitor {
         const workspace = await this.readWorkspace(child.cwd ?? launch, inspecting);
         if (messages) {
           const earlierEdit = reveal?.worker === handle &&
-            !messages.some(row => row.kind === "tool" && row.editCallId === reveal.callId)
+            !messages.some(row => "editCallId" in row && row.editCallId === reveal.callId)
             ? child.editCalls.find(row => row.editCallId === reveal.callId) : undefined;
           detail = { handle: job.handle, state: "transcript", messages, earlierEdit, changes: { ...child.changes, workspace } };
         }
@@ -368,7 +368,7 @@ export class ActivityMonitor {
     if (reveal && this.jumpPending) {
       this.jumpPending = false;
       if (detail?.state === "transcript" && (detail.earlierEdit ||
-          detail.messages.some(row => row.kind === "tool" && row.editCallId === reveal.callId))) {
+          detail.messages.some(row => "editCallId" in row && row.editCallId === reveal.callId))) {
         return this.emit(reveal.callId);
       }
       this.failed("The matching edit is no longer available in this subagent’s history.");

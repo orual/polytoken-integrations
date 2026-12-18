@@ -291,6 +291,8 @@
           await tick();
           const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
           if (!row) return;
+          const shell = row.querySelector<HTMLDetailsElement>("details.terminal[data-edit-call]");
+          if (shell) shell.open = true;
           for (let parent: HTMLElement | null = row; parent && parent !== transcript; parent = parent.parentElement) {
             if (parent instanceof HTMLDetailsElement) parent.open = true;
           }

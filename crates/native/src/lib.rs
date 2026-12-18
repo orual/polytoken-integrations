@@ -18,6 +18,17 @@ fn js_error(error: impl std::fmt::Display) -> Error {
 }
 
 #[napi]
+pub fn shell_writes(project: String, command: String, stderr: String, cwd: Option<String>) -> Result<String> {
+    let writes = polytoken_core::attribution::shell_writes(
+        Path::new(&project),
+        cwd.as_deref().map(Path::new),
+        &command,
+        &stderr,
+    );
+    serde_json::to_string(&writes).map_err(js_error)
+}
+
+#[napi]
 pub async fn index_edits(
     db: String,
     project: String,

@@ -62,6 +62,11 @@ test('a shared path has one row with both previews; other working tree paths sta
 
 test('edit summaries retain successful tools across history pages and bounded transcript', async () => {
   const items = [
+    { type: 'state_update', delta: { type: 'pushd', path: '/project/nested' } },
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'shell', name: 'shell_exec',
+      input: { command: "echo 'added' >> a" } }] },
+    { type: 'tool_result', call_id: 'shell', content: 'exit_code=0\nstdout:\n\nstderr:\n' },
+    { type: 'state_update', delta: { type: 'popd' } },
     { type: 'assistant', blocks: [{ type: 'tool_use', id: 'edit', name: 'file_edit_search_replace',
       input: { path: 'src/a', old_string: 'old', new_string: 'new' } }] },
     ...Array.from({ length: 300 }, () => ({ type: 'user', content: 'padding' })),
@@ -74,6 +79,7 @@ test('edit summaries retain successful tools across history pages and bounded tr
   const history = new ChildHistory();
   const source = { subagentHistory: async (_, offset, limit) => JSON.stringify(items.slice(offset, offset + limit)) };
   const messages = await history.read(source, 'worker', '/project');
+  assert.equal(history.editCalls.find(call => call.editCallId === 'shell').cwd, '/project/nested');
   assert.equal(messages.some(item => item.id === 'edit'), false);
   assert.deepEqual(history.changes.tool.files.map(file => [file.path, file.added, file.removed]),
     [['/project/src/a', 1, 1], ['/project/deleted', 0, 0]]);
