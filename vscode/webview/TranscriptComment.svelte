@@ -63,8 +63,8 @@
 
 <style>
   .selection-action {
-    border: 0; border-radius: 4px; padding: 5px 9px; font-size: 12px;
-    background: var(--vscode-button-background, #0078d4); color: var(--vscode-button-foreground, white);
+    border: 1px solid var(--review-rule); border-radius: 2px; padding: 5px 9px; font-size: 12px;
+    background: var(--session-surface); color: var(--vscode-foreground, #ddd);
   }
   .selection-action { position: fixed; z-index: 4; box-shadow: 0 2px 6px var(--vscode-widget-shadow, #0004); }
 </style>

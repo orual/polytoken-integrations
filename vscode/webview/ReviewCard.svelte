@@ -22,6 +22,25 @@
     const highlight = CSS.highlights.get("review") ?? new Highlight();
     CSS.highlights.set("review", highlight);
     let ranges: Range[] = [];
+    const anchor = card.parentElement!.querySelector<HTMLElement>("[data-block]");
+    // Only bridge the first margin note. Later notes stack below it, and
+    // a selection spanning several blocks can end below the card itself.
+    function align() {
+      const end = ranges.at(-1);
+      if (!anchor || !end || !anchor.contains(end.endContainer) || !card.matches(":first-of-type") ||
+          card.offsetLeft <= anchor.offsetLeft) {
+        card.style.removeProperty("--note-offset");
+        card.style.removeProperty("--note-bridge");
+        return;
+      }
+      const line = end.getBoundingClientRect();
+      const block = anchor.getBoundingClientRect();
+      const gap = card.getBoundingClientRect().left - line.right;
+      // The text rectangle includes the descenders below the underline.
+      card.style.setProperty("--note-offset", `${Math.max(0, line.bottom - block.top - line.height * .12)}px`);
+      const visible = line.right <= block.right && line.right >= block.left;
+      card.style.setProperty("--note-bridge", `${visible ? Math.max(0, gap) : 0}px`);
+    }
     function clear() {
       for (const range of ranges) highlight.delete(range);
       ranges = [];
@@ -50,11 +69,22 @@
       marked = !remaining && ranges.length > 0;
       if (marked) for (const range of ranges) highlight.add(range);
       else clear();
+      align();
     };
     refresh();
     const observer = new MutationObserver(refresh);
     observer.observe(body, { childList: true, subtree: true, characterData: true });
-    return { destroy() { observer.disconnect(); clear(); } };
+    const resize = new ResizeObserver(align);
+    if (anchor) {
+      resize.observe(anchor);
+      anchor.addEventListener("scroll", align, true);
+    }
+    return { destroy() {
+      observer.disconnect();
+      resize.disconnect();
+      anchor?.removeEventListener("scroll", align, true);
+      clear();
+    } };
   }
 
   function focus(editor: HTMLTextAreaElement) {
@@ -110,18 +140,20 @@
 </aside>
 
 <style>
-  :global(::highlight(review)) { background: #58bdce35; text-decoration: underline #72bcc9; }
+  :global(::highlight(review)) {
+    background-color: color-mix(in srgb, var(--review-ink) 7%, transparent);
+    text-decoration: underline var(--review-ink);
+  }
   aside {
-    --accent: var(--vscode-charts-blue, #6bbbc9);
     display: flex; align-items: flex-start; gap: 9px; min-width: 0;
-    margin: 8px 0; padding: 8px 9px; border: 1px solid var(--vscode-panel-border, #8884);
-    border-left: 3px solid var(--accent); border-radius: 2px 7px 7px 2px;
-    background: color-mix(in srgb, var(--accent) 5%, var(--vscode-editor-background, #1e1e1e));
-    color: var(--vscode-foreground, #ddd); font: var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, system-ui);
+    position: relative; margin: 8px 0; padding: 6px 0;
+    border-top: 1px solid var(--review-rule);
+    color: var(--review-ink); font: var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, system-ui);
     white-space: normal; overflow-wrap: anywhere;
   }
+  aside :global(.avatar.user) { color: var(--vscode-descriptionForeground, #aaa); }
   aside.diff { grid-column: 1 / -1; position: sticky; left: 0; width: min(600px, 100cqw); }
-  aside.editing { border-color: color-mix(in srgb, var(--accent) 65%, transparent); }
+  aside.editing { color: var(--vscode-foreground, #ddd); }
   .content { flex: 1; min-width: 0; }
   .reference { font-size: 11px; opacity: .75; max-height: 5em; overflow: auto; margin-bottom: 4px; }
   .body { white-space: pre-wrap; }
@@ -130,13 +162,20 @@
     background: transparent; border: none; padding: 0; color: inherit; outline: none;
   }
   textarea:focus-visible { outline: none; }
-  aside:focus-within { border-color: var(--vscode-focusBorder, #6bbbc9); }
+  aside:focus-within { border-color: var(--vscode-contrastActiveBorder, var(--review-ink)); }
   footer, .actions { display: flex; align-items: center; gap: 3px; }
   footer { justify-content: end; margin-top: 6px; flex-wrap: wrap; }
-  button { border: none; border-radius: 4px; padding: 4px 8px; background: transparent; color: inherit; font-size: 12px; }
+  button { border: none; border-radius: 2px; padding: 4px 8px; background: transparent; color: inherit; font-size: 12px; }
   button:hover { background: var(--vscode-toolbar-hoverBackground, #8883); }
   .actions button { padding: 3px; opacity: .7; }
   svg { display: block; width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-linejoin: round; }
-  button.primary { background: var(--vscode-button-background, #0078d4); color: var(--vscode-button-foreground, white); }
-  @container (min-width: 820px) { :global(.passage) > aside { margin-top: 0; } }
+  button.primary { background: color-mix(in srgb, currentColor 10%, transparent); }
+  button.primary:hover:enabled { background: color-mix(in srgb, currentColor 17%, transparent); }
+  @container (min-width: 820px) {
+    :global(.passage) > aside:first-of-type { margin-top: var(--note-offset, 0px); }
+    :global(.passage) > aside:first-of-type::before {
+      content: ""; position: absolute; top: -1px; right: 100%; width: var(--note-bridge, 0px);
+      border-top: 1px solid var(--review-rule); opacity: .45; pointer-events: none;
+    }
+  }
 </style>

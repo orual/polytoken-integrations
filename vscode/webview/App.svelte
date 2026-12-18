@@ -668,6 +668,16 @@
             {files} sessionId={session?.id} {addFiles} {restoredLayout} saveLayout={positions => layout = positions}
             removeFile={id => vscode.postMessage({ type: "removeFile", id })}
             disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
+          {#if fileNotes.count}
+            <button class="send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
+              title="Preview pending notes and send them to this conversation"
+              onclick={() => vscode.postMessage({ type: "sendNotes" })}>
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                <path d="M2 2h12v9H8l-4 3v-3H2zM5 5h6M5 8h4"/>
+              </svg>
+              Send {fileNotes.count} {fileNotes.count === 1 ? "note" : "notes"}
+            </button>
+          {/if}
         </div>
       </div>
 
@@ -754,16 +764,6 @@
               </div>
             {/each}
           </div>
-        {/if}
-        {#if fileNotes.count}
-          <button class="send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
-            title="Preview pending notes and send them to this conversation"
-            onclick={() => vscode.postMessage({ type: "sendNotes" })}>
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor">
-              <path d="M2 2h12v9H8l-4 3v-3H2zM5 5h6M5 8h4"/>
-            </svg>
-            Send notes <span>{fileNotes.count}</span>
-          </button>
         {/if}
         {#if preview}
           {@const batch = preview}
@@ -949,11 +949,10 @@
   .saved-drafts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .saved-drafts .terminal-button { text-align: left; overflow: hidden; text-overflow: ellipsis; }
   .send-notes {
-    display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; margin-bottom: 5px;
-    color: var(--vscode-textLink-foreground, #79cbd4); background: transparent; border: 0; border-radius: 6px;
+    display: flex; align-items: center; gap: 6px; padding: 3px 4px; margin: 3px 0 0 20px;
+    color: var(--vscode-descriptionForeground, #aaa); background: transparent; border: 0; font-size: 12px;
   }
-  .send-notes:hover { background: var(--vscode-toolbar-hoverBackground, #8882); }
-  .send-notes span { background: color-mix(in srgb, currentColor 13%, transparent); border-radius: 1em; padding: 0 6px; }
+  .send-notes:hover { color: var(--vscode-foreground, #ddd); background: var(--vscode-toolbar-hoverBackground, #8882); }
   .excerpts { display: flex; flex-wrap: wrap; gap: 4px; max-height: 20vh; overflow: auto; margin-bottom: 4px; }
   .excerpt { max-width: 100%; display: flex; align-items: start; gap: 3px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 5px; padding-inline: 6px; }
   .excerpt summary { cursor: pointer; font-size: 11px; line-height: 22px; overflow-wrap: anywhere; }

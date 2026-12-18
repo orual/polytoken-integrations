@@ -21,8 +21,8 @@
 
 <style>
   dialog {
-    width: min(620px, 94vw); max-height: 84vh; padding: 0; border-radius: 12px;
-    background: var(--vscode-editor-background, #1e1e1e); color: inherit;
+    width: min(620px, 94vw); max-height: 84vh; padding: 0; border-radius: 2px;
+    background: var(--session-surface); color: inherit;
     border: 1px solid var(--vscode-panel-border, #8885); box-shadow: 0 12px 42px #0004;
   }
   dialog[open] { display: flex; flex-direction: column; }
@@ -35,7 +35,7 @@
     white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; line-height: 1.6; user-select: text;
   }
   footer { display: flex; justify-content: end; gap: 8px; flex-wrap: wrap; }
-  button { padding: 6px 12px; background: none; color: inherit; border: 0; border-radius: 5px; }
+  button { padding: 6px 12px; background: none; color: inherit; border: 0; border-radius: 2px; }
   button:hover { background: var(--vscode-toolbar-hoverBackground, #8883); }
-  button.send { color: var(--vscode-button-foreground, white); background: var(--vscode-button-background, #0078d4); }
+  button.send { color: inherit; background: color-mix(in srgb, currentColor 10%, transparent); }
 </style>
