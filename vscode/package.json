@@ -25,7 +25,7 @@
           "type": "boolean",
           "scope": "application",
           "default": true,
-          "description": "Index edits from saved workspace sessions in the background and show attribution for the current line or selection."
+          "description": "Index workspace session edits automatically and show attribution in the gutter and on the current line or selection."
         },
         "polytoken.completionNotifications": {
           "type": "string",

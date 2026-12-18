@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { SessionSnapshot, ToolEntry } from "./protocol";
 import type { MonitorJob } from "./monitor";
 import { excerpt } from "./selection";
@@ -94,7 +94,7 @@ export class Attribution implements vscode.Disposable {
     after: { color: new vscode.ThemeColor("editorCodeLens.foreground"), margin: "0 0 0 2em" },
   });
   private readonly subscriptions: vscode.Disposable[];
-  private readonly marked = new WeakSet<vscode.TextDocument>();
+  private readonly hidden = new WeakSet<vscode.TextDocument>();
   private readonly gutters = new Map<string, vscode.TextEditorDecorationType>();
   private gutterVisible = false;
   private editor?: vscode.TextEditor;
@@ -126,7 +126,7 @@ export class Attribution implements vscode.Disposable {
       vscode.commands.registerCommand("polytoken.toggleAttribution", () => {
         const doc = this.editor?.document;
         if (!doc || !this.enabled) return;
-        if (!this.marked.delete(doc)) this.marked.add(doc);
+        if (!this.hidden.delete(doc)) this.hidden.add(doc);
         this.updateGutterVisibility();
         this.renderGutter();
         if (this.gutterVisible && !this.allMatches.length) this.refresh();
@@ -187,13 +187,24 @@ export class Attribution implements vscode.Disposable {
   get enabled() { return enabled() && !this.paused; }
 
   watchHistory(sessions: Sessions) {
-    const schedule = () => {
-      clearTimeout(this.scanTimer);
-      if (this.disposed || !this.enabled) return;
-      this.scanTimer = setTimeout(() => void this.scan(sessions), 500);
+    const schedule = (delay = 500) => {
+      if (this.disposed || !this.enabled || this.scanTimer) return;
+      this.scanTimer = setTimeout(() => {
+        this.scanTimer = undefined;
+        if (this.enabled) void this.scan(sessions);
+      }, delay);
+    };
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(sessionDirectory(), "*/{log,subagent-*}.jsonl"),
+    );
+    // Open sessions index their own stream. Batch writes from other clients.
+    const logChanged = (uri: vscode.Uri) => {
+      if (!this.current(basename(dirname(uri.fsPath)))) schedule(3000);
     };
     this.subscriptions.push(
-      sessions.onDidChangeTreeData(schedule),
+      watcher, watcher.onDidCreate(logChanged), watcher.onDidChange(logChanged), watcher.onDidDelete(logChanged),
+      sessions.onDidChangeTreeData(() => schedule()),
+      vscode.window.onDidChangeWindowState(state => { if (state.focused) schedule(); }),
       vscode.commands.registerCommand("polytoken.manageAttribution", () => this.manage(sessions)),
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("polytoken.agentAttribution")) schedule();
@@ -267,6 +278,7 @@ export class Attribution implements vscode.Disposable {
     }
     this.paused = true;
     clearTimeout(this.scanTimer);
+    this.scanTimer = undefined;
     this.refresh();
     try {
       await this.scanning;
@@ -387,7 +399,8 @@ export class Attribution implements vscode.Disposable {
   }
 
   private updateGutterVisibility() {
-    const visible = !!this.editor && this.marked.has(this.editor.document) && this.enabled;
+    const doc = this.editor?.document;
+    const visible = !!doc && ["file", "vscode-remote"].includes(doc.uri.scheme) && !this.hidden.has(doc) && this.enabled;
     if (visible === this.gutterVisible) return;
     this.gutterVisible = visible;
     void vscode.commands.executeCommand("setContext", "polytoken.fileAttributionVisible", visible);

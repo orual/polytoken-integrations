@@ -42,7 +42,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const lines = ['const first = 1;', 'const second = 2;'];
   const commands = new Map();
   const gutters = new Map();
-  let themeChanged, selectionChanged, annotation, provider, scm, pick = 'worker:b';
+  let themeChanged, selectionChanged, logChanged, annotation, provider, scm, pick = 'worker:b';
   const ready = Promise.withResolvers();
   const crossSession = Promise.withResolvers();
   const disposable = () => ({ dispose() {} });
@@ -69,6 +69,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const vscode = {
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     Uri: { parse: value => value },
+    RelativePattern: class {},
     ThemeColor: class {},
     MarkdownString: class {
       value = '';
@@ -82,6 +83,8 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     scm: { createSourceControl() { return scm = { inputBox: {}, dispose() { scm = undefined; } }; } },
     commands: { executeCommand() {}, registerCommand(id, callback) { commands.set(id, callback); return disposable(); } },
     workspace: { workspaceFolders: [{ uri: { fsPath: root } }],
+      createFileSystemWatcher: () => ({ ...disposable(), onDidCreate: disposable, onDidDelete: disposable,
+        onDidChange(listener) { logChanged = listener; return disposable(); } }),
       registerTextDocumentContentProvider(_, value) { provider = value; return disposable(); },
       getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
       onDidRenameFiles: disposable, onDidChangeConfiguration: disposable, onDidChangeTextDocument: disposable },
@@ -142,9 +145,6 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const delta = (sessionHue('000010-next') - sessionHue('00000z-first') + 360) % 360;
   assert.ok(delta >= 120 && delta <= 155);
   const toggle = commands.get('polytoken.toggleAttribution');
-  assert.equal(gutters.size, 0);
-  assert.equal(scm, undefined);
-  toggle();
   assert.deepEqual([...gutters.values()], [1]);
   const uri = scm.quickDiffProvider.provideOriginalResource(editor.document.uri);
   assert.equal(provider.provideTextDocumentContent(uri), `${lines[0]}\nbefore`);
@@ -227,10 +227,25 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       live_display: { diff_preview: { old_path: path, new_path: path, omitted_line_count: 0,
         lines: [{ removed: 'archived original' }, { added: lines[1] }] } } }] },
   ];
-  await writeFile(join(logs, 'archive', 'log.jsonl'), log.map(message => JSON.stringify({ message })).join('\n'));
-  await native.indexSavedEdits(join(root, 'attribution.sqlite'), logs, root, 'archive', 'Archived session');
-  attribution.forget(root, 'archive');
+  const initialScan = Promise.withResolvers();
+  const entries = [];
+  t.mock.method(native, 'cliPath', async () => 'polytoken');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  attribution.watchHistory({
+    onDidChangeTreeData: disposable,
+    inWorkspace: project => project === root,
+    async getChildren() { initialScan.resolve(); return entries.slice(); },
+  });
+  t.mock.timers.runAll();
+  await initialScan.promise;
+  const logPath = join(logs, 'archive', 'log.jsonl');
+  await writeFile(logPath, log.map(message => JSON.stringify({ message })).join('\n'));
+  entries.push({ projectPath: root, sessionId: 'archive', label: 'Archived session' });
+  logChanged({ fsPath: logPath });
+  t.mock.timers.runAll();
+  t.mock.timers.reset();
   await crossSession.promise;
+  assert.equal(scm, undefined);
   assert.match(annotation.hoverMessage.value, /parent123/);
   pick = 'Archived session';
   await commands.get('polytoken.filterAttribution')();
