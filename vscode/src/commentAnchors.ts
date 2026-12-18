@@ -6,19 +6,9 @@ import { native, type SessionRef } from "./sessions";
 import { commentPreamble, reviewPreamble, type TranscriptEntry, type TranscriptQuote } from "./protocol";
 import { diffQuote } from "./diff";
 import type { Excerpt } from "./selection";
+import type { CommentAnchor } from "../native";
 
-export interface Anchor {
-  id: string;
-  path: string;
-  commentStart: number;
-  commentEnd: number;
-  quoteStart: number;
-  quoteEnd: number;
-  context?: string;
-  transcript?: string;
-}
-
-type Saved = Anchor & { digest: string };
+export type Anchor = Omit<CommentAnchor, "digest">;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export interface Discussion {
@@ -44,9 +34,9 @@ export function transcriptLocation({ id, diff, passage }: TranscriptQuote) {
     passage: passage && { block: passage.block, start: passage.start, length: passage.length } });
 }
 
-function restoreSource(location: string, quote: string, messages: TranscriptEntry[]): TranscriptQuote | undefined {
+function restoreSource(location: string, quote: string, messages: Map<string, TranscriptEntry>): TranscriptQuote | undefined {
   const { id, diff, passage } = JSON.parse(location);
-  const row = messages.find(message => message.id === id);
+  const row = messages.get(id);
   if (!diff) return row?.kind === "assistant" ? { id, quote, passage } : undefined;
   if (row?.kind !== "tool" || !row.diff) return;
   const current = diffQuote(row.diff, diff.file, diff.index);
@@ -145,7 +135,7 @@ export class CommentAnchors {
     // ReviewQueue serializes submissions, but a removal or daemon replay can
     // arrive before the write for a newly sent batch has committed.
     const write = mkdir(dirname(this.db), { recursive: true, mode: 0o700 }).then(() =>
-      native.saveCommentAnchors(this.db, target.projectPath, target.sessionId, JSON.stringify(rows)));
+      native.saveCommentAnchors(this.db, target.projectPath, target.sessionId, rows));
     this.saving = write.catch(() => {});
     return write;
   }
@@ -165,14 +155,26 @@ export class CommentAnchors {
     }
     if (!byDigest.size) return [];
     await this.saving;
-    const rows: Saved[] = JSON.parse(await native.loadCommentAnchors(this.db, target.projectPath, target.sessionId));
+    const rows = await native.loadCommentAnchors(this.db, target.projectPath, target.sessionId);
     const result: Discussion[] = [];
+    let byId: Map<string, TranscriptEntry> | undefined;
     for (const row of rows) {
       const text = byDigest.get(row.digest);
       if (!text) continue;
       const body = text.slice(row.commentStart, row.commentEnd);
       const quote = text.slice(row.quoteStart, row.quoteEnd);
-      const source = row.transcript ? restoreSource(row.transcript, quote, messages) : undefined;
+      let source: TranscriptQuote | undefined;
+      if (row.transcript) {
+        if (!byId) {
+          byId = new Map();
+          for (const message of messages) byId.set(message.id, message);
+        }
+        try { source = restoreSource(row.transcript, quote, byId); }
+        catch {
+          console.warn("Polytoken: unreadable transcript comment location");
+          continue;
+        }
+      }
       if (!body || (row.transcript ? !source : !quote)) continue;
       result.push({ id: row.id, target, path: row.path, quote, context: row.context, state: "replayed",
         source, linked: text.startsWith(commentPreamble),

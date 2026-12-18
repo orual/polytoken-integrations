@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import type { SessionId } from "./identity";
 import { chooseProject, events, native, resumeSession, workspace, type SessionRef } from "./sessions";
 import { record, streamPart } from "./protocol";
 
@@ -8,7 +9,7 @@ function previous(context: vscode.ChatContext): SessionRef | undefined {
     if (turn instanceof vscode.ChatResponseTurn && turn.participant === "orual.polytoken.agent") {
       const ref: unknown = turn.result.metadata?.polytoken;
       if (record(ref) && typeof ref.sessionId === "string" && typeof ref.projectPath === "string") {
-        return { sessionId: ref.sessionId, projectPath: ref.projectPath };
+        return { sessionId: ref.sessionId as SessionId, projectPath: ref.projectPath };
       }
     }
   }

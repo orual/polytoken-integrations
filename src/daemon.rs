@@ -72,9 +72,9 @@ impl Launch {
                 let title = row
                     .effective_title
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| row.session_id.clone());
+                    .unwrap_or_else(|| row.session_id.as_str().to_owned());
                 Some(
-                    acp::SessionInfo::new(row.session_id, row.project_path?)
+                    acp::SessionInfo::new(row.session_id.into_string(), row.project_path?)
                         .title(title)
                         .updated_at(row.last_activity_at),
                 )

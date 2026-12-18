@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { diffQuote } from "./diff";
-import type { TranscriptQuote } from "./protocol";
+import { projectTranscript, type TranscriptPrefix, type TranscriptQuote } from "./protocol";
 import type { Draft } from "./draft";
 import type { Attribution } from "./attribution";
 import { attachmentPreview, checkedAttachment, presentAttachments } from "./stagedFiles";
@@ -14,7 +14,10 @@ import { events, native, openTui, resumeSession } from "./sessions";
 import { openLocation, type Plans } from "./documents";
 import { formatExcerpt, type Excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
-import { commentTool, compactionEvent, isSettings, maxAttachmentBytes, maxAttachments, QueueEvents, queuedNotice, record, sessionFromNative, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type EditEntry } from "./protocol";
+import { commentTool, compactionEvent, maxAttachmentBytes, maxAttachments, queuedNotice, record, streamPart, transcriptDefaults, type WebviewMessage, type HostMessage, type SessionSnapshot, type EditEntry } from "./protocol";
+import { sessionFromNative } from "./conversation/snapshot";
+import { QueueEvents } from "./conversation/inputQueue";
+import type { PromptId, SessionId } from "./identity";
 import { localShellEntry } from "./shell";
 import { commands, isSetting, parseCommand } from "./commands";
 import { ActivityMonitor } from "./activity";
@@ -22,12 +25,12 @@ import { diffTotals, editTools } from "./changes";
 import { Approvals, type Pending } from "./permissions";
 import type { Activity, MonitorJob } from "./monitor";
 import type { WorkspaceFocus } from "./focus";
-import type { SessionTree } from "./sessionTree";
-import { turnIndicator } from "./sidebarActivity";
+import type { SessionTree } from "./sessions/tree";
+import { turnIndicator } from "./sessions/sidebarActivity";
 import { providerNotice } from "./provider";
 import { promptDraft, promptHistory } from "./promptHistory";
 import { notificationCount } from "./notifications";
-import { matchingRow, type SearchHit } from "./sessionSearch";
+import { matchingRow, type SearchHit } from "./sessions/search";
 import { modelOptions, optionValue } from "./modelOptions";
 import { diagnosticSummary, shareReport } from "./feedback";
 import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sessionReport, type Diagnostics } from "./diagnostics";
@@ -39,9 +42,9 @@ export class Conversation {
   } = "offline";
   private readonly lifetime = new AbortController();
   private get disconnected() { return !this.live; }
-  private loading?: Session;
+  private loading?: { source: Session; done: Promise<void> };
   private dirty = false;
-  private readonly sessionId: string;
+  private readonly sessionId: SessionId;
   private get live() { return typeof this.connection === "string" ? undefined : this.connection; }
   private get connected() {
     const live = this.live;
@@ -58,10 +61,16 @@ export class Conversation {
   private reviewPreview?: { id: string; finish: (approved: boolean) => void };
   private searchTarget?: { hit: SearchHit; query: string } | { source: TranscriptQuote } | { callId: string; worker?: string; context?: boolean };
   private sequence = 0;
+  private streamGroup = 0;
+  private publishedGroup = 0;
+  private pendingCall?: string;
   private historyTotal?: number;
+  private historyStart = 0;
+  private wantFullHistory = false;
+  private prefix?: TranscriptPrefix;
   private readonly diagnostics = new ThreadDiagnostics();
   private diagnosticRevision = 0;
-  private readonly failures = new Map<string, string>();
+  private readonly failures = new Map<PromptId, string>();
   private queueEvents = new QueueEvents();
   private daemonEpoch?: string;
   private compaction?: Extract<HostMessage, { type: "compaction" }>;
@@ -75,8 +84,8 @@ export class Conversation {
   private shellRunning = false;
   private sharingReport = false;
   private cwd?: string;
-  private promptId?: string;
-  private readonly files = new Set<string>();
+  private promptId?: PromptId;
+  private readonly toolFiles = new Set<string>();
   private get excerpts() { return this.draft.excerpts; }
   private get attachments() { return this.draft.attachments; }
   private sessionDirectory?: string;
@@ -92,7 +101,7 @@ export class Conversation {
     extension: vscode.Uri,
     private readonly panel: vscode.WebviewPanel,
     private readonly projectPath: string,
-    session: Session | string,
+    session: Session | SessionId,
     private readonly refresh: () => void,
     private readonly workspaceFocus: WorkspaceFocus,
     private readonly plans: Plans,
@@ -182,12 +191,13 @@ export class Conversation {
   }
 
   reindex() {
+    if (this.hasPartialHistory) return;
     this.live?.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
     if (this.snapshot && this.live) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
   }
 
   private readonly indexWorker = (job: MonitorJob, calls: EditEntry[]) => {
-    if (this.snapshot && !this.closed) this.attribution?.indexWorker(this.projectPath, this.snapshot, job, calls);
+    if (this.snapshot && !this.closed && !this.historyStart) this.attribution?.indexWorker(this.projectPath, this.snapshot, job, calls);
   };
 
   private createMonitor(session: Session) {
@@ -195,7 +205,7 @@ export class Conversation {
       this.activity = activity;
       this.send({ type: "activity", activity });
       this.focusDirectory();
-    }, error => this.failed(error), this.projectPath, this.attribution?.enabled ? this.indexWorker : undefined);
+    }, error => this.failed(error), this.projectPath, !this.historyStart && this.attribution?.enabled ? this.indexWorker : undefined);
   }
 
   private startWatching(attempts = 0) {
@@ -387,15 +397,11 @@ export class Conversation {
     if (key === this.imageKey) return;
     this.imageKey = key;
     try {
-      const prompts: unknown = refs.length ? JSON.parse(await this.session.promptImages()) : {};
+      const prompts = refs.length ? await this.session.promptImages(this.historyStart) : {};
       if (this.imageKey !== key) return;
-      if (!record(prompts)) throw new Error("Invalid prompt images");
-      const images = Object.fromEntries(Object.entries(prompts).map(([id, parts]) => {
-        if (!Array.isArray(parts)) throw new Error("Invalid prompt image list");
-        return [id, parts.map((part: unknown) => record(part) && part.type === "image" &&
-          typeof part.mimeType === "string" && typeof part.data === "string"
-          ? `data:${part.mimeType};base64,${part.data}` : "")];
-      }));
+      const images = Object.fromEntries(Object.entries(prompts).map(([id, parts]) => [
+        id, parts.map(part => part.type === "image" && part.data && part.mimeType ? `data:${part.mimeType};base64,${part.data}` : ""),
+      ]));
       this.send({ type: "promptImages", images });
     } catch (error) {
       if (this.imageKey === key) this.imageKey = undefined;
@@ -441,8 +447,9 @@ export class Conversation {
 
   async supportsCommentReplies() {
     if (this.closed || this.disconnected) return false;
-    const { plan } = JSON.parse(await this.session.inspect("tools"));
-    return [plan?.full_schema, plan?.deferred_catalog].some(list =>
+    const tools = await this.session.inspect("tools");
+    if (!record(tools) || !record(tools.plan)) return false;
+    return [tools.plan.full_schema, tools.plan.deferred_catalog].some(list =>
       Array.isArray(list) && list.some(tool => tool?.name === commentTool));
   }
 
@@ -483,8 +490,7 @@ export class Conversation {
 
   private async loadSettings() {
     const revision = ++this.settingsRevision;
-    const settings: unknown = JSON.parse(await this.session.settings());
-    if (!isSettings(settings)) throw new Error("Invalid Polytoken session settings.");
+    const settings = await this.session.settings();
     if (revision === this.settingsRevision) this.send({ type: "settings", settings });
     return settings;
   }
@@ -521,6 +527,7 @@ export class Conversation {
 
   private async rewind(request?: string | Extract<WebviewMessage, { type: "rewind" }>) {
     if (this.rewinding || this.closed || this.disconnected) return;
+    if (this.historyStart) await this.loadHistory();
     const snapshot = this.snapshot;
     if (!snapshot || snapshot.status !== "idle") throw new Error("Wait for the turn to finish before rewinding.");
     if (!snapshot.historyRevision) throw new Error("Refresh the session before rewinding.");
@@ -615,6 +622,10 @@ export class Conversation {
 
   private revealTarget() {
     if (!this.searchTarget || !this.snapshot) return;
+    if (this.historyStart) {
+      if (!this.wantFullHistory) void this.loadHistory().catch(error => this.failed(error));
+      return;
+    }
     const target = this.searchTarget;
     this.searchTarget = undefined;
     if ("source" in target) {
@@ -647,7 +658,7 @@ export class Conversation {
     if (previous === messages) keep = messages.length;
     else if (previous) {
       const end = Math.min(previous.length, messages.length);
-      while (keep < end && isDeepStrictEqual(previous[keep], messages[keep])) keep++;
+      while (keep < end && (previous[keep] === messages[keep] || isDeepStrictEqual(previous[keep], messages[keep]))) keep++;
     }
     // A result can update an earlier tool row; IDs alone don't imply equal content.
     this.published = messages;
@@ -657,17 +668,16 @@ export class Conversation {
         interruptedQueue.push({ id, preview: item.text.slice(0, 80) || item.files[0]?.name || "Selection" });
       }
     }
-    this.send({ type: "snapshot", sequence: ++this.sequence, keep: keep || undefined,
+    this.send({ type: "snapshot", sequence: ++this.sequence, keep: keep || undefined, streamGroup: this.publishedGroup,
       session: { ...this.snapshot, interruptedQueue, messages: keep ? messages.slice(keep) : messages } });
     this.revealTarget();
   }
 
   private async refreshDiagnostics() {
     const revision = ++this.diagnosticRevision;
-    const raw = await this.session.diagnostics().catch(() => {
+    const data = await this.session.diagnostics().catch(() => {
       throw new Error("Could not read session diagnostics. Use /refresh to retry.");
     });
-    const data: Diagnostics = JSON.parse(raw);
     if (revision === this.diagnosticRevision) {
       this.diagnostics.update(this.snapshot?.messages.at(-1)?.id, data);
       this.publishSnapshot();
@@ -768,8 +778,7 @@ export class Conversation {
     const handoff = name === "auto-handoff";
     const label = handoff ? "Automatic plan handoff" : "Notification auto-drain";
     const state: { enabled: boolean; config_default?: boolean } = handoff ? { enabled: await this.session.planHandoff() }
-      : JSON.parse(await this.session.notificationAutodrain());
-    if (typeof state.enabled !== "boolean") throw new Error(`${label} status unavailable.`);
+      : await this.session.notificationAutodrain();
     const describe = (enabled: boolean) => {
       const status = `${label}: ${enabled ? "on" : "off"}`;
       if (handoff) return enabled && !this.snapshot?.autoHandoffActive ? `${status} · inactive in this facet` : status;
@@ -799,7 +808,7 @@ export class Conversation {
       if (handoff) {
         await this.session.planHandoff(enabled);
       } else {
-        const updated = JSON.parse(await this.session.notificationAutodrain(enabled));
+        const updated = await this.session.notificationAutodrain(enabled);
         if (updated.enabled !== enabled) throw new Error("Could not update notification auto-drain.");
       }
       await this.reload();
@@ -845,6 +854,7 @@ export class Conversation {
 
   private async searchPrompts() {
     if (!this.snapshot || this.closed || this.disconnected) return;
+    if (this.historyStart) await this.loadHistory();
     const entries = promptHistory(this.snapshot.messages);
     if (!entries.length) {
       void vscode.window.showInformationMessage("No previous text prompts in this session.");
@@ -926,7 +936,7 @@ export class Conversation {
           const action = name === "clear" ? "Clear working context" : name === "goal" ? "Clear goal" : "Reset shell";
           if (await vscode.window.showWarningMessage(`${action} for ${this.session.id}?`, { modal: true }, action) !== action) return "";
         }
-        const result = JSON.parse(await this.session.command(name, args));
+        const result = await this.session.command(name, args);
         if (result.prompt) {
           await this.session.prompt(result.prompt);
           this.refreshTotals();
@@ -967,7 +977,7 @@ export class Conversation {
 
   private async deleteTodo(id: number) {
     const todo = this.snapshot?.todos.find(item => item.id === id);
-    if (!todo || !Number.isSafeInteger(id) || id < 0) throw new Error("This todo is no longer available.");
+    if (!todo) throw new Error("This todo is no longer available.");
     if (this.snapshot?.status !== "idle") throw new Error("Wait for the turn to finish before deleting a todo.");
     const choice = await vscode.window.showWarningMessage(`Delete todo #${id}?`, {
       modal: true, detail: todo.title,
@@ -976,7 +986,7 @@ export class Conversation {
     if (!this.snapshot.todos.some(item => item.id === id && item.title === todo.title)) {
       throw new Error("The todo changed. Select it again.");
     }
-    await this.session.deleteTodo(id);
+    await this.session.deleteTodo(BigInt(todo.id));
     await this.reload();
   }
 
@@ -988,7 +998,7 @@ export class Conversation {
     this.shellRunning = true;
     try {
       const started = performance.now();
-      const result = JSON.parse(await this.session.localShell(command, shared));
+      const result = await this.session.localShell(command, shared);
       if (!shared) {
         const entry = localShellEntry(`private:${started}`, result, Math.round(performance.now() - started));
         this.diagnostics.append(this.snapshot?.messages.at(-1)?.id, entry);
@@ -1038,7 +1048,7 @@ export class Conversation {
         if (typeof query !== "string" || query.length > 1024) return;
         const revision = ++this.searchRevision;
         try {
-          const { files, building, truncated } = JSON.parse(await this.session.searchFiles(query));
+          const { files, building, truncated } = await this.session.searchFiles(query);
           if (revision === this.searchRevision) {
             this.send({ type: "fileMatches", matches: { query, files, building, truncated } });
           }
@@ -1057,7 +1067,7 @@ export class Conversation {
         const { id, language, source } = message;
         if (!Number.isSafeInteger(id) || typeof language !== "string" || typeof source !== "string") return;
         try {
-          const ranges = JSON.parse(await native.highlight(language, source));
+          const ranges = await native.highlight(language, source);
           this.send({ type: "highlightResult", id, ranges });
         } catch (error) {
           console.warn("Polytoken: syntax highlighting unavailable", error);
@@ -1072,7 +1082,10 @@ export class Conversation {
       case "resync":
         this.published = undefined;
         return this.publishSnapshot();
+      case "loadHistory":
+        return this.loadHistory();
       case "ready": {
+        if (message.restoreReading) this.wantFullHistory = true;
         this.reviewPreview?.finish(false);
         this.panelReady = true;
         this.published = undefined;
@@ -1086,7 +1099,7 @@ export class Conversation {
         this.sendContext();
         this.sendFiles();
         if (this.disconnected) {
-          if (this.snapshot) this.send({ type: "snapshot", session: this.snapshot });
+          if (this.snapshot) this.send({ type: "snapshot", session: this.snapshot, streamGroup: this.publishedGroup });
           return this.send({ type: "disconnected", retrying: this.connection === "reconnecting" });
         }
         const source = this.session;
@@ -1172,7 +1185,7 @@ export class Conversation {
         const original = this.draft.queued.get(message.newest);
         const epoch = this.daemonEpoch;
         try {
-          const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
+          const item = await this.session.withdrawNewest(queue.revision);
           const local = original?.epoch === epoch && item.id === message.newest ? original : undefined;
           if (local) this.draft.restoreParts(local);
           else this.attachments.restoreImages(item.images ?? []);
@@ -1230,7 +1243,7 @@ export class Conversation {
           }
           const epoch = this.daemonEpoch;
           const events = this.queueEvents;
-          const queueId = await source.sendMessage(content, JSON.stringify(images));
+          const queueId = await source.sendMessage(content, images);
           const queued = !!queueId;
           // Drain can race the HTTP receipt. Only retain this tab's own inputs.
           if (queueId && epoch && events.pending(queueId) !== false) {
@@ -1297,7 +1310,8 @@ export class Conversation {
           entry.kind === "tool" && entry.locations.some(file => file.path === message.path));
         const changed = detail?.state === "transcript" && [detail.changes.tool, detail.changes.workspace]
           .some(group => group?.files.some(file => file.path === message.path));
-        if (!this.files.has(message.path) && !childLink && !changed) {
+        const pinned = this.snapshot?.flags.some(file => file.path === message.path) || this.snapshot?.goal?.path === message.path;
+        if (!this.toolFiles.has(message.path) && !pinned && !childLink && !changed) {
           throw new Error("That file is no longer referenced by this session. Refresh the session and try again.");
         }
         if (message.path === this.snapshot?.plan?.path) return this.showPlan();
@@ -1322,7 +1336,11 @@ export class Conversation {
 
   private async watch() {
     const edits = new Set<string>();
-    for await (const event of events(this.session)) {
+    for await (const event of events(this.session, () => {
+      this.diagnostics.add(this.snapshot?.messages.at(-1)?.id, "warning", "An event could not be displayed. Refreshing the session.");
+      this.historyTotal = undefined;
+      void this.reload().catch(error => this.failed(error));
+    })) {
       if (this.closed) return;
       this.queueEvents.observe(event);
       if (event.type.startsWith("pending_turn_input_") && this.draft.queued.size) {
@@ -1344,7 +1362,7 @@ export class Conversation {
           this.send({ type: "provider", notice: { ...notice, text: `${event.subagent_handle}: ${notice.text}` } });
         } else if (notice.level === "error" && typeof event.prompt_id === "string") {
           // The daemon can send the reason after it has already ended the turn.
-          this.failures.set(event.prompt_id, notice.text);
+          this.failures.set(event.prompt_id as PromptId, notice.text);
           this.historyTotal = undefined;
           void this.reload().catch(error => this.failed(error));
         } else {
@@ -1373,14 +1391,23 @@ export class Conversation {
       const handle = event.subagent_handle ?? undefined;
       if (event.type === "content_block_delta") {
         const part = streamPart(event.delta);
-        if (part && (!handle || this.monitor.inspectingChild(handle))) this.send({ type: "stream", handle, part });
+        if (part && (!handle || this.monitor.inspectingChild(handle))) {
+          this.send({ type: "stream", handle, part, group: handle ? this.monitor.streamGroup : this.streamGroup });
+        }
         continue;
       }
-      // A single message_start/message_complete pair can span many model
-      // responses. At tool_call the preceding blocks are already in history.
-      if (["message_start", "tool_call", "message_complete", "turn_cancelled", "turn_outcome_v1",
-          "session_idle", "session_rewound", "context_cleared"].includes(event.type)) {
-        if (!handle || this.monitor.inspectingChild(handle)) this.send({ type: "stream", handle, part: null });
+      // A tool call closes a streamed response, but the webview may still
+      // be waiting for the history that replaces it. Never clear it early.
+      const reset = ["session_rewound", "context_cleared", "turn_cancelled"].includes(event.type);
+      if (reset || ["message_start", "tool_call", "message_complete", "turn_outcome_v1", "session_idle"].includes(event.type)) {
+        if (!handle) {
+          this.streamGroup++;
+          this.pendingCall = event.type === "tool_call" && typeof event.call_id === "string" ? event.call_id : undefined;
+          if (reset) this.send({ type: "stream", group: this.streamGroup, part: null });
+        } else if (this.monitor.inspectingChild(handle)) {
+          this.monitor.streamGroup++;
+          if (reset) this.send({ type: "stream", handle, group: this.monitor.streamGroup, part: null });
+        }
       }
       if (event.type.startsWith("job_") || event.type.startsWith("subagent_") ||
           event.source_subagent_handle || (event.subagent_handle &&
@@ -1430,29 +1457,51 @@ export class Conversation {
   }
 
   private async readSnapshot(source: Session) {
-    const previous = source === this.live?.session && this.historyTotal !== undefined ? this.snapshot : undefined;
-    const raw: unknown = JSON.parse(await source.snapshot(previous?.historyRevision, this.historyTotal));
-    if (!record(raw) || !record(raw.state) || !record(raw.sync) ||
-        !(raw.history === null || Array.isArray(raw.history))) throw new Error("Invalid Polytoken snapshot");
-    const history: unknown[] | null = raw.history;
-    const unchanged = raw.history === null && previous && raw.historyRevision === previous.historyRevision;
-    const session = sessionFromNative(unchanged ? { ...raw, history: [] } : raw,
-      { id: source.id, projectPath: this.projectPath }, this.failures, this.queueEvents);
-    if (unchanged) session.messages = previous.messages;
-    const directory: string | undefined = typeof raw.state.session_dir === "string" ? raw.state.session_dir : undefined;
+    const group = this.streamGroup;
+    const call = this.pendingCall;
+    const full = this.wantFullHistory || this.searchTarget !== undefined;
+    const previous = source === this.live?.session && this.historyTotal !== undefined &&
+      !(full && this.historyStart) ? this.snapshot : undefined;
+    const prefix = previous ? this.prefix : undefined;
+    const recent = !full && !this.snapshot && this.panelReady;
+    const raw = await source.snapshot(previous?.historyRevision, this.historyTotal, prefix?.turn, recent);
+    const { history } = raw;
+    const offset = raw.historyOffset ?? 0;
+    const start = history === null || (offset > 0 && prefix) ? this.historyStart : offset;
+    const projection = history === null ? undefined :
+      projectTranscript(history, this.failures, offset ? prefix : undefined, offset);
+    const session = sessionFromNative(raw,
+      { id: this.sessionId, projectPath: this.projectPath }, this.failures, this.queueEvents,
+      projection?.messages ?? previous?.messages);
+    session.earlierHistory = start > 0;
+    const directory = raw.state.session_dir;
     const root = directory && directory !== this.sessionDirectory
       ? await realpath(directory).catch(() => directory) : directory;
     session.notificationCount = await notificationCount(root, source.id);
-    const epoch = typeof raw.sync.daemon_epoch === "string" ? raw.sync.daemon_epoch : undefined;
-    return { session, root, history, epoch };
+    const epoch = typeof raw.sync?.daemon_epoch === "string" ? raw.sync.daemon_epoch : undefined;
+    const waiting = call && session.status === "busy" && !history?.some(row =>
+      record(row) && row.type === "assistant" && Array.isArray(row.blocks) &&
+      row.blocks.some(block => block?.type === "tool_use" && block.id === call));
+    return { session, root, history, epoch, projection, offset, start,
+      streamGroup: waiting ? this.publishedGroup : group };
   }
 
-  private applySnapshot({ session, root, history, epoch }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
+  private applySnapshot({ session, root, history, epoch, projection, offset, start, streamGroup }: Awaited<ReturnType<Conversation["readSnapshot"]>>) {
+    this.publishedGroup = streamGroup;
+    if (streamGroup === this.streamGroup) this.pendingCall = undefined;
     this.daemonEpoch = epoch;
+    const priorStart = this.historyStart;
+    this.historyStart = start;
+    if (!!priorStart !== !!start) {
+      this.monitor.setIndexer(!start && this.attribution?.enabled ? this.indexWorker : undefined);
+    }
     if (history !== null) {
-      void this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages)
-        .catch(error => console.warn("Polytoken: could not restore comments", error));
-      this.historyTotal = history.length;
+      if (!start) {
+        void this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages)
+          .catch(error => console.warn("Polytoken: could not restore comments", error));
+      }
+      this.historyTotal = offset + history.length;
+      this.prefix = projection?.checkpoint;
       this.lastOutcome = "idle";
       for (let i = history.length - 1; i >= 0; i--) {
         const row = history[i];
@@ -1463,8 +1512,13 @@ export class Conversation {
           break;
         }
       }
+      const retained = root === this.sessionDirectory ? projection?.retained : 0;
       this.sessionDirectory = root;
-      this.stagedPaths = root ? presentAttachments(session.messages, root) : new Set();
+      this.stagedPaths = root ? presentAttachments(session.messages, root, retained) : new Set();
+      this.toolFiles.clear();
+      for (const message of session.messages) {
+        if (message.kind === "tool") for (const file of message.locations) this.toolFiles.add(file.path);
+      }
     }
     session.cwd = resolve(this.projectPath, session.cwd ?? ".");
     const changed = session.cwd !== this.cwd || session.sourceControl?.kind !== this.snapshot?.sourceControl?.kind;
@@ -1472,27 +1526,39 @@ export class Conversation {
     this.updateIndicator();
     this.cwd = session.cwd;
     this.focusDirectory();
-    this.monitor.refresh(history ?? undefined);
-    if (history !== null) this.attribution?.index(this.projectPath, session, this.monitor.workerHandles);
+    this.monitor.refresh(projection?.references);
+    if (history !== null && !start) this.attribution?.index(this.projectPath, session, this.monitor.workerHandles);
     this.promptId = session.promptId;
     this.panel.title = session.title || this.session.id;
-    this.files.clear();
-    if (session.goal?.path) this.files.add(session.goal.path);
-    for (const file of session.flags) this.files.add(file.path);
-    for (const message of session.messages) {
-      if (message.kind === "tool") for (const file of message.locations) this.files.add(file.path);
-    }
     this.publishSnapshot();
-    if (history !== null) void this.sendPromptImages(history);
+    if (projection) void this.sendPromptImages(projection.references);
     if (changed) this.refreshTotals();
   }
 
-  private async reload() {
-    if (this.closed || this.disconnected) return;
+  get hasPartialHistory() { return !this.snapshot || this.historyStart > 0; }
+
+  private async loadHistory() {
+    this.wantFullHistory = true;
+    if (!this.historyStart) return;
+    try {
+      await this.reload();
+    } catch (error) {
+      this.wantFullHistory = false;
+      throw error;
+    }
+  }
+
+  private reload(): Promise<void> {
+    if (this.closed || this.disconnected) return Promise.resolve();
     const source = this.session;
     this.dirty = true;
-    if (this.loading === source) return;
-    this.loading = source;
+    if (this.loading?.source === source) return this.loading.done;
+    const done = this.drainSnapshots(source);
+    this.loading = { source, done };
+    return done;
+  }
+
+  private async drainSnapshots(source: Session) {
     try {
       while (this.dirty && !this.closed && !this.disconnected && this.session === source) {
         this.dirty = false;
@@ -1505,7 +1571,7 @@ export class Conversation {
         }
       }
     } finally {
-      if (this.loading === source) this.loading = undefined;
+      if (this.loading?.source === source) this.loading = undefined;
     }
   }
 }

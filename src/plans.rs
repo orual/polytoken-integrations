@@ -24,7 +24,7 @@ pub struct Plans {
 use polytoken_core::plans::plan_path;
 
 fn pinned_document(state: &Value) -> Option<PlanMarkdown> {
-    let text = crate::inspect_commands::pins(state, false)?;
+    let text = crate::slash::inspect::pins(state, false)?;
     // Zed exposes exactly one open-file action per Markdown document.
     let path = match state["flags"].as_array()?.as_slice() {
         [flag] => flag["path"]
@@ -198,7 +198,7 @@ mod tests {
             .push(json!({"mode":"included","path":"/sessions/a/plan-002.md"}));
         let wire = serde_json::to_value(plans.sync(&state, true)).unwrap();
         assert!(wire[0]["plan"]["path"].is_null());
-        let listing = crate::inspect_commands::pins(&state, true).unwrap();
+        let listing = crate::slash::inspect::pins(&state, true).unwrap();
         assert!(listing.contains("](</outside/design notes.md>)"));
         assert!(listing.contains("](</sessions/a/plan-002.md>)"));
         state["active_plan"] = json!("# Design");

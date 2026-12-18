@@ -32,13 +32,13 @@ function stagedPrompt(text: string, directory: string) {
   return { caption: text.slice(0, Math.max(0, start - 2)), files };
 }
 
-export function presentAttachments(messages: TranscriptEntry[], directory: string) {
+export function presentAttachments(messages: TranscriptEntry[], directory: string, retained = 0) {
   const paths = new Set<string>();
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     if (message.kind === "user") {
-      message.staged = stagedPrompt(message.text, directory);
+      if (index >= retained) message.staged = stagedPrompt(message.text, directory);
       for (const file of message.staged?.files ?? []) paths.add(file.path);
-    } else if (message.kind === "tool" && message.brief) {
+    } else if (index >= retained && message.kind === "tool" && message.brief) {
       const path = message.locations[0]?.path;
       const name = path && attachmentName(path, directory);
       message.brief = name && message.brief === path.slice(0, 240) ? name :

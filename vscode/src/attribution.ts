@@ -1,32 +1,24 @@
 import * as vscode from "vscode";
-import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { EditEntry, SessionSnapshot } from "./protocol";
 import type { MonitorJob } from "./monitor";
 import { excerpt } from "./selection";
-import { AttributionDiff, attributionBase } from "./attributionDiff";
+import { AttributionDiff, attributionBase } from "./attribution/diff";
 import { attributionDiff, previewDiff, type DiffView } from "./diff";
-import { editStarts, matchPartial, type Candidate } from "./attributionMatches";
+import { editStarts, matchEdits, type Edit } from "./attribution/matches";
 import { previousPath } from "./changes";
 import type { Conversation } from "./conversation";
 import { native, type SessionRef, type Sessions } from "./sessions";
-import { sessionDirectory } from "./sessionSearch";
+import { sessionDirectory } from "./sessions/search";
+import type { AttributionAuthor, AttributionEdit, AttributionMatch } from "../native";
 
 interface AuthorIndex {
-  digest: string;
-  previews: Map<string, DiffView>;
-}
-
-interface Edit extends SessionRef, Candidate {
-  inferred?: boolean;
-  fileOnly?: boolean;
-  callId: string;
-  worker?: string;
   title: string;
-  model?: string;
-  timestamp?: string;
-  renamedFrom?: string;
+  author: AttributionAuthor;
+  edits: AttributionEdit[];
+  previews: Map<string, DiffView>;
 }
 
 type Filter = { sessionId: string; worker?: string | null } | { model: string };
@@ -124,7 +116,7 @@ export class Attribution implements vscode.Disposable {
   constructor(private readonly storage: string,
     private readonly open: (target: SessionRef) => Promise<Pick<Conversation, "attach" | "revealEdit"> | undefined>,
     private readonly annotate: (document: vscode.TextDocument, range: vscode.Range, target: SessionRef) => Promise<void>,
-    private readonly current: (sessionId: string) => Pick<Conversation, "editContext" | "showPlan" | "reindex"> | undefined) {
+    private readonly current: (sessionId: string) => Pick<Conversation, "editContext" | "showPlan" | "reindex" | "hasPartialHistory"> | undefined) {
     this.db = join(storage, "attribution.sqlite");
     this.shellStatus.name = "Polytoken: Possible Shell Edits";
     this.shellStatus.command = possibleShellEdits;
@@ -206,9 +198,10 @@ export class Attribution implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(sessionDirectory(), "*/{log,subagent-*}.jsonl"),
     );
-    // Open sessions index their own stream. Batch writes from other clients.
+    // Only complete live projections can replace the saved session index.
     const logChanged = (uri: vscode.Uri) => {
-      if (!this.current(basename(dirname(uri.fsPath)))) schedule(3000);
+      const open = this.current(basename(dirname(uri.fsPath)));
+      if (!open || open.hasPartialHistory) schedule(3000);
     };
     this.subscriptions.push(
       watcher, watcher.onDidCreate(logChanged), watcher.onDidChange(logChanged), watcher.onDidDelete(logChanged),
@@ -247,7 +240,7 @@ export class Attribution implements vscode.Disposable {
           this.writes = this.writes.then(async () => {
             if (this.disposed || !this.enabled || !sessions.inWorkspace(projectPath)) return;
             const open = this.current(sessionId);
-            if (open) {
+            if (open && !open.hasPartialHistory) {
               if (rebuild) open.reindex();
               return;
             }
@@ -272,7 +265,7 @@ export class Attribution implements vscode.Disposable {
     const roots = vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
     if (!roots.length) return vscode.window.showInformationMessage("Open a workspace to inspect attribution.");
     const stats = await Promise.all(roots.map(async root => {
-      const counts = JSON.parse(await native.manageAttribution(this.db, root, false));
+      const counts = await native.manageAttribution(this.db, root, false);
       return `${root}: ${counts.sessions} sessions, ${counts.files} files, ${counts.edits} edits`;
     }));
     const rebuild = "Rebuild index";
@@ -369,14 +362,14 @@ export class Attribution implements vscode.Disposable {
     if (job.subagentHandle) this.write(project, session, { worker: job.subagentHandle }, calls, job.model);
   }
 
-  private write(project: string, session: SessionSnapshot, author: { parent: string[] } | { worker: string },
+  private write(project: string, session: SessionSnapshot, author: AttributionAuthor,
     rows: SessionSnapshot["messages"], model?: string) {
     if (!this.enabled) return;
     const previews = new Map<string, DiffView>();
-    const edits = rows.flatMap(row => {
+    const edits = rows.flatMap<AttributionEdit>(row => {
       if (row.kind === "shell" && row.source === "Agent" && row.editCallId && row.exitCode === 0) {
         const cwd = row.cwd ?? ("parent" in author ? project : undefined);
-        const writes: { path: string; additions: string[] }[] = JSON.parse(native.shellWrites(project, row.command, row.stderr, cwd));
+        const writes = native.shellWrites(project, row.command, row.stderr, cwd);
         const callId = row.editCallId;
         return writes.map(write => ({ ...write, inferred: true, callId,
           model: row.model ?? model, timestamp: row.timestamp }));
@@ -387,31 +380,39 @@ export class Attribution implements vscode.Disposable {
       if (!file || (!isAbsolute(file.path) && "worker" in author)) return [];
       const path = isAbsolute(file.path) ? file.path : join(project, file.path);
       previews.set(row.editCallId, { ...diff, files: [{ ...file, path }] });
-      return [{ path, callId: row.editCallId, model: row.model ?? model, timestamp: row.timestamp,
+      return [{ path, callId: row.editCallId, inferred: false, model: row.model ?? model, timestamp: row.timestamp,
         additions: file.lines.flatMap(line => line.kind === "added" ? [line.text] : []) }];
     });
-    const payload = JSON.stringify(edits);
-    const scope = JSON.stringify(author);
     const key = JSON.stringify([project, session.id]);
     const worker = "worker" in author ? author.worker : undefined;
     const authors = this.indexed.get(key) ?? new Map<string | undefined, AuthorIndex>();
-    const digest = createHash("sha256").update(JSON.stringify(session.title)).update(scope).update(payload)
-      .update(JSON.stringify([...previews.values()])).digest("hex");
-    if (authors.get(worker)?.digest === digest) return;
+    const prior = authors.get(worker);
+    if (prior && prior.title === session.title && isDeepStrictEqual(prior.author, author) &&
+        isDeepStrictEqual(prior.edits, edits) && isDeepStrictEqual(prior.previews, previews)) return;
     if ("parent" in author) {
       const retained = new Set(author.parent);
       for (const handle of authors.keys()) if (handle && !retained.has(handle)) authors.delete(handle);
     }
-    authors.set(worker, { digest, previews });
+    // Edits are fresh projections. Only preview lines and the caller's list
+    // of retained workers can still change while the write is queued.
+    for (const [id, preview] of previews) {
+      const existing = prior?.previews.get(id);
+      previews.set(id, existing && isDeepStrictEqual(existing, preview) ? existing : structuredClone(preview));
+    }
+    const snapshot: AuthorIndex = { title: session.title, edits,
+      author: "parent" in author ? { parent: author.parent.slice() } : author,
+      previews };
+    const sessionId = session.id;
+    authors.set(worker, snapshot);
     this.indexed.set(key, authors);
     // Keep snapshot order even when a rewind arrives during a slow write.
     this.writes = this.writes.then(async () => {
       await mkdir(this.storage, { recursive: true, mode: 0o700 });
-      await native.indexEdits(this.db, project, session.id, session.title, scope, payload);
-      if (this.matches.some(hit => hit.sessionId === session.id) ||
-          edits.some(edit => edit.path === this.editor?.document.uri.fsPath)) this.refresh();
+      await native.indexEdits(this.db, project, sessionId, snapshot.title, snapshot.author, snapshot.edits);
+      if (this.matches.some(hit => hit.sessionId === sessionId) ||
+          snapshot.edits.some(edit => edit.path === this.editor?.document.uri.fsPath)) this.refresh();
     }).catch(error => {
-      authors.delete(worker);
+      if (authors.get(worker) === snapshot) authors.delete(worker);
       console.warn("Polytoken: could not index edits", error);
     });
   }
@@ -469,53 +470,49 @@ export class Attribution implements vscode.Disposable {
   private async findMatches(doc: vscode.TextDocument, text: string, generation: number) {
     const path = doc.uri.fsPath;
     const root = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath;
-    const hits: Edit[] = [];
-    const collect = async (source: string) => {
-      const candidates: Edit[] = JSON.parse(await native.matchEdits(this.db, source, text, true));
-      for (const edit of candidates) {
-        if (generation !== this.generation) return;
-        const local = vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === edit.projectPath);
-        if (!root && !local) continue;
-        if (source !== path) edit.renamedFrom = source;
-        if (edit.inferred) {
-          hits.push(edit);
-          continue;
-        }
-        const author = this.indexed.get(JSON.stringify([edit.projectPath, edit.sessionId]))?.get(edit.worker ?? undefined);
-        if (author) edit.diff = author.previews.get(edit.callId);
-        else if (local) {
-          const key = JSON.stringify([edit.sessionId, edit.worker, source]);
-          let request = this.archived.get(key);
-          if (!request) {
-            request = this.loadPreviews(edit, source);
-            this.archived.set(key, request);
-          }
-          edit.diff = (await request).get(edit.callId);
-        }
-        if (edit.diff?.files[0]?.path !== source) edit.diff = undefined;
-        hits.push(edit);
-      }
-    };
-    await collect(path);
-    if (root && generation === this.generation) {
+    const paths = [path];
+    if (root) {
       const aliases = this.renames.get(path);
       if (aliases) {
-        for (const alias of aliases) await collect(alias);
+        paths.push(...aliases);
       } else if (this.gutterVisible) {
         this.previous ??= previousPath(root, path);
         const prior = await this.previous;
-        if (prior && generation === this.generation) await collect(prior);
+        if (generation !== this.generation) return [];
+        if (prior) paths.push(prior);
       }
     }
-    if (hits.some(hit => hit.diff)) matchPartial(text, hits);
-    return hits.filter(edit => edit.fileOnly || edit.lines.length);
+    const projects = vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
+    const candidates = await native.attributionCandidates(this.db, paths, root ? undefined : projects);
+    const previews = [];
+    for (const edit of candidates.edits) {
+      if (generation !== this.generation) return [];
+      let diff: DiffView | undefined;
+      if (!edit.inferred) {
+        const author = this.indexed.get(JSON.stringify([edit.projectPath, edit.sessionId]))?.get(edit.worker ?? undefined);
+        if (author) diff = author.previews.get(edit.callId);
+        else if (projects.includes(edit.projectPath)) {
+          const key = JSON.stringify([edit.projectPath, edit.sessionId, edit.worker, edit.path]);
+          let request = this.archived.get(key);
+          if (!request) {
+            request = this.loadPreviews(edit);
+            this.archived.set(key, request);
+          }
+          diff = (await request).get(edit.callId);
+        }
+      }
+      previews.push(diff?.files[0]?.path === edit.path ? diff : undefined);
+    }
+    if (!previews.length || generation !== this.generation) return [];
+    return matchEdits(candidates, path, text, previews);
   }
 
-  private async loadPreviews(edit: Edit, path: string) {
+  private async loadPreviews(edit: AttributionMatch) {
+    const path = edit.path;
     const previews = new Map<string, DiffView>();
     try {
-      const saved = await native.savedEditPreviews(sessionDirectory(), edit.projectPath, edit.sessionId, path, edit.worker);
-      for (const { callId, tool, preview } of JSON.parse(saved)) {
+      const saved = await native.savedEditPreviews(sessionDirectory(), edit.projectPath, edit.sessionId, path, edit.worker ?? undefined);
+      for (const { callId, tool, preview } of saved) {
         const diff = previewDiff(preview, tool, path);
         if (diff) previews.set(callId, diff);
       }
@@ -535,8 +532,7 @@ export class Attribution implements vscode.Disposable {
     const config = vscode.workspace.getConfiguration("scm", document.uri);
     if (!["all", "gutter"].includes(config.get("diffDecorations", "all")) ||
         config.get<string>("diffDecorationsGutterAction") === "none") return this.clearDiff();
-    const previews = this.matches.flatMap(edit => edit.diff ? [{ ...edit, diff: edit.diff,
-      lines: edit.lines.filter(line => !edit.partial?.includes(line)) }] : []);
+    const previews = this.matches.flatMap(edit => edit.diff ? [{ ...edit, diff: edit.diff, lines: edit.exact }] : []);
     if (!previews.length) return this.clearDiff();
     const base = attributionBase(document.getText(), previews);
     if (base === undefined) return this.clearDiff();
@@ -625,10 +621,10 @@ export class Attribution implements vscode.Disposable {
     }
     const edit = hits[0];
     if (edit.renamedFrom) hover.appendText(`Renamed from ${edit.renamedFrom}`).appendMarkdown("\n\n");
-    if (hits.some(hit => hit.partial?.some(line => line >= target.start.line && line <= target.end.line))) {
+    if (hits.some(hit => hit.partial.some(line => line >= target.start.line && line <= target.end.line))) {
       hover.appendMarkdown("*Partial match · code changed since the edit.*\n\n");
     }
-    const info = this.current(edit.sessionId)?.editContext(edit.callId, edit.worker);
+    const info = this.current(edit.sessionId)?.editContext(edit.callId, edit.worker ?? undefined);
     if (hits.length === 1 && info?.prompt) {
       const text = info.prompt.replace(/\s+/g, " ").trim();
       hover.appendMarkdown("**Assignment:** ").appendText(text.length > 200 ? text.slice(0, 200) + "…" : text).appendMarkdown("\n\n");
@@ -655,7 +651,7 @@ export class Attribution implements vscode.Disposable {
     const line = editor.document.lineAt(editor.selection.start.line);
     const summary = sessions.length > 1 ? `${sessions.length} sessions · ${hits.length} edits` :
       hits.length === 1 ? label(hits[0]) : `${title(hits[0]).slice(0, 48)} · ${hits.length} edits`;
-    const partial = hits.some(hit => hit.partial?.includes(line.lineNumber)) ? " · partial match" : "";
+    const partial = hits.some(hit => hit.partial.includes(line.lineNumber)) ? " · partial match" : "";
     const latest = editTime(hits[0]);
     const when = latest === undefined ? "" : ` · ${hits.length > 1 ? "latest " : ""}${date.format(latest)}`;
     const end = line.range.end;
@@ -679,12 +675,12 @@ export class Attribution implements vscode.Disposable {
 
   private async openEdit(hits: Edit[], showContext: boolean, pickerTitle: string) {
     const edit = hits.length === 1 && !hits[0].fileOnly ? hits[0] : (await vscode.window.showQuickPick(hits.map(edit => ({
-      label: label(edit), description: edit.model,
+      label: label(edit), description: edit.model ?? undefined,
       detail: [edit.sessionId, timestamp(edit), edit.fileOnly && edit.callId].filter(Boolean).join(" · "), edit,
     })), { title: pickerTitle }))?.edit;
     if (!edit) return;
     const conversation = await this.open({ projectPath: edit.projectPath, sessionId: edit.sessionId });
-    conversation?.revealEdit(edit.callId, edit.worker, showContext);
+    conversation?.revealEdit(edit.callId, edit.worker ?? undefined, showContext);
   }
 
   private async discuss(range?: vscode.Range, addNote = false) {

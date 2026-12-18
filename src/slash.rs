@@ -1,5 +1,8 @@
 //! Local ACP commands. Only explicit, standalone user text is eligible.
-use crate::{daemon::Daemon, history, inspect_commands, lifecycle, settings_commands};
+pub(crate) mod inspect;
+pub(crate) mod settings;
+
+use crate::{daemon::Daemon, history, lifecycle};
 use agent_client_protocol::{
     Client,
     v1::{ConnectionTo, schema as acp},
@@ -13,11 +16,11 @@ pub enum Error {
     #[error(transparent)]
     History(#[from] history::Error),
     #[error(transparent)]
-    Inspect(#[from] inspect_commands::Error),
+    Inspect(#[from] inspect::Error),
     #[error(transparent)]
     Lifecycle(#[from] lifecycle::Error),
     #[error(transparent)]
-    Settings(#[from] settings_commands::Error),
+    Settings(#[from] settings::Error),
     #[error(transparent)]
     Commands(#[from] commands::Error),
     #[error(transparent)]
@@ -253,7 +256,7 @@ pub fn advertisement(state: &Value) -> acp::SessionUpdate {
         .into_iter()
         .flatten()
         .filter_map(|server| server["server_name"].as_str())
-        .filter(|name| settings_commands::safe_segment(name))
+        .filter(|name| settings::safe_segment(name))
         .collect::<std::collections::BTreeSet<_>>();
     let mcp_hint = if servers.is_empty() || servers.iter().map(|s| s.len() + 3).sum::<usize>() > 90
     {
@@ -594,12 +597,12 @@ pub async fn execute(session: &crate::Session<'_>, call: &Invocation) -> Result<
             let (_,state) = daemon.control(Method::POST,"/adventurous-handoff",None).await?;
             format!("Automatic plan handoff: {}",state["enabled"].as_bool().ok_or(Error::MissingHandoffState)?)
         }
-        "/model"|"/model-option"|"/facet"|"/permissions"|"/mcp" => settings_commands::run(daemon,name,args).await?,
+        "/model"|"/model-option"|"/facet"|"/permissions"|"/mcp" => settings::run(daemon,name,args).await?,
         "/fyi" if args=="close" => "Status notices and the title suffix are hidden. Use `/fyi open` to show them again.".into(),
-        "/fyi" if args=="open" => inspect_commands::run(daemon,name,"").await?,
+        "/fyi" if args=="open" => inspect::run(daemon,name,"").await?,
         "/subagents" => return Ok(Outcome::Subagents(daemon.get("/jobs").await?)),
-        "/jobs" => return Ok(inspect_commands::jobs(daemon,args).await?),
-        "/model-refs"|"/pins"|"/todo"|"/fyi"|"/lsp"|"/plugins"|"/version" => inspect_commands::run(daemon,name,args).await?,
+        "/jobs" => return Ok(inspect::jobs(daemon,args).await?),
+        "/model-refs"|"/pins"|"/todo"|"/fyi"|"/lsp"|"/plugins"|"/version" => inspect::run(daemon,name,args).await?,
         _ => return Ok(lifecycle::run(daemon,name,args).await?),
     };
     Ok(Outcome::Message(message))

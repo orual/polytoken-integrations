@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::HistoryRevision;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -104,7 +105,7 @@ fn targets(items: &[Value]) -> HashMap<usize, Value> {
 pub async fn rehydrate(
     daemon: &crate::Daemon,
     session: &str,
-    revision: Option<u64>,
+    revision: Option<HistoryRevision>,
     total: Option<u64>,
     items: &[Value],
 ) -> HashMap<usize, Value> {
@@ -129,7 +130,7 @@ pub async fn rehydrate(
 async fn find_attachments(
     daemon: &crate::Daemon,
     session: &str,
-    revision: Option<u64>,
+    revision: Option<HistoryRevision>,
     total: Option<u64>,
     items: &[Value],
     targets: &HashMap<usize, Value>,
@@ -202,7 +203,7 @@ async fn find_attachments(
     if !(revision.is_some()
         && total.is_some()
         && check["session_id"] == session
-        && check["history_revision"].as_u64() == revision
+        && check["history_revision"].as_u64().map(HistoryRevision) == revision
         && check["total_projected_items"].as_u64() == total
         && check["offset"].as_u64() == Some(0))
     {

@@ -1,10 +1,7 @@
 export const settingNames = ["model", "facet", "reasoning", "permission"] as const;
 export type Setting = typeof settingNames[number];
 export const isSetting = (name: unknown): name is Setting => settingNames.some(key => key === name);
-export type Settings = Partial<Record<Setting, {
-  value: string;
-  options: { value: string; label: string }[];
-}>>;
+export type { Settings } from "../native";
 
 const catalogue = {
   help: "List commands",

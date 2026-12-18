@@ -1,17 +1,9 @@
 import type { Notice, SessionSnapshot, TranscriptEntry } from "./protocol";
 import type { ShellEntry } from "./shell";
+import { record } from "./protocol";
 
-export interface Server {
-  server_name: string;
-  status: string;
-  tool_count: number;
-}
-
-export interface Diagnostics {
-  servers: Server[];
-  providers: Record<string, number>;
-  notices: { provider: string; code: string; cached: boolean }[];
-}
+import type { Diagnostics, DiagnosticServer as Server } from "../native";
+export type { Diagnostics } from "../native";
 
 export type Diagnostic = {
   id: string;
@@ -48,35 +40,66 @@ export function sessionReport(session: SessionSnapshot) {
 }
 
 // Allowlist display fields. Reports must not include server commands, raw errors or tool schemas.
-export function inspectionReport(section: "tools" | "plugins" | "lsp", raw: string, filter = "") {
-  const data = JSON.parse(raw);
-  const field = (value: unknown) => typeof value === "string" ? value.replace(/\s+/g, " ").slice(0, 200) : "unknown";
+export function inspectionReport(section: "tools" | "plugins" | "lsp", raw: unknown, filter = "") {
+  let warned = false;
+  const warn = () => {
+    if (!warned) console.warn("Polytoken: some inspection data could not be displayed.");
+    warned = true;
+  };
+  const object = (value: unknown): Record<string, unknown> => {
+    if (record(value)) return value;
+    warn(); return {};
+  };
+  const array = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value;
+    if (value != null) warn();
+    return [];
+  };
+  const data = object(raw);
+  const field = (value: unknown) => {
+    if (typeof value === "string") return value.replace(/\s+/g, " ").slice(0, 200);
+    warn(); return "unknown";
+  };
+  const count = (value: unknown) => {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+    warn(); return "unknown";
+  };
   const lines: string[] = [];
   if (section === "plugins") {
-    if (!data.plugins.length) return "No loaded plugins.";
-    lines.push(`Plugins · ${data.plugins.length}`);
-    for (const plugin of data.plugins) {
-      lines.push(`${field(plugin.name)} ${field(plugin.version)} · ${field(plugin.state)} · ${plugin.tool_names.length} tools · ${plugin.skill_count} skills · ${plugin.facet_count} facets · ${plugin.subagent_count} subagents`);
+    const plugins = array(data.plugins);
+    if (!plugins.length) return "No loaded plugins.";
+    lines.push(`Plugins · ${plugins.length}`);
+    for (const row of plugins) {
+      const plugin = object(row);
+      lines.push(`${field(plugin.name)} ${field(plugin.version)} · ${field(plugin.state)} · ${array(plugin.tool_names).length} tools · ${count(plugin.skill_count)} skills · ${count(plugin.facet_count)} facets · ${count(plugin.subagent_count)} subagents`);
     }
   } else if (section === "lsp") {
     lines.push("Language servers");
-    for (const server of data.active) lines.push(`${field(server.server_id)} · ${field(server.state)}`);
-    for (const group of data.failure_history ?? []) {
-      const last = group.events.at(-1);
-      if (last) lines.push(`${field(group.server_id)} · last failure: ${field(last.phase)} · ${field(last.kind)}`);
+    for (const row of array(data.active)) {
+      const server = object(row);
+      lines.push(`${field(server.server_id)} · ${field(server.state)}`);
+    }
+    for (const row of array(data.failure_history)) {
+      const group = object(row);
+      const last = array(group.events).at(-1);
+      if (last) {
+        const event = object(last);
+        lines.push(`${field(group.server_id)} · last failure: ${field(event.phase)} · ${field(event.kind)}`);
+      }
     }
     for (const key of ["installed", "missing"]) {
-      const names = data[key].map((server: { server_id: string }) => field(server.server_id));
+      const names = array(data[key]).map(server => field(object(server).server_id));
       if (names.length) lines.push(`${key === "installed" ? "Installed" : "Missing"}: ${names.join(", ")}`);
     }
     if (lines.length === 1) lines.push("No language servers for this workspace.");
   } else {
     lines.push(`Tools · ${field(data.facet)} · ${field(data.model)}`);
     const query = filter.toLowerCase();
+    const plan = object(data.plan);
     for (const [bucket, label] of [["full_schema", "Loaded"], ["revealed", "Revealed"],
       ["deferred_catalog", "Deferred"], ["hidden", "Hidden"], ["unresolved_names", "Unresolved"]]) {
-      const names = (data.plan[bucket] ?? []).map((tool: string | { name: string }) =>
-        field(typeof tool === "string" ? tool : tool.name)).filter((name: string) => name.toLowerCase().includes(query));
+      const names = array(plan[bucket]).map(tool =>
+        field(typeof tool === "string" ? tool : object(tool).name)).filter(name => name.toLowerCase().includes(query));
       if (names.length) lines.push(`${label} (${names.length}): ${names.join(", ")}`);
     }
     if (lines.length === 1) lines.push("No matching tools.");
@@ -92,6 +115,7 @@ export class ThreadDiagnostics {
   private entries: { after?: string; message: LocalEntry }[] = [];
   private issues = new Map<string, Diagnostic>();
   private servers = new Map<string, string>();
+  private merged?: { source: TranscriptEntry[]; rows: TranscriptEntry[] };
 
   add(after: string | undefined, level: Diagnostic["level"], text: string) {
     const message: Diagnostic = { id: `diagnostic:${++this.sequence}`, kind: "diagnostic", level, text };
@@ -101,6 +125,7 @@ export class ThreadDiagnostics {
 
   append(after: string | undefined, message: LocalEntry) {
     if (this.entries.some(entry => entry.message.id === message.id)) return;
+    this.merged = undefined;
     this.entries.push({ after, message });
     if (this.entries.length > 50) {
       const removed = this.entries.shift();
@@ -126,8 +151,11 @@ export class ThreadDiagnostics {
     this.servers = new Map(data.servers.map(server => [server.server_name, server.status]));
     for (const [key, text] of next) {
       const current = this.issues.get(key);
-      if (current) current.text = text;
-      else this.issues.set(key, this.add(after, "warning", text));
+      if (!current) this.issues.set(key, this.add(after, "warning", text));
+      else if (current.text !== text) {
+        current.text = text;
+        this.merged = undefined;
+      }
     }
     for (const key of this.issues.keys()) {
       if (!next.has(key)) {
@@ -139,6 +167,7 @@ export class ThreadDiagnostics {
   }
 
   clear() {
+    this.merged = undefined;
     this.entries = [];
     this.issues.clear();
     this.servers.clear();
@@ -146,6 +175,7 @@ export class ThreadDiagnostics {
 
   merge(messages: TranscriptEntry[]): TranscriptEntry[] {
     if (!this.entries.length) return messages;
+    if (this.merged?.source === messages) return this.merged.rows;
     const groups = new Map<string | undefined, LocalEntry[]>();
     for (const entry of this.entries) {
       const group = groups.get(entry.after) ?? [];
@@ -155,8 +185,11 @@ export class ThreadDiagnostics {
     }
     const combined: TranscriptEntry[] = [...groups.get(undefined) ?? []];
     for (const message of messages) {
-      combined.push(message, ...groups.get(message.id) ?? []);
+      combined.push(message);
+      const after = groups.get(message.id);
+      if (after) combined.push(...after);
     }
+    this.merged = { source: messages, rows: combined };
     return combined;
   }
 }

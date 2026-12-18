@@ -1,4 +1,5 @@
 import type { ToolEntry } from "./protocol";
+import type { ShellOutput } from "../native";
 
 export interface ShellEntry {
   kind: "shell";
@@ -17,7 +18,7 @@ export interface ShellEntry {
   details?: string;
 }
 
-export function localShellEntry(id: string, result: Record<string, unknown>, durationMs?: number): ShellEntry {
+export function localShellEntry(id: string, result: Record<string, unknown> | ShellOutput, durationMs?: number): ShellEntry {
   return {
     kind: "shell", id, source: result.shared_with_agent === true ? "Shared" : "Private",
     timestamp: typeof result.emitted_at === "string" ? result.emitted_at : undefined,

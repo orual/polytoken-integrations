@@ -60,7 +60,7 @@ struct ReplayOptions {
     display: DisplayOptions,
 }
 
-use polytoken_core::{history::snapshot_pages, history_images};
+use polytoken_core::history::{images, snapshot_pages};
 // Raw child history has no revision or total and each request rereads its log.
 // Bound both requests and memory, even for a continuously growing session.
 const CHILD_PAGE_SIZE: usize = 256;
@@ -99,7 +99,7 @@ pub async fn replay(
         .await
         .ok()
         .and_then(|state| state["session_dir"].as_str().map(std::path::PathBuf::from));
-    let images = history_images::rehydrate(daemon, id, pages.revision, pages.total, &items).await;
+    let images = images::rehydrate(daemon, id, pages.revision, pages.total, &items).await;
     // Fetch and validate every page before sending anything: a changing history
     // must not leave the client with a silently incomplete replay.
     let mut remaining = REPLAY_SEARCH_LOCATIONS;
@@ -195,7 +195,7 @@ pub async fn disabled_mcp(daemon: &crate::daemon::Daemon) -> Result<HashSet<Stri
         }
         token = page["next_page"]
             .as_str()
-            .filter(|s| history_images::safe_page_token(s))
+            .filter(|s| images::safe_page_token(s))
             .ok_or(Error::InvalidHistoryCursor)?
             .to_owned();
     }
@@ -223,13 +223,14 @@ async fn child_history(daemon: &crate::daemon::Daemon, handle: &str) -> Result<V
     let mut items = Vec::new();
     while items.len() < CHILD_MAX_ITEMS {
         let path = child_path(handle, items.len()).ok_or(Error::InvalidChildHandle)?;
-        let page = daemon.get(&path).await?;
-        let page = page.as_array().ok_or(Error::InvalidChildHistory)?;
+        let Value::Array(page) = daemon.get(&path).await? else {
+            return Err(Error::InvalidChildHistory);
+        };
         if page.len() > CHILD_PAGE_SIZE {
             return Err(Error::InvalidChildPageSize);
         }
         let done = page.len() < CHILD_PAGE_SIZE;
-        items.extend(page.iter().cloned());
+        items.extend(page);
         if done {
             break;
         }

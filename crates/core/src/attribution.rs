@@ -1,12 +1,14 @@
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
+mod matching;
+pub use matching::{DiffLine, Fingerprints, LineMatch};
 mod saved;
 mod shell;
-pub use saved::{index_saved, saved_previews};
-pub use shell::shell_writes;
+pub use saved::{SavedPreview, index_saved, saved_previews};
+pub use shell::{ShellWrite, shell_writes};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -35,6 +37,11 @@ pub enum Error {
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Deserialize)]
+#[cfg_attr(
+    feature = "ts-rs",
+    derive(ts_rs::TS),
+    ts(rename = "AttributionEdit", optional_fields)
+)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
     pub path: String,
@@ -47,15 +54,19 @@ pub struct Edit {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "AttributionMatch"))]
 #[serde(rename_all = "camelCase")]
 pub struct Match {
+    pub path: String,
     pub project_path: String,
     pub worker: Option<String>,
+    #[cfg_attr(feature = "ts-rs", ts(type = "import('../src/identity').SessionId"))]
     pub session_id: String,
     pub title: String,
     pub call_id: String,
     pub model: Option<String>,
     pub timestamp: Option<String>,
+    #[serde(skip)]
     pub lines: Vec<usize>,
     pub inferred: bool,
     pub file_only: bool,
@@ -66,6 +77,7 @@ fn fingerprint(line: &str) -> [u8; 32] {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "AttributionAuthor"))]
 #[serde(rename_all = "camelCase")]
 pub enum Author {
     Parent(Vec<String>),
@@ -185,6 +197,7 @@ fn write(
 }
 
 #[derive(Default, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "AttributionStats"))]
 pub struct IndexStats {
     sessions: i64,
     files: i64,
@@ -220,16 +233,24 @@ pub fn manage_index(db: &Path, project: &str, clear: bool) -> Result<IndexStats>
 /// Return zero-based editor lines. Repeated text has no reliable position,
 /// even if one occurrence still sits at the old line number.
 pub fn lookup(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
-    Ok(candidates(db, path, document)?
-        .into_iter()
-        .filter(|hit| !hit.lines.is_empty())
-        .collect())
+    let (mut edits, fingerprints) = candidates(db, &[path], None)?;
+    for (edit, hit) in edits
+        .iter_mut()
+        .zip(fingerprints.match_lines(document, &[]))
+    {
+        edit.lines = hit.exact;
+    }
+    edits.retain(|hit| !hit.lines.is_empty());
+    Ok(edits)
 }
 
-/// Include edits with no exact hits so the editor can check for partial matches.
-pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
+pub fn candidates(
+    db: &Path,
+    paths: &[impl AsRef<str>],
+    projects: Option<&[String]>,
+) -> Result<(Vec<Match>, Fingerprints)> {
     if !db.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     // Another window can see the new file before its first transaction commits.
@@ -238,7 +259,7 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
         [],
         |row| row.get::<_, bool>(0),
     )? {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let metadata =
         match conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
@@ -250,42 +271,37 @@ pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
         "SELECT project, session, title, call_id, model, timestamp, fingerprints, {metadata}
          FROM edits WHERE path=? ORDER BY timestamp DESC, rowid DESC"
     ))?;
-    let mut rows = query.query([path])?;
     let mut matches = Vec::new();
-    let mut positions = HashMap::new();
-    while let Some(row) = rows.next()? {
-        if positions.is_empty() {
-            for (i, line) in document.lines().enumerate() {
-                positions
-                    .entry(fingerprint(line))
-                    .and_modify(|pos| *pos = None)
-                    .or_insert(Some(i));
+    let mut fingerprints = Vec::new();
+    for path in paths {
+        let path = path.as_ref();
+        let mut rows = query.query([path])?;
+        while let Some(row) = rows.next()? {
+            let project_path = row.get(0)?;
+            if projects.is_some_and(|allowed| !allowed.contains(&project_path)) {
+                continue;
             }
+            let (hashes, remainder) = row.get_ref(6)?.as_blob()?.as_chunks::<32>();
+            if !remainder.is_empty() {
+                return Err(Error::InvalidFingerprint);
+            }
+            fingerprints.push(hashes.to_vec());
+            matches.push(Match {
+                path: path.to_owned(),
+                project_path,
+                session_id: row.get(1)?,
+                title: row.get(2)?,
+                call_id: row.get(3)?,
+                model: row.get(4)?,
+                timestamp: row.get(5)?,
+                worker: row.get(7)?,
+                inferred: row.get(8)?,
+                file_only: hashes.is_empty(),
+                lines: Vec::new(),
+            });
         }
-        let (hashes, remainder) = row.get_ref(6)?.as_blob()?.as_chunks::<32>();
-        if !remainder.is_empty() {
-            return Err(Error::InvalidFingerprint);
-        }
-        let mut lines: Vec<_> = hashes
-            .iter()
-            .filter_map(|hash| positions.get(hash).copied().flatten())
-            .collect();
-        lines.sort_unstable();
-        lines.dedup();
-        matches.push(Match {
-            project_path: row.get(0)?,
-            session_id: row.get(1)?,
-            title: row.get(2)?,
-            call_id: row.get(3)?,
-            model: row.get(4)?,
-            timestamp: row.get(5)?,
-            worker: row.get(7)?,
-            inferred: row.get(8)?,
-            file_only: hashes.is_empty(),
-            lines,
-        });
     }
-    Ok(matches)
+    Ok((matches, Fingerprints(fingerprints)))
 }
 
 #[cfg(test)]
@@ -303,7 +319,7 @@ mod tests {
             params!["/work", "s", "", "/work/a", "call", &[1u8][..]],
         )?;
         assert!(matches!(
-            candidates(&db, "/work/a", "line"),
+            candidates(&db, &["/work/a"], None),
             Err(Error::InvalidFingerprint)
         ));
         Ok(())

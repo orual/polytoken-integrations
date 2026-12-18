@@ -277,11 +277,11 @@
       "isSticky": true
     }]
   },
-  "napi": { "binaryName": "polytoken" },
+  "napi": { "binaryName": "polytoken", "dtsHeaderFile": "native/domain.d.ts" },
   "scripts": {
     "bump": "node bump-version.mjs",
     "release-notes": "node release-notes.mjs",
-    "native": "napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
+    "native": "cargo run --locked --release --manifest-path ../crates/native/Cargo.toml --example bindings && napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
     "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",
     "build": "npm run native && npm run check && tsc && vite build && cp ../plugins/comment/install.cjs ../plugins/comment/publisher.json dist/",
     "test": "node --experimental-strip-types --test test/*.mjs webview/*.test.mjs",

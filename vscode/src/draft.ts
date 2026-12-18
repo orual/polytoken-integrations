@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { Attachments } from "./attachments";
 import type { Excerpt } from "./selection";
+import type { QueueItemId } from "./identity";
 
 interface DraftParts {
   files: { name: string; bytes: Buffer }[];
@@ -20,7 +21,7 @@ interface QueuedDraft extends DraftParts {
 export class Draft {
   readonly attachments = new Attachments();
   readonly excerpts = new Map<number, Excerpt>();
-  readonly queued = new Map<string, QueuedDraft>();
+  readonly queued = new Map<QueueItemId, QueuedDraft>();
   private readonly key: Buffer;
   private readonly file: string;
   private readonly owner: Buffer;
@@ -49,7 +50,7 @@ export class Draft {
     decipher.setAAD(this.owner);
     decipher.setAuthTag(data.subarray(12, 28));
     const plain = Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]);
-    const draft: DraftParts & { queued?: Map<string, QueuedDraft> } = deserialize(plain);
+    const draft: DraftParts & { queued?: Map<QueueItemId, QueuedDraft> } = deserialize(plain);
     for (const [id, item] of draft.queued ?? []) this.queued.set(id, item);
     this.restoreParts(draft);
     this.saved = true;

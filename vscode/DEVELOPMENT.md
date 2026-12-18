@@ -17,6 +17,23 @@ You can also build the extension with Nix from the repository root:
 nix build .#vscode
 ```
 
+## Native bindings
+
+After changing a Rust export, run `npm run native` from `vscode/` to regenerate
+`native/polytoken.node` and `native/index.d.ts` together. Run `npm run check`
+to check the extension and webview against the new declarations.
+
+For shared Serde records, derive `ts_rs::TS` behind the `ts-rs` feature and
+include the declaration in `crates/native/examples/bindings.rs`. Pass those
+records through `Shared<T>` in the native API. For records specific to the
+adapter, use `#[napi(object)]`. Both appear in `native/index.d.ts`.
+`src/identity.ts` distinguishes opaque IDs and revisions that travel as strings.
+
+The daemon can introduce new history blocks and job formats. Keep those
+records `unknown` until the code that displays them can interpret them.
+If an item is unfamiliar, show a non-interactive fallback and warn with its
+location. Keep raw payloads out of warnings and fallback views.
+
 ## Tests
 
 After building, run `npm test` from `vscode/` on Linux with `polytoken` on `PATH`. The suite runs against a temporary home and a local model fixture, including killing the Node host mid-turn and verifying reconnection to the same daemon.

@@ -92,12 +92,8 @@ pub enum Error {
     InvalidHandle,
     #[error("Invalid output channel")]
     InvalidChannel,
-    #[error("Invalid output offset")]
-    OutputOffset,
     #[error("Output limit exceeds 32 KiB")]
     OutputLimit,
-    #[error("Invalid history offset")]
-    HistoryOffset,
     #[error("History limit exceeds 128 items")]
     HistoryLimit,
     #[error("Unrecognized Polytoken sync protocol")]

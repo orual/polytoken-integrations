@@ -69,6 +69,11 @@ h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsi
 .message:not(.user):has(+ .tool), .thought:has(+ .message:not(.user)) { padding-bottom: 0; }
 .thought + .message:not(.user, :last-child, :has(+ .user)) { padding-top: 0; }
 .tool { min-width: 0; }
+.code-frame {
+  background: color-mix(in srgb, var(--vscode-foreground, #ddd) 3%, var(--session-surface));
+  border: 1px solid var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground, #ddd) 11%, transparent));
+  border-radius: 5px;
+}
 .tool.failed .tool-status { color: var(--vscode-errorForeground); }
 .tool summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 0; }
 .tool summary:hover { background: var(--vscode-list-hoverBackground); }

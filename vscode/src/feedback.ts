@@ -1,12 +1,12 @@
 import * as vscode from "vscode";
 import type { Session } from "../native";
-import type { Diagnostics } from "./diagnostics";
+import { record } from "./protocol";
 import type { ReportAction, SessionSnapshot } from "./protocol";
 
 export async function diagnosticSummary(session: Session | undefined, snapshot?: SessionSnapshot) {
   const [version, data] = await Promise.all([
-    session?.inspect("version").then(raw => JSON.parse(raw).version).catch(() => undefined),
-    session?.diagnostics().then((raw): Diagnostics => JSON.parse(raw)).catch(() => undefined),
+    session?.inspect("version").then(data => record(data) ? data.version : undefined).catch(() => undefined),
+    session?.diagnostics().catch(() => undefined),
   ]);
   const extension = vscode.extensions.getExtension("orual.polytoken")?.packageJSON.version;
   const remote = vscode.env.remoteName;

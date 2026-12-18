@@ -5,34 +5,50 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { transcript } from '../dist/protocol.js';
-import { editStarts, matchPartial } from '../dist/attributionMatches.js';
+import { editStarts, matchEdits } from '../dist/attribution/matches.js';
 
-test('partial attribution needs unique context, yields to exact matches and never crosses hunks', () => {
-  const edit = () => ({ lines: [], diff: { files: [{ lines: [
+test('partial attribution needs unique context, yields to exact matches across renames and never crosses hunks', async t => {
+  const native = createRequire(import.meta.url)('../native/polytoken.node');
+  const root = await mkdtemp(join(tmpdir(), 'polytoken-matching-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const db = join(root, 'index.sqlite');
+  const diff = { files: [{ lines: [
     { kind: 'context', text: 'function load() {' },
     { kind: 'removed', text: '  return original;' },
     { kind: 'added', text: '  return readFile(path);' },
     { kind: 'context', text: '}' },
     { kind: 'hunk', text: '@@' },
     { kind: 'added', text: '  const fallback = true;' },
-  ] }] } });
+  ] }] };
+  const additions = ['  return readFile(path);', '  const fallback = true;'];
+  await native.indexEdits(db, root, 's', '', { parent: [] }, [
+    { path: 'old', callId: 'original', additions },
+    { path: 'other', callId: 'duplicate', additions },
+    { path: 'new', callId: 'exact', additions: ['  return readFile(name);', 'const fallback = true;'] },
+  ]);
+  const candidates = await native.attributionCandidates(db, ['old', 'other']);
+  const match = (text, other) => matchEdits(candidates, 'new', text, [diff, other]);
   const text = '// moved\nfunction load() {\n  return readFile(name);\n}\nconst fallback = true;';
-  const changed = edit();
-  matchPartial(text, [changed]);
+  const [changed] = await match(text);
+  assert.equal(changed.renamedFrom, 'old');
   assert.deepEqual(changed.lines, [2, 4]);
   assert.deepEqual(changed.partial, [2, 4]);
-  const ambiguous = [edit(), edit()];
-  matchPartial(text, ambiguous);
-  assert.deepEqual(ambiguous.map(hit => hit.lines), [[], []]);
-  const older = edit();
-  matchPartial(text, [older, { lines: [2, 4] }]);
-  assert.deepEqual(older.lines, []);
-  const repeated = edit();
-  matchPartial(text + '\n' + text, [repeated]);
-  assert.deepEqual(repeated.lines, []);
-  const unrelated = edit();
-  matchPartial('function load() {\n  return somethingElse();\n}\nconst fallback = false;', [unrelated]);
-  assert.deepEqual(unrelated.lines, []);
+  assert.deepEqual(await match(text, diff), []);
+  const renamed = await native.attributionCandidates(db, ['new', 'old']);
+  const hits = await matchEdits(renamed, 'new', text, [undefined, diff]);
+  assert.deepEqual(hits.map(hit => [hit.callId, hit.exact, hit.partial]), [['exact', [2, 4], []]]);
+  assert.deepEqual(await match(text + '\n' + text), []);
+  assert.deepEqual(await match('function load() {\n  return somethingElse();\n}\nconst fallback = false;'), []);
+  const boundary = { files: [{ lines: [
+    { kind: 'context', text: 'anchor' },
+    { kind: 'hunk', text: '@@' },
+    { kind: 'added', text: '  return readFile(path);' },
+  ] }] };
+  const moved = 'anchor\r\n  return readFile(name);';
+  assert.deepEqual(await matchEdits(candidates, 'new', moved, [boundary, undefined]), []);
+  const adjacent = { files: [{ lines: boundary.files[0].lines.filter(line => line.kind !== 'hunk') }] };
+  const [anchored] = await matchEdits(candidates, 'new', moved, [adjacent, undefined]);
+  assert.deepEqual(anchored.partial, [1]);
   assert.deepEqual(editStarts([{ lines: [2, 3, 7] }, { lines: [1, 7] }]), [1, 2, 7]);
 });
 
@@ -109,11 +125,17 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       return load.call(this, id, ...args);
     };
     ({ Attribution, sessionHue } = createRequire(import.meta.url)('../dist/attribution.js'));
-    ({ attributionBase } = createRequire(import.meta.url)('../dist/attributionDiff.js'));
+    ({ attributionBase } = createRequire(import.meta.url)('../dist/attribution/diff.js'));
     ({ native } = createRequire(import.meta.url)('../dist/sessions.js'));
   } finally {
     Module._load = load;
   }
+  assert.deepEqual(native.shellWrites(root, "cat > file.ts <<'EOF'\nhello\nEOF", '', root),
+    [{ path, additions: ['hello'] }]);
+  const spans = await native.highlight('typescript', 'const answer = 42;');
+  assert.ok(spans.length);
+  assert.ok(spans.every(span => Number.isInteger(span.start) && Number.isInteger(span.end) && typeof span.kind === 'string'));
+  assert.deepEqual(await native.highlight('typescript', 'x'.repeat(256 * 1024 + 1)), []);
   const preview = (before, after) => ({ lines: [2], diff: { files: [{ path, lines: [
     { kind: 'removed', text: before }, ...after.map(text => ({ kind: 'added', text })),
   ] }] } });
@@ -132,6 +154,50 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     showPlan: () => plans.push(id),
   }) : undefined);
   t.after(() => attribution.dispose());
+  const indexed = [];
+  let fail = false;
+  const mockedIndex = t.mock.method(native, 'indexEdits', async (...args) => {
+    indexed.push(structuredClone(args.slice(3)));
+    if (fail) { fail = false; throw new Error('index failed'); }
+  });
+  const originalWarn = console.warn;
+  const snapshot = { id: 'comparison', title: 'First', messages: [{
+    kind: 'tool', editCallId: 'edit', status: 'Completed',
+    diff: { files: [{ path, lines: [{ kind: 'removed', text: 'old' }, { kind: 'added', text: lines[0] }] }] },
+  }] };
+  const handles = ['worker:a'];
+  try {
+    attribution.index(root, snapshot, handles);
+    await attribution.writes;
+    attribution.index(root, structuredClone(snapshot), [...handles]);
+    await attribution.writes;
+    assert.equal(indexed.length, 1);
+    snapshot.title = 'Renamed';
+    attribution.index(root, snapshot, handles);
+    snapshot.messages[0].diff.files[0].lines[0].text = 'new preview';
+    attribution.index(root, snapshot, handles);
+    handles.push('worker:b');
+    attribution.index(root, snapshot, handles);
+    await attribution.writes;
+    assert.equal(indexed.length, 4);
+    assert.deepEqual(indexed[1][1], { parent: ['worker:a'] });
+    assert.equal(indexed[1][0], 'Renamed');
+    attribution.indexWorker(root, snapshot, { subagentHandle: 'worker:a' }, snapshot.messages);
+    await attribution.writes;
+    assert.deepEqual(indexed[4][1], { worker: 'worker:a' });
+    snapshot.messages = [];
+    fail = true;
+    console.warn = () => {};
+    attribution.index(root, snapshot, handles);
+    await attribution.writes;
+    attribution.index(root, snapshot, handles);
+    await attribution.writes;
+    assert.equal(indexed.length, 7);
+    assert.deepEqual(indexed[6][2], []);
+  } finally {
+    console.warn = originalWarn;
+    mockedIndex.mock.restore();
+  }
   const session = { id: 'parent123', title: 'Refactor', messages: [] };
   const workers = ['worker:a', 'worker:b'];
   const latest = '2025-04-16T12:30:00Z';
@@ -284,9 +350,13 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     ] },
   ];
   const db = join(root, 'attribution.sqlite');
-  const shellHits = async () => JSON.parse(await native.matchEdits(db, path, lines.join('\n')))
-    .filter(hit => hit.inferred).map(hit => [hit.callId, hit.lines]);
-  const possible = async () => JSON.parse(await native.matchEdits(db, path, 'unrelated text', true))
+  const matches = async text => {
+    const batch = await native.attributionCandidates(db, [path]);
+    return matchEdits(batch, path, text);
+  };
+  const shellHits = async () => (await matches(lines.join('\n')))
+    .filter(hit => hit.inferred && !hit.fileOnly).map(hit => [hit.callId, hit.lines]);
+  const possible = async () => (await matches('unrelated text'))
     .filter(hit => hit.fileOnly).map(hit => hit.callId).sort();
   await mkdir(join(logs, session.id));
   await writeFile(join(logs, session.id, 'log.jsonl'), shellHistory.map(message => JSON.stringify({ message })).join('\n'));
@@ -303,7 +373,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   assert.deepEqual(await possible(), ['py', 'sed']);
   assert.match(annotation.renderOptions.after.contentText, /Inferred from shell/);
   await commands.get('polytoken.showAttribution')();
-  assert.deepEqual(jumps.pop(), ['write', null, false]);
+  assert.deepEqual(jumps.pop(), ['write', undefined, false]);
   assert.equal(shellStatus.visible, true);
   assert.match(shellStatus.text, /2 possible/);
   pick = 'Refactor';

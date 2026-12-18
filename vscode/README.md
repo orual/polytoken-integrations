@@ -76,6 +76,8 @@ A few controls and shortcuts, some of which are a bit more tailored to the edito
 | **Ctrl+F** (**Cmd+F** on macOS) | Search the transcript, including collapsed thoughts and tool output. |
 | **Alt+Up/Down** | Jump between prompts. You can also drag the position bar on the right. |
 
+Long sessions open at the bottom with the most recent part of the transcript. Click **Load earlier messages** at the top to fetch the rest. Transcript search, prompt history, and rewind load the full history automatically.
+
 **Edit a queued message.** Queued messages appear below the agent's live output until processed. Click **Edit** on the newest queued message to pull it (and its attachments and selected code) back into the composer without losing your current draft.
 
 **Stop a turn.** **Escape** or **Stop** interrupts the current turn without sending your draft (queued messages can start right away). **Ctrl+Enter** queues your draft first and interrupts the turn so the queue runs in order.

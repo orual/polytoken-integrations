@@ -1,9 +1,9 @@
 import * as vscode from "vscode";
 import { readdir, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { fileDecorations, linkedRoots, sessionRoot } from "./changes";
-import { native, type Entry, type Sessions, type SessionRef } from "./sessions";
-import type { Note, ReviewQueue } from "./review";
+import { fileDecorations, linkedRoots, sessionRoot } from "../changes";
+import { native, type Entry, type Sessions, type SessionRef } from "../sessions";
+import type { Note, ReviewQueue } from "../review";
 import { indicators, SidebarActivity } from "./sidebarActivity";
 
 type Project = { kind: "project"; folder: Pick<vscode.WorkspaceFolder, "name" | "uri">; sessions: Row[]; explorers: Explorer[] };
@@ -141,16 +141,22 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       }
       const entries = await this.sessions.getChildren();
       this.grouped = vscode.workspace.getConfiguration("polytoken").get<boolean>("groupSessionsByProject", false);
-      const projects = (vscode.workspace.workspaceFolders ?? []).map<Project>(folder => ({ kind: "project", folder, sessions: [], explorers: [] }));
+      const projects: Project[] = [];
+      const byPath = new Map<string, Project>();
+      if (this.grouped) for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        const project: Project = { kind: "project", folder, sessions: [], explorers: [] };
+        byPath.set(folder.uri.fsPath, project);
+        projects.push(project);
+      }
       const starred: Section = { kind: "starred", sessions: [] };
       const ungrouped: Row[] = [];
       this.rows.clear();
       for (const entry of entries) {
-        let parent: Project | Section | undefined = entry.starred ? starred :
-          this.grouped ? projects.find(p => p.folder.uri.fsPath === entry.projectPath) : undefined;
+        let parent: Project | Section | undefined = entry.starred ? starred : byPath.get(entry.projectPath);
         if (!parent && this.grouped) {
           parent = { kind: "project", folder: { name: basename(entry.projectPath), uri: vscode.Uri.file(entry.projectPath) }, sessions: [], explorers: [] };
           projects.push(parent);
+          byPath.set(entry.projectPath, parent);
         }
         const row: Row = { ...entry, kind: "session", parent };
         (parent?.sessions ?? ungrouped).push(row);

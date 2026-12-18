@@ -2,7 +2,6 @@ mod error;
 pub use error::{CredentialError, Error, ReceiptError};
 pub type Result<T> = std::result::Result<T, Error>;
 use reqwest::{Client, Method, Response, redirect::Policy};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs::OpenOptions,
@@ -17,36 +16,19 @@ pub mod commands;
 pub mod comments;
 pub mod decisions;
 pub mod history;
-pub mod history_images;
 pub mod permissions;
 pub mod plans;
 pub mod questions;
+pub mod session;
 pub mod settings;
 pub mod tool_detail;
+pub use session::{LiveSession, SessionId, Summary};
 
-#[derive(Debug, Deserialize)]
-pub struct Summary {
-    pub session_id: String,
-    pub project_path: Option<PathBuf>,
-    pub effective_title: Option<String>,
-    pub last_activity_at: String,
-    pub has_metadata: bool,
-    pub is_live: bool,
-    #[serde(default)]
-    pub starred: bool,
-}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptId(pub String);
 
-impl Summary {
-    fn matches(&self, root: Option<&Path>, pinned: Option<&str>) -> bool {
-        self.has_metadata
-            && pinned.is_none_or(|id| id == self.session_id)
-            && self.project_path.as_deref().is_some_and(|path| {
-                path.is_absolute()
-                    && path.is_dir()
-                    && root.is_none_or(|root| path.canonicalize().is_ok_and(|p| p == root))
-            })
-    }
-}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QueueRevision(pub u64);
 
 // Remote extension hosts often inherit a PATH that omits the installer’s
 // default directory. Never change the environment of the shared Node process.
@@ -98,21 +80,6 @@ impl Launch {
         started_id(std::str::from_utf8(&output.stdout)?).map(str::to_owned)
     }
 
-    pub async fn list(&self, cwd: Option<&Path>) -> Result<Vec<Summary>> {
-        let root = cwd.map(Path::canonicalize).transpose()?;
-        let output = cli_command()
-            .args(["sessions", "--all", "--format", "json"])
-            .output()
-            .await
-            .map_err(Error::RunCli)?;
-        if !output.status.success() {
-            return Err(Error::Discover(output.status));
-        }
-        let mut rows: Vec<Summary> = serde_json::from_slice(&output.stdout)?;
-        rows.retain(|row| row.matches(root.as_deref(), self.existing.as_deref()));
-        Ok(rows)
-    }
-
     pub async fn resume<T, E: From<Error>>(
         &self,
         id: &str,
@@ -125,7 +92,7 @@ impl Launch {
             .list(Some(cwd))
             .await?
             .into_iter()
-            .find(|row| row.session_id == id)
+            .find(|row| row.session_id.as_str() == id)
             .ok_or(Error::SessionNotFound)?;
         if row.is_live {
             return Ok(None);
@@ -204,14 +171,6 @@ fn started_id(stdout: &str) -> Result<&str> {
     Ok(id)
 }
 
-#[derive(Deserialize)]
-pub struct LiveSession {
-    pub session_id: String,
-    project_path: PathBuf,
-    credential_file_path: Option<PathBuf>,
-    port: Option<u16>,
-}
-
 fn credential(path: &Path) -> std::result::Result<String, CredentialError> {
     if !path.is_absolute() {
         return Err(CredentialError::InvalidPath);
@@ -256,53 +215,12 @@ enum ReceiptPolicy {
     RecoverPrompt,
 }
 
-impl LiveSession {
-    pub async fn list() -> Result<Vec<Self>> {
-        let output = cli_command()
-            .args(["sessions", "--format", "json"])
-            .output()
-            .await
-            .map_err(Error::RunCli)?;
-        if !output.status.success() {
-            return Err(Error::List(output.status));
-        }
-        Ok(serde_json::from_slice(&output.stdout)?)
-    }
-
-    pub async fn connect(&self, cwd: &Path) -> Result<Daemon> {
-        if !cwd.is_absolute() {
-            return Err(Error::ProjectMismatch);
-        }
-        let root = cwd.canonicalize()?;
-        if root != self.project_path.canonicalize()? {
-            return Err(Error::ProjectMismatch);
-        }
-        let mut daemon = Daemon {
-            root,
-            client: Daemon::client_builder().build()?,
-            port: self.port.ok_or(Error::MissingPort)?,
-            token: credential(
-                self.credential_file_path
-                    .as_deref()
-                    .ok_or(Error::MissingCredential)?,
-            )?,
-            health: Value::Null,
-        };
-        let health = daemon.get("/health").await?;
-        if health["session_id"] != self.session_id {
-            return Err(Error::SessionMismatch);
-        }
-        daemon.health = health;
-        Ok(daemon)
-    }
-}
-
 impl Daemon {
     pub async fn attach(id: &str, cwd: &Path) -> Result<Self> {
         LiveSession::list()
             .await?
             .into_iter()
-            .find(|s| s.session_id == id)
+            .find(|s| s.session_id.as_str() == id)
             .ok_or(Error::NotRunning)?
             .connect(cwd)
             .await
@@ -419,11 +337,11 @@ impl Daemon {
         Ok(())
     }
 
-    pub async fn cancel(&self, prompt: Option<&str>) -> Result<Option<String>> {
+    pub async fn cancel(&self, prompt: Option<&PromptId>) -> Result<Option<PromptId>> {
         // Attached sessions and notification-driven follow-ups can be active
         // without an outstanding ACP request. Never send an untargeted stop.
         let (id, generation) = if let Some(id) = prompt {
-            (id.to_owned(), None)
+            (id.clone(), None)
         } else {
             let snapshot = self.get("/sync").await?;
             let turn = &snapshot["turn"];
@@ -434,11 +352,11 @@ impl Daemon {
             let generation = turn["generation"]
                 .as_u64()
                 .ok_or(Error::MissingGeneration)?;
-            (id.to_owned(), Some(generation))
+            (PromptId(id.to_owned()), Some(generation))
         };
-        let target = json!({"prompt_id":id,"generation":generation});
+        let target = json!({"prompt_id":id.0,"generation":generation});
         let reply = Self::json(self.request(Method::POST, "/turn/cancel").json(&target)).await?;
-        if reply["prompt_id"] != id {
+        if reply["prompt_id"] != id.0 {
             return Err(Error::CancellationTarget);
         }
         match reply["status"].as_str() {
@@ -452,12 +370,12 @@ impl Daemon {
         self.get("/sync").await
     }
 
-    pub async fn withdraw_newest(&self, revision: u64) -> Result<Value> {
+    pub async fn withdraw_newest(&self, revision: QueueRevision) -> Result<Value> {
         let (_, response) = self
             .control(
                 Method::DELETE,
                 "/turn/input/newest",
-                Some(json!({"expected_queue_revision": revision, "content": ""})),
+                Some(json!({"expected_queue_revision": revision.0, "content": ""})),
             )
             .await?;
         response
@@ -507,15 +425,12 @@ impl Daemon {
         &self,
         handle: &str,
         channel: &str,
-        offset: Option<u64>,
-        limit: Option<u64>,
+        offset: Option<u32>,
+        limit: Option<u32>,
     ) -> Result<Value> {
         validate_handle(handle)?;
         if !matches!(channel, "stdout" | "stderr") {
             return Err(Error::InvalidChannel);
-        }
-        if offset.is_some_and(|value| value > u32::MAX as u64) {
-            return Err(Error::OutputOffset);
         }
         let limit = limit.unwrap_or(32 * 1024);
         if limit > 32 * 1024 {
@@ -534,13 +449,10 @@ impl Daemon {
     pub async fn subagent_history(
         &self,
         handle: &str,
-        offset: Option<u64>,
-        limit: Option<u64>,
+        offset: Option<u32>,
+        limit: Option<u32>,
     ) -> Result<Value> {
         validate_handle(handle)?;
-        if offset.is_some_and(|value| value > u32::MAX as u64) {
-            return Err(Error::HistoryOffset);
-        }
         let limit = limit.unwrap_or(128);
         if limit > 128 {
             return Err(Error::HistoryLimit);
@@ -786,23 +698,11 @@ mod tests {
         );
         assert!(
             daemon
-                .job_output("x", "stdout", Some(u32::MAX as u64 + 1), None)
-                .await
-                .is_err()
-        );
-        assert!(
-            daemon
                 .job_output("x", "stdout", None, Some(32769))
                 .await
                 .is_err()
         );
         assert!(daemon.subagent_history("x", None, Some(129)).await.is_err());
-        assert!(
-            daemon
-                .subagent_history("x", Some(u32::MAX as u64 + 1), None)
-                .await
-                .is_err()
-        );
 
         let requests = server.join().expect("server thread");
         assert!(requests[0].starts_with("GET /jobs HTTP/1.1\r\n"));

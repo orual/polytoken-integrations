@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
-import type { ActivitySummary } from "../native";
-import { native, type Entry } from "./sessions";
+import type { ActivitySummary } from "../../native";
+import type { SessionId } from "../identity";
+import { native, type Entry } from "../sessions";
 
 export const indicators = {
   working: ["Working", "loading~spin", "charts.blue"],
@@ -18,11 +19,11 @@ export function turnIndicator(outcome: unknown) {
 }
 
 export class SidebarActivity {
-  private readonly panels = new Map<string, vscode.WebviewPanel>();
-  private readonly states = new Map<string, SessionIndicator>();
-  private readonly completions = new Map<string, NodeJS.Timeout>();
-  private readonly unread = new Set<string>();
-  private readonly summaries = new Map<string, ActivitySummary>();
+  private readonly panels = new Map<SessionId, vscode.WebviewPanel>();
+  private readonly states = new Map<SessionId, SessionIndicator>();
+  private readonly completions = new Map<SessionId, NodeJS.Timeout>();
+  private readonly unread = new Set<SessionId>();
+  private readonly summaries = new Map<SessionId, ActivitySummary>();
   private timer?: NodeJS.Timeout;
   private checking = false;
   private visible = false;
@@ -32,7 +33,7 @@ export class SidebarActivity {
     if (focused) for (const [id, panel] of this.panels) if (panel.active) this.markRead(id);
   });
 
-  constructor(private readonly changed: (id: string, count: number) => void) {}
+  constructor(private readonly changed: (id: SessionId, count: number) => void) {}
 
   dispose() {
     this.disposed = true;
@@ -41,7 +42,7 @@ export class SidebarActivity {
     this.focus.dispose();
   }
 
-  track(id: string, panel: vscode.WebviewPanel) {
+  track(id: SessionId, panel: vscode.WebviewPanel) {
     this.panels.set(id, panel);
     this.summaries.delete(id);
     panel.onDidDispose(() => {
@@ -50,18 +51,18 @@ export class SidebarActivity {
     });
   }
 
-  markRead(id: string) {
+  markRead(id: SessionId) {
     if (vscode.window.state.focused && this.unread.delete(id)) this.changed(id, this.unread.size);
   }
 
-  get(id: string): { state?: SessionIndicator; unread: boolean } {
+  get(id: SessionId): { state?: SessionIndicator; unread: boolean } {
     const state = this.states.get(id);
     // Keep the underlying outcome so a repeated poll doesn't revive the checkmark.
     const expired = state === "completed" && !this.completions.has(id);
     return { state: expired ? "idle" : state, unread: this.unread.has(id) };
   }
 
-  update(id: string, state: SessionIndicator, activity = false) {
+  update(id: SessionId, state: SessionIndicator, activity = false) {
     if (this.disposed) return;
     const previous = this.states.get(id);
     const background = !this.panels.get(id)?.active || !vscode.window.state.focused;

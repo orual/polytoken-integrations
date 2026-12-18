@@ -20,12 +20,15 @@
 
   const visible = new Set<string>();
   const observer = new IntersectionObserver(entries => {
+    let changed = false;
     for (const entry of entries) {
       const handle = (entry.target as HTMLElement).dataset.handle!;
+      if (!entry.target.isConnected || visible.has(handle) === entry.isIntersecting) continue;
       if (entry.isIntersecting) visible.add(handle);
       else visible.delete(handle);
+      changed = true;
     }
-    onvisible([...visible]);
+    if (changed) onvisible([...visible]);
   });
 
   function observeJob(node: HTMLElement) {
@@ -52,7 +55,8 @@
   }
 
   function orderedJobs(items: MonitorJob[]): { job: MonitorJob; depth: number }[] {
-    const byAgent = new Map(items.filter((job) => job.subagentHandle).map((job) => [job.subagentHandle, job]));
+    const byAgent = new Map<string, MonitorJob>();
+    for (const job of items) if (job.subagentHandle) byAgent.set(job.subagentHandle, job);
     const children = new Map<string, MonitorJob[]>();
     const roots: MonitorJob[] = [];
     for (const job of items) {
@@ -156,12 +160,22 @@
 
   {#snippet rows(items: { job: MonitorJob; depth: number }[])}
       {#each items as { job, depth } (job.handle)}
-        {@const expanded = selectedHandle === job.handle}
+        {@const expanded = !job.unavailable && selectedHandle === job.handle}
         {@const model = job.subagentHandle && (job.spawnModel ?? job.model)}
         {@const modelInfo = model && [labels.get(model) ?? model, job.reasoningEffort].filter(Boolean).join(" · ")}
         {@const canReveal = expanded && job.subagentHandle && job.location && activeDetail?.state === "transcript"}
         <div class="job-header" class:expanded style:--depth={Math.min(depth, 4)}
           data-handle={job.subagentHandle ? job.handle : undefined} use:observeJob>
+        {#if job.unavailable}
+          <div class="job unavailable">
+            <span class="job-body">
+              <span class="job-top">
+                <span class="job-title">{job.title}</span>
+                <span class="badge">Details unavailable</span>
+              </span>
+            </span>
+          </div>
+        {:else}
         <button class="job" aria-expanded={expanded}
           onclick={() => oninspect(expanded ? null : job.handle)}>
           <span class="job-body">
@@ -208,6 +222,7 @@
             <div class="job-actions">{@render currentTool(job)}</div>
           {/if}
         {/if}
+        {/if}
         </div>
         {#if expanded}{@render inspector(job)}{/if}
       {/each}
@@ -243,6 +258,7 @@
   .job-header { --indent: calc(var(--inset) + var(--depth) * 12px); }
   .job { width: 100%; display: flex; align-items: flex-start; text-align: left; gap: 6px; padding: 6px var(--inset) 6px var(--indent); border: 0; background: transparent; }
   .job:hover { background: var(--vscode-list-hoverBackground); }
+  .job.unavailable:hover { background: transparent; }
   .job-body { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .job-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 6px; }
   .job-top .badge { overflow: hidden; text-overflow: ellipsis; }

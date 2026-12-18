@@ -50,18 +50,21 @@ impl std::str::FromStr for Setting {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "SettingChoice"))]
 pub struct Choice {
     value: String,
     label: String,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "SettingSelection"))]
 pub struct Selection {
     value: String,
     options: Vec<Choice>,
 }
 
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<Selection>,

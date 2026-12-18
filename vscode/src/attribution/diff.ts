@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { DiffView } from "./diff";
+import type { DiffView } from "../diff";
 
 const attributionScheme = "polytoken-before";
 

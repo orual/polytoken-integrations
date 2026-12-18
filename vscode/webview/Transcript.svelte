@@ -257,7 +257,7 @@
     {:else if message.kind === "shell"}
       <div class="shell-row" data-message-id={message.id} class:opening={avatarRows.has(index)}>
         {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
-        <Terminal run={message} {folds} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
+        <Terminal run={message} {folds} {searching} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
           message.source === "Agent" && message.status !== "Running"} />
       </div>
     {:else if message.kind === "tool"}

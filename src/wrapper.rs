@@ -1,10 +1,12 @@
 //! Transparent ACP v1 proxy for `petal acp`. Only the editor sees the extra
 //! views. Petal retains ownership of session IDs, permissions and delivery.
+mod agy;
+
 use crate::{
     activity::{link, params},
-    agy,
     config::SubagentDisplay,
-    petal, petal_journal as journal, project_memory,
+    petal::{self, journal},
+    project_memory,
 };
 use serde_json::{Value, json};
 use std::{

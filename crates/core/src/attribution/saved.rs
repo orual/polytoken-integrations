@@ -118,7 +118,13 @@ struct Display {
 struct History {
     edits: Vec<Edit>,
     workers: BTreeMap<String, Worker>,
-    previews: Vec<Value>,
+    previews: Vec<SavedPreview>,
+}
+
+pub struct SavedPreview {
+    pub call_id: String,
+    pub tool: String,
+    pub preview: Value,
 }
 
 struct Worker {
@@ -254,9 +260,11 @@ fn read(
                     }
                     call.complete_write(&mut preview);
                     if preview_path.is_some() {
-                        history.previews.push(json!({
-                            "callId": result.tool_use_id, "tool": call.tool, "preview": preview
-                        }));
+                        history.previews.push(SavedPreview {
+                            call_id: result.tool_use_id,
+                            tool: call.tool,
+                            preview,
+                        });
                         continue;
                     }
                     let Some(lines) = preview["lines"].as_array() else {
@@ -351,7 +359,7 @@ pub fn saved_previews(
     session: &str,
     worker: Option<&str>,
     path: &str,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<SavedPreview>> {
     let (dir, _) = session_dir(root, session)?;
     let name = worker.map(worker_log).unwrap_or_else(|| "log.jsonl".into());
     Ok(read(&dir, &name, Path::new(project), None, Some(path))?.previews)
@@ -469,8 +477,8 @@ mod tests {
         assert_eq!(lookup(&db, "/project/created", "last")?.len(), 1);
         assert!(lookup(&db, "/project/clipped", "last")?.is_empty());
         let previews = saved_previews(&logs, "/project", "session", None, "/project/created")?;
-        assert_eq!(previews[0]["preview"]["lines"][1]["added"], "last");
-        assert_eq!(previews[0]["preview"]["omitted_line_count"], 0);
+        assert_eq!(previews[0].preview["lines"][1]["added"], "last");
+        assert_eq!(previews[0].preview["omitted_line_count"], 0);
         Ok(())
     }
 

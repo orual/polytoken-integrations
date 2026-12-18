@@ -1,3 +1,6 @@
+import type { ModelOptions } from "../native";
+import { record } from "./protocol";
+
 type Value = string | boolean;
 
 interface Declaration {
@@ -10,24 +13,50 @@ interface Declaration {
   incompatible_with: string[];
 }
 
-interface Snapshot {
-  model: string;
-  declarations: Declaration[];
-  defaults: Record<string, Value>;
-  assignments: Record<string, Value>;
-  effective: Record<string, Value>;
-  quarantined: string[];
-  lastModel?: string;
-  lastStatus?: string;
-  interpretation?: string;
-}
-
-export function modelOptions(raw: string) {
-  const state: Snapshot = JSON.parse(raw);
-  if (!state.model || !Array.isArray(state.declarations) || !state.assignments || !state.effective) {
+export function modelOptions(raw: ModelOptions) {
+  if (!raw.model) {
     throw new Error("Model request options are unavailable for this session.");
   }
-  const declarations = new Map(state.declarations.map(option => [option.key, option]));
+  let warned = false;
+  const warn = () => {
+    if (!warned) console.warn("Polytoken: some model option data could not be displayed.");
+    warned = true;
+  };
+  const strings = (value: unknown): string[] => {
+    if (!Array.isArray(value)) { if (value != null) warn(); return []; }
+    return value.flatMap(item => typeof item === "string" ? [item] : (warn(), []));
+  };
+  const values = (value: unknown): Record<string, Value> => {
+    if (!record(value)) { if (value != null) warn(); return {}; }
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => {
+      const valid = typeof item === "string" || typeof item === "boolean";
+      if (!valid) warn();
+      return valid;
+    })) as Record<string, Value>;
+  };
+  const declarations = new Map<string, Declaration>();
+  if (Array.isArray(raw.declarations)) {
+    for (const item of raw.declarations) {
+      if (!record(item) || typeof item.key !== "string" || (item.value_kind !== "boolean" && item.value_kind !== "enum")) {
+        warn();
+        continue;
+      }
+      const aliases = record(item.value_aliases) ? item.value_aliases : {};
+      declarations.set(item.key, {
+        key: item.key, value_kind: item.value_kind,
+        key_aliases: strings(item.key_aliases), accepted_values: strings(item.accepted_values),
+        value_aliases: Object.fromEntries(Object.entries(aliases).filter(([, value]) => {
+          if (typeof value === "string") return true;
+          warn(); return false;
+        })) as Record<string, string>,
+        quarantined: item.quarantined === true, incompatible_with: strings(item.incompatible_with),
+      });
+    }
+  } else if (raw.declarations != null) warn();
+  const state = {
+    ...raw, model: raw.model, defaults: values(raw.defaults),
+    assignments: values(raw.assignments), effective: values(raw.effective), quarantined: strings(raw.quarantined),
+  };
   // Overrides can survive a model switch even if the new provider doesn't accept them.
   const keys = new Set([...declarations.keys(), ...Object.keys(state.assignments)]);
   const options = Array.from(keys, key => {

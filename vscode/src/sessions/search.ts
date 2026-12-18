@@ -2,8 +2,8 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Entry } from "./sessions";
-import type { TranscriptEntry } from "./protocol";
+import type { Entry } from "../sessions";
+import { record, type TranscriptEntry } from "../protocol";
 
 export interface SearchHit {
   session: Entry;
@@ -29,9 +29,10 @@ function preview(text: string, query: string) {
 }
 
 export function matchingRow(messages: TranscriptEntry[], hit: SearchHit, query: string) {
+  const needle = query.toLowerCase();
   return messages.find(row => (row.kind === "user" || row.kind === "assistant") &&
     row.kind === hit.source && row.rawIndex === hit.index && row.promptId === hit.promptId &&
-    row.text.toLowerCase().includes(query.toLowerCase()));
+    row.text.toLowerCase().includes(needle));
 }
 
 async function* conversation(entry: Entry, query: string, directory: string, signal: AbortSignal) {
@@ -42,29 +43,41 @@ async function* conversation(entry: Entry, query: string, directory: string, sig
   try {
     if (!(await log.stat()).isFile()) throw new Error("Invalid session log");
     let reask = false;
+    let lineNumber = 0;
     for await (const line of log.readLines({ signal })) {
+      lineNumber++;
       if (signal.aborted) return;
       // Search only the public projection, never raw messages, reasoning or tool payloads.
       if (!line.includes('"user_message"') && !line.includes('"assistant_message"') &&
           !line.includes('"rewind_reask_disclosure_v1"')) continue;
-      const record = JSON.parse(line);
-      const item = record.public_payload?.state === "present" && record.public_payload.item;
-      const body = item?.body;
-      const skip = reask || record.message?.harness_generated === true;
-      reask = record.message?.type === "rewind_reask_disclosure_v1";
-      if (skip || !Number.isSafeInteger(item?.raw_index)) continue;
-      const source = body?.type === "user_message" && body.kind === "human" ? "user" :
-        body?.type === "assistant_message" ? "assistant" : undefined;
+      let row: unknown;
+      try { row = JSON.parse(line); }
+      catch {
+        console.warn(`Polytoken: unreadable session search record at line ${lineNumber}`);
+        continue;
+      }
+      if (!record(row)) continue;
+      const message = record(row.message) ? row.message : undefined;
+      const skip = reask || message?.harness_generated === true;
+      reask = message?.type === "rewind_reask_disclosure_v1";
+      const payload = row.public_payload;
+      if (skip || !record(payload) || payload.state !== "present" || !record(payload.item)) continue;
+      const item = payload.item;
+      const body = item.body;
+      if (typeof item.raw_index !== "number" || !Number.isSafeInteger(item.raw_index) || !record(body)) continue;
+      const source = body.type === "user_message" && body.kind === "human" ? "user" :
+        body.type === "assistant_message" ? "assistant" : undefined;
       if (!source) continue;
       const blocks = source === "user" ? [{ type: "text", text: body.content }] : body.blocks;
       if (!Array.isArray(blocks)) continue;
       for (const block of blocks) {
-        if (block?.type !== "text") continue;
-        const text = block.text?.text;
+        if (!record(block) || block.type !== "text" || !record(block.text)) continue;
+        const text = block.text.text;
         if (typeof text !== "string") continue;
         const snippet = preview(text, query);
         if (snippet) {
-          yield { session: entry, source, preview: snippet, index: item.raw_index, promptId: item.prompt_id ?? undefined } satisfies SearchHit;
+          yield { session: entry, source, preview: snippet, index: item.raw_index,
+            promptId: typeof item.prompt_id === "string" ? item.prompt_id : undefined } satisfies SearchHit;
           break;
         }
       }

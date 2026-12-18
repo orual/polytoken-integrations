@@ -1,24 +1,18 @@
 mod activity;
-mod agy;
 mod compaction;
 mod config;
 mod daemon;
-use polytoken_core::decisions;
-mod edits;
+use polytoken_core::{PromptId, decisions};
 mod history;
-mod inspect_commands;
 mod lifecycle;
 mod mcp;
-mod nested;
 mod permissions;
 mod petal;
-mod petal_journal;
 mod plans;
 mod presentation;
 mod project_memory;
 use polytoken_core::questions;
 mod retries;
-mod settings_commands;
 mod slash;
 mod snapshot;
 mod tools;
@@ -40,6 +34,7 @@ use daemon::{Daemon, Launch};
 use eventsource_stream::Eventsource;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
+use slash::{inspect, settings};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -137,7 +132,7 @@ type Reply = agent_client_protocol::v1::Responder<acp::PromptResponse>;
 const QUEUE_LIMIT: usize = 8;
 
 struct Turn {
-    id: String,
+    id: PromptId,
     reply: Box<Reply>,
 }
 
@@ -415,7 +410,7 @@ impl Session<'_> {
         ))
     }
 
-    async fn submit(&self, body: Value, snapshot: Value) -> Result<String> {
+    async fn submit(&self, body: Value, snapshot: Value) -> Result<PromptId> {
         let accepted = self.daemon.prompt(body, snapshot).await?;
         if accepted["session_id"] != self.id {
             return Err(AdapterError::SessionMismatch);
@@ -423,10 +418,12 @@ impl Session<'_> {
         if !accepted["queued_item"].is_null() {
             return Err(AdapterError::PromptQueued);
         }
-        Ok(accepted["prompt_id"]
-            .as_str()
-            .ok_or(AdapterError::MissingPromptId)?
-            .to_owned())
+        Ok(PromptId(
+            accepted["prompt_id"]
+                .as_str()
+                .ok_or(AdapterError::MissingPromptId)?
+                .to_owned(),
+        ))
     }
 
     async fn dispatch(
@@ -464,7 +461,7 @@ impl Session<'_> {
                 return Ok(None);
             }
             Queued::Switch(call, reply) => {
-                match settings_commands::run(self.daemon, call.name, &call.args).await {
+                match settings::run(self.daemon, call.name, &call.args).await {
                     Ok(text) => {
                         self.message(&text)?;
                         reply.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
@@ -508,7 +505,7 @@ impl Session<'_> {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(300));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh_state(&mut activity, &mut display).await?;
-        let mut cancelling: Option<String> = None;
+        let mut cancelling: Option<PromptId> = None;
         let mut forms = JoinSet::new();
         // Keep processing the daemon stream while a command waits for a form.
         let mut local = FuturesUnordered::new();
@@ -536,7 +533,7 @@ impl Session<'_> {
                     let pending = activity.petal.pending();
                     let root = self.daemon.root.clone();
                     let parent = self.id.to_owned();
-                    journal.spawn_blocking(move || petal_journal::poll(&root, petal_journal::Parent::Native(&parent), pending));
+                    journal.spawn_blocking(move || petal::journal::poll(&root, petal::journal::Parent::Native(&parent), pending));
                     continue;
                 }
                 Some(result) = journal.join_next(), if !journal.is_empty() => {
@@ -583,7 +580,7 @@ impl Session<'_> {
                                 queued.cancel()?;
                             }
                             if cancelling.is_none() && (turn.is_some() || !local_only) {
-                                match self.daemon.cancel(turn.as_ref().map(|t|t.id.as_str())).await {
+                                match self.daemon.cancel(turn.as_ref().map(|t| &t.id)).await {
                                     Ok(Some(id)) => {
                                         forms.abort_all();
                                         pending.clear();
@@ -603,7 +600,7 @@ impl Session<'_> {
                     let outcome = result.unwrap_or_else(|err| slash::Outcome::Message(format!("{}: {err:#}",call.name)));
                     match outcome {
                         slash::Outcome::Subagents(jobs) => {
-                            let update = inspect_commands::subagents(self.id, activity.handles(self.id), &jobs, self.capabilities.subagents.is_some(), &activity.petal);
+                            let update = inspect::subagents(self.id, activity.handles(self.id), &jobs, self.capabilities.subagents.is_some(), &activity.petal);
                             self.notify(serde_json::from_value(update)?)?;
                             responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
                         }
@@ -721,7 +718,7 @@ impl Session<'_> {
             // A notification can wake the parent with a new prompt ID after the
             // editor's turn ends. Visibility is session-wide; only the matching
             // turn can resolve the editor's outstanding request.
-            let current = turn.as_ref().is_some_and(|t| event["prompt_id"] == t.id);
+            let current = turn.as_ref().is_some_and(|t| event["prompt_id"] == t.id.0);
             activity.display = *self.daemon.display.borrow();
             for update in activity.updates(self.id, self.capabilities.subagents.is_some(), event) {
                 send_activity(&self.client, serde_json::from_value(update)?)?;
@@ -813,7 +810,7 @@ impl Session<'_> {
                     next_attempt = tokio::time::Instant::now();
                     let cancelled = cancelling
                         .as_ref()
-                        .is_some_and(|id| event["prompt_id"] == *id);
+                        .is_some_and(|id| event["prompt_id"] == id.0);
                     if cancelled {
                         cancelling = None;
                     }

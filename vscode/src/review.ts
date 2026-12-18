@@ -172,7 +172,7 @@ export class ReviewQueue implements vscode.Disposable {
   }
 
   private forThread(thread: vscode.CommentThread) {
-    return [...this.notes].find(note => "excerpt" in note && note.thread === thread);
+    for (const note of this.notes) if ("excerpt" in note && note.thread === thread) return note;
   }
 
   addTranscript(session: SessionRef, source: TranscriptQuote, comment: string) {
@@ -195,7 +195,7 @@ export class ReviewQueue implements vscode.Disposable {
   }
 
   private discussion(thread: vscode.CommentThread) {
-    return [...this.submitted.values()].find(note => note.thread === thread);
+    for (const note of this.submitted.values()) if (note.thread === thread) return note;
   }
 
   async discuss(session: SessionRef, action: DiscussionAction) {
@@ -285,17 +285,22 @@ export class ReviewQueue implements vscode.Disposable {
       }
       if (changed) this.changes.fire();
     }
+    const discussions = new Map<string, Discussion>();
     for (const note of this.submitted.values()) {
-      const { id, target } = note;
-      if (note.source || target.sessionId !== session.sessionId || target.projectPath !== session.projectPath) continue;
-      const comments = [note.comments[0]];
-      for (const entry of messages) {
-        if ((entry.kind !== "assistant" && entry.kind !== "user") || entry.replyTo?.id !== id) continue;
-        comments.push({ body: entry.kind === "user" ? entry.text : new vscode.MarkdownString(entry.text),
-          author: { name: entry.kind === "user" ? "You" : entry.model || "Polytoken" }, mode: vscode.CommentMode.Preview });
-      }
-      note.comments = comments;
-      if (note.thread) note.thread.comments = showOriginal(comments, note.quote, note.changed);
+      if (note.source || note.target.sessionId !== session.sessionId || note.target.projectPath !== session.projectPath) continue;
+      discussions.set(note.id, note);
+      note.comments = [note.comments[0]];
+    }
+    if (!discussions.size) return;
+    for (const entry of messages) {
+      if ((entry.kind !== "assistant" && entry.kind !== "user") || !entry.replyTo) continue;
+      const note = discussions.get(entry.replyTo.id);
+      if (!note) continue;
+      note.comments.push({ body: entry.kind === "user" ? entry.text : new vscode.MarkdownString(entry.text),
+        author: { name: entry.kind === "user" ? "You" : entry.model || "Polytoken" }, mode: vscode.CommentMode.Preview });
+    }
+    for (const note of discussions.values()) {
+      if (note.thread) note.thread.comments = showOriginal(note.comments, note.quote, note.changed);
     }
   }
 

@@ -1,5 +1,5 @@
 //! Opt-in MCP tools. Project identity comes from the ACP client, never tool arguments.
-use crate::petal_journal;
+use crate::petal::journal;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -124,7 +124,7 @@ impl ServerHandler for Memory {
                     .ok_or_else(invalid)?
                     .to_owned();
                 tokio::task::spawn_blocking(move || {
-                    petal_journal::search(&root, &query)
+                    journal::search(&root, &query)
                         .map(|text| CallToolResult::success(vec![Content::text(text)]))
                 })
                 .await
@@ -136,7 +136,7 @@ impl ServerHandler for Memory {
                     .filter(|i| *i > 0)
                     .ok_or_else(invalid)?;
                 tokio::task::spawn_blocking(move || {
-                    petal_journal::passage(&root, id).map(CallToolResult::structured)
+                    journal::passage(&root, id).map(CallToolResult::structured)
                 })
                 .await
             }

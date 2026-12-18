@@ -14,6 +14,11 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// UTF-16 offsets in a submitted prompt, never a second copy of editor text.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts-rs",
+    derive(ts_rs::TS),
+    ts(rename = "CommentAnchor", optional_fields)
+)]
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub id: String,
@@ -23,7 +28,9 @@ pub struct Anchor {
     pub comment_end: u32,
     pub quote_start: u32,
     pub quote_end: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
 }
 

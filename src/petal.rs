@@ -1,4 +1,7 @@
 //! Project Petal's MCP observations without consuming the parent's result delivery.
+pub(crate) mod journal;
+mod nested;
+
 use crate::activity::{delegation_messages, link, params};
 use crate::config::SubagentDisplay;
 use crate::presentation::{fields, first_line, readable};
@@ -126,7 +129,7 @@ struct Child {
     terminal: bool,
     journal_cursor: Option<u64>,
     tools: HashSet<String>,
-    nested: crate::nested::Nested,
+    nested: nested::Nested,
 }
 
 impl Children {
@@ -169,10 +172,10 @@ impl Children {
     pub fn apply_journal(
         &mut self,
         parent: &str,
-        batch: Vec<(String, crate::petal_journal::Read)>,
+        batch: Vec<(String, journal::Read)>,
         display: SubagentDisplay,
     ) -> Vec<Value> {
-        use crate::petal_journal::Read;
+        use journal::Read;
         let mut updates = Vec::new();
         for (id, result) in batch {
             let Some(child) = self.0.get_mut(&id) else {
@@ -260,7 +263,7 @@ impl Children {
                 terminal: false,
                 journal_cursor,
                 tools: HashSet::new(),
-                nested: crate::nested::Nested::default(),
+                nested: nested::Nested::default(),
             }
         })
     }
@@ -591,7 +594,7 @@ mod tests {
 
     #[test]
     fn broken_journal_leaves_mcp_delivery_intact() {
-        use crate::petal_journal::Read;
+        use super::journal::Read;
         let mut children = Children::default();
         let mut card = json!({});
         let delegate = Observation::new(

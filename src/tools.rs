@@ -1,7 +1,9 @@
 //! Shared live and replay presentation. Polytoken remains the only writer.
+mod edits;
+
 use crate::config::{DisplayOptions, ImagePreviews, ToolDetail};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use polytoken_core::tool_detail::detail;
+use polytoken_core::tool_detail::{MAX_DETAIL, detail, detail_owned, redact};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -342,27 +344,34 @@ impl Tool {
         let image = display
             .and_then(|d| d.get("image"))
             .or_else(|| result["content"].get("image"));
+        let content = display
+            .and_then(|d| d.get("text"))
+            .or_else(|| result["content"].get("text"))
+            .or_else(|| result.get("content"))
+            .or(display);
         let output = if let Some(image) = image {
             image
                 .get("text_fallback")
                 .cloned()
                 .unwrap_or_else(|| json!("Image result"))
         } else {
-            display
-                .and_then(|d| d.get("text"))
-                .or_else(|| result["content"].get("text"))
-                .or_else(|| result.get("content"))
-                .or(display)
-                .map(detail)
-                .unwrap_or_default()
+            content.map(detail).unwrap_or_default()
         };
+        let search_output = content
+            .filter(|value| {
+                !failed
+                    && image.is_none()
+                    && matches!(self.name.as_str(), "glob" | "grep")
+                    && value.as_str().is_some_and(|text| text.len() > MAX_DETAIL)
+            })
+            .map(redact);
         // MCP transports often wrap structured results in a text block. Apply
         // the same redaction to decoded fields as to native tool results.
         let output = if self.name.starts_with("mcp__")
             && let Some(text) = output.as_str()
             && let Ok(parsed @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text)
         {
-            detail(&parsed)
+            detail_owned(parsed)
         } else {
             output
         };
@@ -382,11 +391,16 @@ impl Tool {
                     }}))
                 })
         };
-        let (title, body) = self.card(&output, failed);
+        let (mut title, body) = self.card(&output, failed);
+        if let Some(search_output) = &search_output
+            && search_output != &output
+        {
+            title = self.card(search_output, failed).0;
+        }
         update["title"] = Value::String(title);
         if !failed
             && matches!(self.name.as_str(), "glob" | "grep")
-            && let Some(text) = output.as_str()
+            && let Some(text) = search_output.as_ref().unwrap_or(&output).as_str()
         {
             let locations = match replay {
                 Some((root, budget)) => search_locations(root, &self.name, text, Some(budget)),
@@ -407,7 +421,7 @@ impl Tool {
                 .filter_map(|s| s.diff(&self.name, target))
                 .collect();
             if content.is_empty() {
-                content = crate::edits::content(&self.name, &self.input, result);
+                content = edits::content(&self.name, &self.input, result);
             }
             if !content.is_empty() {
                 update["content"] = Value::Array(content);
@@ -561,6 +575,26 @@ mod tests {
             assert_eq!(text.contains("preview shortened"), live.is_none());
             assert!(done.get("locations").is_none());
         }
+    }
+
+    #[test]
+    fn large_search_metadata_uses_untruncated_results() {
+        let (tool, _) = Tool::start(
+            "g",
+            "glob",
+            &json!({"pattern":"*"}),
+            Path::new("/project"),
+            None,
+            Default::default(),
+        );
+        let text = format!(
+            "{}\n\nwalk budget exhausted; results are partial",
+            "x".repeat(300_000)
+        );
+        let (done, _, _) = tool.finish("g", &json!({"content":{"text":text}}), None);
+        let title = done["title"].as_str().expect("search has a title");
+        assert!(title.contains("1 file") && title.contains("partial"));
+        assert!(done.get("locations").is_none());
     }
 
     #[test]

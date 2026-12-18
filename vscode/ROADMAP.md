@@ -22,6 +22,15 @@ comments on responses, diffs, plans, and files into one review.
 - [x] Improve initial rendering and scrolling in very long conversations.
 - [x] Withdraw the newest queued message, edit it in the composer, and resubmit it at the end of the queue.
 
+## Markdown rendering (later)
+
+- [ ] Evaluate the existing WASM `pulldown-cmark` renderer and its JavaScript
+  bindings as a separate dependency once it’s updated. Explore replacing
+  Syntect with Arborium there, or using the extension’s lazy highlighter.
+  Compare streaming and replay against `marked` in the webview. Check that
+  saved passage comments still land on the right text, including emoji, and
+  that model output cannot inject HTML or load remote images.
+
 ## Attribution
 
 - [x] Index saved sessions in the background without opening tabs or starting daemons.

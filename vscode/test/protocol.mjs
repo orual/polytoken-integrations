@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compactionEvent, parseHostMessage, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { searchSessions } from '../dist/sessions/search.js';
+import { compactionEvent, projectTranscript, queuedNotice, streamPart, transcript } from '../dist/protocol.js';
+import { QueueEvents } from '../dist/conversation/inputQueue.js';
+import { sessionFromNative } from '../dist/conversation/snapshot.js';
 import { ChildHistory, projectJobs } from '../dist/activity.js';
 import { parseCommand } from '../dist/commands.js';
 import { promptHistory } from '../dist/promptHistory.js';
@@ -9,35 +15,65 @@ import { Approvals, pendingRequests } from '../dist/permissions.js';
 import { providerNotice } from '../dist/provider.js';
 import { ThreadDiagnostics, inspectionReport, providerReport } from '../dist/diagnostics.js';
 
-test('rejects malformed selectors, approval prompts and file references before rendering', () => {
-  const permission = { value: 'standard', options: [{ value: 'standard', label: 'Standard' }] };
-  const packet = { type: 'settings', settings: { permission } };
-  assert.deepEqual(parseHostMessage(packet), packet);
-  permission.options[0].value = true;
-  assert.equal(parseHostMessage(packet), null);
-  assert.equal(parseHostMessage({ type: 'pending', pending: {
-    permissions: [], decisions: [{ type: 'interrogative', interrogative_type: 'plan_handoff' }], needsTui: false,
-  } }), null);
-  assert.equal(parseHostMessage({ type: 'attachments', files: [{ id: 1, size: 5, name: null }] }), null);
-  assert.equal(parseHostMessage({ type: 'context', excerpts: [{ id: 2, path: 'a' }] }), null);
+test('a damaged log record does not hide later public search hits or expose raw messages', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'polytoken-search-'));
+  const previous = process.env.POLYTOKEN_DATA_PATH;
+  process.env.POLYTOKEN_DATA_PATH = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.POLYTOKEN_DATA_PATH;
+    else process.env.POLYTOKEN_DATA_PATH = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+  const folder = join(dir, 'sessions-v1', 'example');
+  await mkdir(folder, { recursive: true });
+  const entry = { sessionId: 'example', label: 'Some session' };
+  const row = { message: { type: 'assistant', text: 'private match' }, public_payload: {
+    state: 'present', item: { raw_index: 5, body: { type: 'assistant_message',
+      blocks: [null, { type: 'text', text: { text: 'public match' } }] } },
+  } };
+  await writeFile(join(folder, 'log.jsonl'), `{"user_message":"private match"\n${JSON.stringify(row)}\n`);
+  const result = await searchSessions([entry], 'MATCH', new AbortController().signal);
+  assert.deepEqual(result.hits.map(hit => hit.preview), ['public match']);
+  assert.equal(result.skipped, 0);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(JSON.stringify(warnings), /private/);
 });
 
 test('inspection reports omit private fields and preserve tool exposure when filtered', () => {
-  const lsp = inspectionReport('lsp', JSON.stringify({
+  const lsp = inspectionReport('lsp', {
     active: [{ server_id: 'rust', state: 'failed', command: 'private', failure: 'private' }],
     installed: [], missing: [], failure_history: [{ server_id: 'rust', root: 'private', events: [{ phase: 'startup', kind: 'timeout' }] }],
-  }));
-  const plugins = inspectionReport('plugins', JSON.stringify({ plugins: [{
+  });
+  const plugins = inspectionReport('plugins', { plugins: [{
     name: 'example', version: '1', state: 'ready', health: { last_error: 'private' }, tool_names: ['probe'],
     skill_count: 0, facet_count: 0, subagent_count: 0,
-  }] }));
-  const tools = inspectionReport('tools', JSON.stringify({ facet: 'plan', model: 'example',
+  }] });
+  const tools = inspectionReport('tools', { facet: 'plan', model: 'example',
     plan: { full_schema: [{ name: 'file_read', input_schema: 'private' }, { name: 'other' }], hidden: ['file_write'] },
-  }), 'FILE');
+  }, 'FILE');
   assert.match(lsp, /startup.*timeout/);
   assert.match(plugins, /example.*ready/);
   assert.match(tools, /Loaded.*file_read\nHidden.*file_write/);
   assert.doesNotMatch(lsp + plugins + tools, /private|other/);
+});
+
+test('inspection and model options isolate malformed daemon rows without logging payloads', t => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+  const report = inspectionReport('plugins', { plugins: [null, {
+    name: 'valid', version: '1', state: 'ready', tool_names: [],
+    skill_count: 0, facet_count: 0, subagent_count: 0,
+  }, { name: { secret: 'private' } }] });
+  assert.match(report, /valid.*ready/);
+  const data = modelOptions({ model: 'example', declarations: [null,
+    { key: 'enabled', value_kind: 'boolean' }], defaults: {}, assignments: { enabled: false, bad: { secret: 'private' } },
+    effective: {}, quarantined: [] });
+  assert.equal(data.options.find(option => option.key === 'enabled').explicit, false);
+  assert.equal(data.options.some(option => option.key === 'bad'), false);
+  assert.ok(warnings.length);
+  assert.doesNotMatch(JSON.stringify([report, warnings]), /private/);
 });
 
 test('diagnostics stay inline across snapshots, coalesce retries and omit raw server messages', () => {
@@ -51,6 +87,10 @@ test('diagnostics stay inline across snapshots, coalesce retries and omit raw se
   diagnostics.update('b', data);
   diagnostics.update('b', data);
   const rows = diagnostics.merge(messages);
+  assert.equal(diagnostics.merge(messages), rows);
+  data.servers[0].status = 'disconnected';
+  diagnostics.update('b', data);
+  assert.match(diagnostics.merge(messages)[2].text, /disconnected/);
   assert.deepEqual(rows.map(row => row.kind), ['user', 'diagnostic', 'diagnostic', 'assistant']);
   assert.match(rows[1].text, /cached models available/);
   assert.match(rows[2].text, /reconnecting/);
@@ -85,14 +125,14 @@ test('provider failures stay on the affected turn; cancellation and retries are 
 });
 
 test('model overrides distinguish inherited, false, aliased and quarantined choices', () => {
-  const data = modelOptions(JSON.stringify({
+  const data = modelOptions({
     model: 'example', declarations: [
       { key: 'enabled', value_kind: 'boolean' },
       { key: 'service_tier', value_kind: 'enum', accepted_values: ['priority'], value_aliases: { fast: 'priority' } },
     ], defaults: { enabled: true }, assignments: { enabled: false, retired: 'old' },
     effective: { enabled: false }, quarantined: ['retired'],
     lastModel: 'previous', lastStatus: 'completed', interpretation: 'downgraded',
-  }));
+  });
   const [enabled, tier, retired] = data.options;
   assert.equal(enabled.explicit, false);
   assert.equal(enabled.defaultValue, true);
@@ -205,7 +245,7 @@ test('worker history follows nested directory changes independently of parent an
   assert.equal(jobs[0].model, 'fallback');
   const history = new ChildHistory();
   const items = [];
-  const source = { subagentHistory: async (_, offset) => JSON.stringify(items.slice(offset)) };
+  const source = { subagentHistory: async (_, offset) => items.slice(offset) };
   for (const [type, path, cwd] of [['pushd', '/worktree', '/worktree'], ['pushd', '/worktree/src', '/worktree/src'],
     ['popd', null, '/worktree'], ['popd', null, undefined]]) {
     items.push({ type: 'state_update', delta: { type, path } });
@@ -214,55 +254,55 @@ test('worker history follows nested directory changes independently of parent an
   }
 });
 
-test('job projection skips malformed records and retains valid archived workers', () => {
+test('job projection isolates malformed records and retains valid archived workers', () => {
   const jobs = projectJobs([null, { handle: 'bad', kind: 'shell', status: null },
     { handle: 'shell', kind: 'shell', status: { status: 'running', exit_code: '0' }, current_tool: 'invalid' }],
   [null, { type: 'subagent_spawn_v2', handle: 'worker', launch: { cwd: '/work' } },
     { type: 'subagent_complete', handle: 'worker', result_summary: 'done' }]);
-  assert.deepEqual(jobs.map(job => [job.handle, job.status, job.location, job.progress, job.exitCode]),
+  assert.equal(jobs.filter(job => job.unavailable).length, 2);
+  assert.deepEqual(jobs.filter(job => !job.unavailable).map(job => [job.handle, job.status, job.location, job.progress, job.exitCode]),
     [['shell', 'running', undefined, undefined, undefined], ['worker', 'history', '/work', 'done', undefined]]);
 });
 
-test('prompt image packets validate every path and preserve special keys', () => {
-  assert.equal(parseHostMessage({ type: 'promptImages', images: { id: ['ok', 1] } }), null);
-  const images = JSON.parse('{"__proto__":["image.png"],"other":[]}');
-  assert.deepEqual(parseHostMessage({ type: 'promptImages', images }).images, images);
-});
-
-test('snapshot packets validate nested session data and transcript entries', () => {
+test('new or broken daemon rows keep their place without hiding siblings or leaking private data', t => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
   const session = sessionFromNative({
-    sync: {}, state: { flags: [], todos: [] }, history: [], turnInFlight: false,
+    sync: {}, turnInFlight: false,
+    state: {
+      flags: [null, { path: 'a', mode: 'included' }, { path: 'a', mode: 'referenced' }],
+      todos: [{ id: 1, title: 'ok', status: 'pending' }, { id: 2, title: 'private', status: 'future' }],
+      conversation_updates: [{ text: 'ready' }, null],
+    },
+    history: [
+      { type: 'user', content: 'before' }, { type: 'future_message', token: 'private' },
+      { type: 'assistant', blocks: [{ type: 'text', text: 'first' }, null,
+        { type: 'future_block', payload: 'private' }, { type: 'text', text: 'last' }] },
+      { type: 'system_reminder', body: 'private' }, { type: 'local_command', command: 'private' },
+      { type: 'assistant', harness_generated: true, blocks: [{ type: 'text', text: 'private' }] },
+    ],
   }, { id: 'session', projectPath: '/work' });
-  const tool = { id: 'edit', kind: 'tool', title: 'Edit', status: 'Completed',
-    input: [{ label: 'path', value: 'a' }], locations: [{ path: 'a', line: 1 }],
-    diff: { files: [{ path: 'a', lines: [{ kind: 'added', text: 'hello', newLine: 1 }] }] } };
-  const packet = { type: 'snapshot', session: { ...session, messages: [tool] }, sequence: 1 };
-  assert.deepEqual(parseHostMessage(packet).session, packet.session);
-  for (const invalid of [
-    { ...session, referenceModels: [{ label: 'x', levels: [1] }] },
-    { ...session, queue: { revision: '1', canWithdraw: true, items: [{ id: 'a', preview: 'x', images: '1' }] } },
-    { ...session, usage: { used: 2, limit: 5, estimated: 'yes' } },
-    { ...session, messages: [{ ...tool, input: [null] }] },
-    { ...session, messages: [{ ...tool, diff: { files: [{ path: 'a', lines: [{ kind: 'added', text: 1 }] }] } }] },
-    { ...session, messages: [{ kind: 'user', id: 'a', text: 'x', rewind: { itemId: 4 } }] },
-  ]) assert.equal(parseHostMessage({ type: 'snapshot', session: invalid }), null);
+  assert.deepEqual(session.messages.map(row => row.kind === 'notice' ? row.kind : row.text),
+    ['before', 'notice', 'first', 'notice', 'notice', 'last']);
+  assert.equal(new Set(session.messages.map(row => row.id)).size, session.messages.length);
+  assert.deepEqual(session.todos.map(todo => todo.title), ['ok']);
+  assert.deepEqual(session.flags.map(flag => flag.path), ['a']);
+  assert.equal(session.updates[0].text, 'ready');
+  assert.equal(session.unavailable.length, 4);
+  assert.match(JSON.stringify(warnings), /future_block/);
+  assert.doesNotMatch(JSON.stringify([session, warnings]), /private/);
 });
 
-test('activity packets validate jobs, focus and detailed changes', () => {
-  const tool = { kind: 'tool', id: 'edit', title: 'Edit', status: 'Completed', input: [], locations: [] };
-  const activity = { jobs: [{ handle: 'job', kind: 'subagent', status: 'running', title: 'worker',
-    edits: { added: 1, removed: 0 } }], selectedHandle: 'job', focus: { kind: 'child', handle: 'worker' },
-    detail: { state: 'transcript', handle: 'job', messages: [tool], earlierEdit: tool,
-      changes: { tool: { files: [{ path: '/work/a', added: 1, removed: 0,
-        previews: [{ path: '/work/a', lines: [{ kind: 'added', text: 'hello' }] }] }] } } } };
-  assert.deepEqual(parseHostMessage({ type: 'activity', activity }).activity, activity);
-  for (const invalid of [
-    { ...activity, jobs: [{ ...activity.jobs[0], edits: { added: '1', removed: 0 } }] },
-    { ...activity, focus: { kind: 'child' } },
-    { ...activity, detail: { ...activity.detail, messages: [{ ...tool, status: 'Unknown' }] } },
-    { ...activity, detail: { ...activity.detail, changes: { tool: { files: [null] } } } },
-    { ...activity, detail: { state: 'output', handle: 'job', stdout: 1 } },
-  ]) assert.equal(parseHostMessage({ type: 'activity', activity: invalid }), null);
+test('an unreadable newest queue entry cannot expose an older one for withdrawal', () => {
+  const events = new QueueEvents();
+  events.observe({ type: 'pending_turn_input_queued', item_id: 'first' });
+  const { queue } = sessionFromNative({
+    sync: { turn: { phase: 'running' }, actions: { can_dequeue_newest: true },
+      queue: { revision: '3', items: [{ queue_item_id: 'first', content_preview: 'visible', image_count: 0 }, null] } },
+    state: {}, turnInFlight: true, history: [],
+  }, { id: 's', projectPath: '/work' }, undefined, events);
+  assert.equal(queue.items[0].preview, 'visible');
+  assert.equal(queue.canWithdraw, false);
 });
 
 test('status and flags stay outside the transcript, and capability grants are distinct from tool permissions', () => {
@@ -293,6 +333,30 @@ test('status and flags stay outside the transcript, and capability grants are di
   assert.equal(pending.decisions[0].interrogative_type, 'capability');
   assert.equal(pending.needsTui, false);
   assert.equal(view.promptId, 'current');
+});
+
+test('completed turns reuse rendered rows while the active tool and cross-turn context match full replay', () => {
+  const history = [
+    { type: 'user', content: 'Review notes:\n\nComment c_0123456789abcdef: original' },
+    { type: 'state_update', delta: { type: 'pushd', path: '/work' } },
+    { type: 'model_switch', from_model: 'first', to_model: 'next' },
+    { type: 'subagent_spawn', handle: 'child' },
+    { type: 'image_reference', prompt_id: 'p' },
+    { type: 'assistant', blocks: [{ type: 'text', text: 'Ready' }] },
+    { type: 'turn_outcome_v1', outcome: 'completed', prompt_id: 'p', ended_at: 'now' },
+    { type: 'user', content: 'Review notes:\n\nReply to comment c_0123456789abcdef:\nagain' },
+    { type: 'assistant', blocks: [{ type: 'tool_use', name: 'shell_exec', id: 's', input: { command: 'echo hi > file' } }] },
+  ];
+  const first = projectTranscript(history);
+  assert.equal(first.checkpoint.turn.offset, 6);
+  history.push({ type: 'tool_result', call_id: 's', content: 'exit_code=0\nstdout:\n\nstderr:\n' });
+  const next = projectTranscript(history.slice(6), undefined, first.checkpoint);
+  assert.deepEqual(next.messages, transcript(history));
+  assert.equal(next.messages[0], first.messages[0]);
+  assert.equal(next.messages.at(-1).cwd, '/work');
+  assert.equal(next.messages.at(-2).replyTo.quote, 'original');
+  assert.equal(first.messages.at(-1).status, 'Running');
+  assert.deepEqual(next.references, history.slice(3, 5));
 });
 
 test('replies before and after a model switch retain the model that wrote them', () => {
@@ -390,7 +454,7 @@ test('unknown and malformed requests stay with the terminal', () => {
 });
 
 test('a stale read cannot resurrect an answered request or cause a second submission', async () => {
-  const items = JSON.stringify([{ interrogative_type: 'permission', interrogative_id: 'p', question: 'Write?' }]);
+  const items = [{ interrogative_type: 'permission', interrogative_id: 'p', question: 'Write?' }];
   const stale = Promise.withResolvers();
   const answer = Promise.withResolvers();
   let reads = 0;

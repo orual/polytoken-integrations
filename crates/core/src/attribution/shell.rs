@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 mod paths;
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ShellWrite {
     pub path: String,
     pub additions: Vec<String>,

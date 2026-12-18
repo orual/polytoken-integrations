@@ -37,8 +37,8 @@ test('diagnostics allowlist environment details and counts, even with a disconne
   const snapshot = { status: 'idle', id: 'private', projectPath: '/private', model: 'private',
     messages: [{ text: 'private' }], queue: { items: [{ preview: 'private' }] }, notificationCount: 0 };
   const session = {
-    inspect: async () => '{"version":"0.10.3"}',
-    diagnostics: async () => JSON.stringify({ providers: { private: 2 }, notices: [{ message: 'private' }],
+    inspect: async () => ({ version: '0.10.3' }),
+    diagnostics: async () => ({ providers: { private: 2 }, notices: [{ message: 'private' }],
       servers: [{ server_name: 'private', status: 'connected' }] }),
   };
   const summary = await feedback.diagnosticSummary(session, snapshot);

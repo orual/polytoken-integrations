@@ -3,7 +3,7 @@
 
   let { source, language }: { source: string; language: string } = $props();
   let active = $state(false);
-  let ranges = $state<HighlightRange[]>([]);
+  let ranges = $state.raw<HighlightRange[]>([]);
   $effect(() => {
     ranges = [];
     if (active) return requestHighlight(language, source, result => { ranges = result; });

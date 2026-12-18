@@ -4,10 +4,11 @@
   import { ansiRuns } from "./ansi";
   import { disclosure } from "./disclosure";
 
-  let { run, stdout, stderr, collapsed = false, folds = new Map<string, boolean>(), follow = () => {} }: {
+  let { run, stdout, stderr, collapsed = false, searching = false, folds = new Map<string, boolean>(), follow = () => {} }: {
     run?: ShellEntry;
     folds?: Map<string, boolean>;
     collapsed?: boolean;
+    searching?: boolean;
     stdout?: string;
     stderr?: string;
     follow?: (node: HTMLElement) => void | { destroy: () => void };
@@ -33,7 +34,7 @@
 {/snippet}
 
 {#if run}
-  <details class="terminal" data-edit-call={run.editCallId} use:disclosure={{ id: run.id, folds, preferred: !collapsed }}>
+  <details class="terminal code-frame" data-edit-call={run.editCallId} use:disclosure={{ id: run.id, folds, preferred: !collapsed }}>
     <summary title={run.command}>
       <span class="command"><Highlight language="bash" source={run.command} /></span>
       <span class="meta">
@@ -47,28 +48,27 @@
         <span class="chevron" aria-hidden="true">›</span>
       </span>
     </summary>
-    <div class="viewport">
-      {@render streams()}
-      {#if run.details}
-        <details class="metadata">
-          <summary>Details<span class="chevron" aria-hidden="true">›</span></summary>
-          <pre>{run.details}</pre>
-        </details>
-      {/if}
-    </div>
+    {#if searching || (folds.get(run.id) ?? !collapsed)}
+      <div class="viewport">
+        {@render streams()}
+        {#if run.details}
+          <details class="metadata">
+            <summary>Details<span class="chevron" aria-hidden="true">›</span></summary>
+            <pre>{run.details}</pre>
+          </details>
+        {/if}
+      </div>
+    {/if}
   </details>
 {:else}
-  <div class="terminal viewport job-output" use:follow>{@render streams()}</div>
+  <div class="terminal code-frame viewport job-output" use:follow>{@render streams()}</div>
 {/if}
 
 <style>
   .terminal {
     min-width: 0;
     margin: 5px 0 5px 24px;
-    border: 1px solid var(--vscode-panel-border, #8884);
-    border-radius: 5px;
-    background: var(--vscode-terminal-background, var(--vscode-textCodeBlock-background, var(--vscode-editor-background, #1e1e1e)));
-    color: var(--vscode-terminal-foreground, var(--vscode-foreground));
+    color: var(--vscode-foreground);
     font: 12px/1.1 var(--vscode-editor-font-family, monospace);
   }
   .viewport { max-height: 35vh; overflow: auto; overscroll-behavior-x: contain; }

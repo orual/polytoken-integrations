@@ -1,4 +1,6 @@
-export type HighlightRange = { start: number; end: number; kind: string };
+import type { Span as HighlightRange } from "../native";
+import type { HostMessage } from "../src/protocol";
+export type { HighlightRange };
 export type HighlightRequest = { type: "highlight"; id: number; language: string; source: string };
 
 type Entry = {
@@ -27,7 +29,7 @@ export function requestHighlight(language: string, source: string, listener: (ra
     listener([]);
     return () => {};
   }
-  const key = JSON.stringify([language, source]);
+  const key = `${language.length}:${language}${source}`;
   let entry = entries.get(key);
   if (entry) {
     entries.delete(key);
@@ -53,36 +55,32 @@ export function requestHighlight(language: string, source: string, listener: (ra
   return () => { entry.listeners.delete(listener); };
 }
 
-export function receiveHighlightResult(value: unknown): boolean {
-  if (!value || typeof value !== "object" || !("type" in value) || value.type !== "highlightResult") return false;
-  if (!("id" in value) || typeof value.id !== "number" || !("ranges" in value) || !Array.isArray(value.ranges)) return true;
+export function receiveHighlightResult(value: Extract<HostMessage, { type: "highlightResult" }>) {
   const entry = pending.get(value.id);
-  if (!entry) return true;
+  if (!entry) return;
   pending.delete(value.id);
-  const ranges: HighlightRange[] = [];
-  let end = 0;
-  for (const range of value.ranges) {
-    if (!range || typeof range !== "object" || !Number.isSafeInteger(range.start) ||
-        !Number.isSafeInteger(range.end) || range.start < end || range.end <= range.start || range.end > entry.sourceLength ||
-        typeof range.kind !== "string") {
-      ranges.length = 0;
-      break;
-    }
-    ranges.push({ start: range.start, end: range.end, kind: range.kind });
-    end = range.end;
-  }
+  const ranges = value.ranges.every((range, i) => range.start >= (value.ranges[i - 1]?.end ?? 0) &&
+    range.end > range.start && range.end <= entry.sourceLength) ? value.ranges : [];
   entry.ranges = ranges;
   for (const listener of entry.listeners) listener(ranges);
   entry.listeners.clear();
-  return true;
 }
 
 export function segments(source: string, ranges: HighlightRange[], offset = 0): { text: string; kind: string }[] {
   const result: { text: string; kind: string }[] = [];
   const end = offset + source.length;
   let position = offset;
-  for (const range of ranges) {
-    if (range.end <= offset) continue;
+  // Diff rows share a sorted list of non-overlapping UTF-16 ranges.
+  // A token can start on an earlier line and still cover this one.
+  let first = 0;
+  let limit = ranges.length;
+  while (first < limit) {
+    const mid = Math.floor((first + limit) / 2);
+    if (ranges[mid].end <= offset) first = mid + 1;
+    else limit = mid;
+  }
+  for (let i = first; i < ranges.length; i++) {
+    const range = ranges[i];
     if (range.start >= end) break;
     const start = Math.max(position, range.start);
     if (start > position) result.push({ text: source.slice(position - offset, start - offset), kind: "" });
@@ -94,13 +92,23 @@ export function segments(source: string, ranges: HighlightRange[], offset = 0): 
   return result;
 }
 
+const onVisible = new WeakMap<Element, () => void>();
+let observer: IntersectionObserver | undefined;
+
 export function visible(node: HTMLElement, callback: () => void) {
-  const observer = new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting)) {
-      observer.disconnect();
-      callback();
+  observer ??= new IntersectionObserver((entries, current) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      current.unobserve(entry.target);
+      const run = onVisible.get(entry.target);
+      onVisible.delete(entry.target);
+      run?.();
     }
   }, { rootMargin: "200px" });
+  onVisible.set(node, callback);
   observer.observe(node);
-  return { destroy: () => observer.disconnect() };
+  return { destroy() {
+    observer?.unobserve(node);
+    onVisible.delete(node);
+  } };
 }
