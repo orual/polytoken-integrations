@@ -1,6 +1,6 @@
 # Polytoken integrations
 
-Editor integrations, Nix Home Manager modules, and companion tools for [Polytoken](https://polytoken.dev). If you are new to Polytoken, it is an LLM agent harness. Start with the [Polytoken documentation](https://docs.polytoken.dev) and install the `polytoken` CLI before setting up any of the integrations below.
+Editor integrations, Nix Home Manager modules, and companion tools for [Polytoken](https://polytoken.dev). If you are new to Polytoken, it is an LLM agent harness. Start with the [Polytoken documentation](https://docs.polytoken.dev) and install the `polytoken` CLI before setting up any of the integrations below. The Home Manager module will install it if it's not there, but you will generally need to set up a provider at least somewhat manually (barring fully nix-integrated secrets setups).
 
 Supports Linux (x86-64, ARM64) and Apple Silicon macOS. All integrations talk to the `polytoken` CLI and daemon on your workspace host; none bundle Polytoken or its configuration.
 
