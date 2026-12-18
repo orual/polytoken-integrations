@@ -179,6 +179,7 @@ export type WebviewMessage =
   | { type: "searchFiles"; query: string }
   | { type: "rewind"; messageId: string; revision: string }
   | { type: "sendNotes" }
+  | { type: "commentResponse"; id: string; quote: string; comment: string }
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
   | { type: "ready" }

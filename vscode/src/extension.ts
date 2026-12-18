@@ -20,8 +20,9 @@ export function activate(context: vscode.ExtensionContext) {
   const panels = new Map<string, { panel: vscode.WebviewPanel; conversation: Conversation }>();
   const anchors: CommentAnchors = new CommentAnchors(join(context.globalStorageUri.fsPath, "attribution.sqlite"),
     (uri, range) => plans.createThread(uri, range));
-  const review = new ReviewQueue(path => sessions.destination(path), deliver, async target =>
-    await panels.get(target.sessionId)?.conversation.supportsCommentReplies() ?? false, anchors);
+  const review: ReviewQueue = new ReviewQueue(path => sessions.destination(path), deliver, async target =>
+    await panels.get(target.sessionId)?.conversation.supportsCommentReplies() ?? false, anchors,
+    async (session, id, quote) => (await open(session))?.revealResponse(id, quote));
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
   const plans = new Plans(review);

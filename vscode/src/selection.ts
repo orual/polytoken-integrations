@@ -27,13 +27,16 @@ export function excerpt(document: TextDocument, selection: Range, projectPath?: 
 export function quotedExcerpt(part: Excerpt) {
   const range = `${part.startLine}:${part.startColumn}–${part.endLine}:${part.endColumn}`;
   const label = `${part.path}:${range}${part.dirty ? " (unsaved editor contents)" : ""}`;
+  return quotedText(label, part.text, part.language);
+}
+
+export function quotedText(label: string, text: string, language = "") {
   let fence = "```";
-  for (const match of part.text.matchAll(/`{3,}/g)) {
+  for (const match of text.matchAll(/`{3,}/g)) {
     if (match[0].length >= fence.length) fence = match[0] + "`";
   }
-  const language = /^[\w.+-]+$/.test(part.language) ? part.language : "";
-  const prefix = `${label}\n${fence}${language}\n`;
-  return { text: `${prefix}${part.text}${part.text.endsWith("\n") ? "" : "\n"}${fence}`, offset: prefix.length };
+  const prefix = `${label}\n${fence}${/^[\w.+-]+$/.test(language) ? language : ""}\n`;
+  return { text: `${prefix}${text}${text.endsWith("\n") ? "" : "\n"}${fence}`, offset: prefix.length };
 }
 
 export function formatExcerpt(part: Excerpt, comment?: string): string {

@@ -54,7 +54,7 @@ function source(title) {
   };
 }
 
-function panel(t, session) {
+function panel(t, session, review = {}) {
   const messages = [];
   const dir = mkdtempSync(join(tmpdir(), 'polytoken-tab-'));
   const draft = new Draft(dir, '/project', typeof session === 'string' ? session : session.id);
@@ -63,7 +63,7 @@ function panel(t, session) {
   const tab = { webview, visible: false, active: false, onDidChangeViewState: noop, reveal: noop };
   const conversation = new Conversation({}, tab,
     '/project', session, noop, { clear: noop, focus: async () => {} }, { onDidChangeNotes: noop },
-    { onDidChangeTreeData: noop, syncReplies: async () => {}, statusFor: () => ({ count: 0, submitting: false }) },
+    { onDidChangeTreeData: noop, syncReplies: async () => {}, statusFor: () => ({ count: 0, submitting: false }), ...review },
     { directory: noop, activity: { update: noop } }, draft);
   t.after(async () => {
     conversation.dispose();
@@ -72,6 +72,27 @@ function panel(t, session) {
   });
   return { messages, webview, conversation, draft, dir, tab };
 }
+
+test('response comments can only target an assistant message in the receiving tab', async t => {
+  const session = source('test');
+  session.snapshot = async () => JSON.stringify({
+    sync: {}, state: { flags: [], todos: [] }, turnInFlight: false,
+    history: [{ type: 'user', content: 'hello' },
+      { type: 'assistant', blocks: [{ type: 'text', text: 'Try **this** example' }] }],
+  });
+  const notes = [];
+  const { webview, messages, conversation } = panel(t, session, { addResponse: (...args) => notes.push(args) });
+  webview.receive({ type: 'ready' });
+  await tick();
+  const [user, assistant] = messages.find(m => m.type === 'snapshot').session.messages;
+  for (const id of [user.id, 'missing', assistant.id]) {
+    webview.receive({ type: 'commentResponse', id, quote: 'this example', comment: 'Why?', sessionId: 'other' });
+  }
+  await tick();
+  assert.deepEqual(notes, [[{ projectPath: '/project', sessionId: session.id }, assistant.id, 'this example', 'Why?']]);
+  conversation.revealResponse(assistant.id, 'this example');
+  assert.deepEqual(messages.at(-1), { type: 'revealMessage', id: assistant.id, query: 'this example' });
+});
 
 test('input notifications follow new pending requests, not refreshes or reconnects', async t => {
   const session = source('Review');

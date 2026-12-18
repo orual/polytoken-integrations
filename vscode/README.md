@@ -84,7 +84,11 @@ Your draft stays visible at the bottom while you scroll back through the convers
 
 **Rewind.** Hover over a prompt, compaction, context clear, facet switch, or question (or run `/rewind`) to rewind an idle session's history, todos, and flags. Unlike in some harnesses, **this won't undo changes.** This is why you use version control (the author is a particular fan of [Jujutsu VCS](https://jj-vcs.dev/)), work with agents in contained environments where possible, and make backups.
 
-## Reviewing code and plans
+## Reviewing responses, code, and plans
+
+Select text in an agent response, including a passage of formatted text or code, and click **Comment**. To comment on the whole response, hover over it and click the speech bubble. Write your note and choose **Add to review** (Ctrl+Enter or Cmd+Enter).
+
+Response notes join file notes under **Pending Review** in that session. Click a note to jump back to its source. **Send notes** previews the quotes and comments together before you send them. You don’t need the comment plugin for this.
 
 Select text in any editor and right-click **Send to Polytoken** (or press `Ctrl+K Ctrl+Alt+P` / `Cmd+K Cmd+Option+P`) to send it with instructions to a session. Under **More Polytoken Actions**, you can also:
 

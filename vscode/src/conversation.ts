@@ -53,7 +53,7 @@ export class Conversation {
   private snapshot?: SessionSnapshot;
   private published?: SessionSnapshot["messages"];
   private panelReady = false;
-  private searchTarget?: { hit: SearchHit; query: string } | { callId: string; worker?: string };
+  private searchTarget?: { hit: SearchHit; query: string } | { responseId: string; query: string } | { callId: string; worker?: string };
   private sequence = 0;
   private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
@@ -540,6 +540,12 @@ export class Conversation {
     if (this.published) this.revealTarget();
   }
 
+  revealResponse(responseId: string, quote: string) {
+    const query = quote.trim().split(/\r?\n/, 1)[0].slice(0, 160);
+    this.searchTarget = { responseId, query };
+    if (this.published) this.revealTarget();
+  }
+
   revealEdit(callId: string, worker?: string) {
     this.searchTarget = { callId, worker };
     if (this.published) this.revealTarget();
@@ -555,6 +561,7 @@ export class Conversation {
     }
     const query = "query" in target ? target.query : "";
     const row = "hit" in target ? matchingRow(this.snapshot.messages, target.hit, query) :
+      "responseId" in target ? this.snapshot.messages.find(message => message.kind === "assistant" && message.id === target.responseId) :
       this.snapshot.messages.find(message => message.kind === "tool" && message.editCallId === target.callId);
     if (row) this.send({ type: "revealMessage", id: row.id, query });
     else this.failed("The matching message is no longer in this transcript.");
@@ -1096,6 +1103,14 @@ export class Conversation {
         } finally {
           void this.reload().catch(error => this.failed(error));
         }
+        return;
+      }
+      case "commentResponse": {
+        if (this.closed || typeof message.quote !== "string" || typeof message.comment !== "string") return;
+        const row = this.snapshot?.messages.find(row => row.id === message.id && row.kind === "assistant");
+        if (!row) throw new Error("That response is no longer in this conversation.");
+        this.review.addResponse({ projectPath: this.projectPath, sessionId: this.sessionId },
+          row.id, message.quote, message.comment);
         return;
       }
       case "sendNotes":

@@ -10,7 +10,7 @@ comments on responses, diffs, plans, and files into one review.
   new output only if the reader was already at the bottom.
 - [x] Remember which thoughts, tool calls, and edits the reader expanded or
   collapsed, including manual overrides of automatic folding.
-- [ ] Comment on any text selection in an assistant response. Include the
+- [x] Comment on any text selection in an assistant response. Include the
   selected passage when sending the review.
 - [ ] Comment on inline diffs, including deleted lines. Preserve which side
   of the diff the reviewer selected.

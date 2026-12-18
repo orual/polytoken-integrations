@@ -9,9 +9,11 @@
   import Diff from "./Diff.svelte";
   import Terminal from "./Terminal.svelte";
   import UserAvatar from "./UserAvatar.svelte";
+  import ResponseComment from "./ResponseComment.svelte";
 
   let { messages, streaming, openFile, githubId, model, models, rewind, copy, transcriptSettings, promptImages,
-    previews, previewAttachment, openAttachment, searching = false, folds = new SvelteMap<string, boolean>() }: {
+    previews, previewAttachment, openAttachment, comment, searching = false, folds = new SvelteMap<string, boolean>() }: {
+    comment?: (id: string, quote: string, comment: string) => void;
     folds?: Map<string, boolean>;
     searching?: boolean;
     previews?: Record<string, string>;
@@ -50,6 +52,8 @@
   });
   const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   let viewer: HTMLDialogElement;
+  let transcript = $state<HTMLElement>();
+  let review = $state<ResponseComment>();
   let selected = $state<{ src: string; name: string }>();
   function showImage(src: string, name: string) {
     selected = { src, name };
@@ -113,7 +117,7 @@
   {/if}
 {/snippet}
 
-<div class="messages" aria-label="Transcript">
+<div class="messages" bind:this={transcript} aria-label="Transcript">
   {#each messages as message, index (message.id)}
     {@const timestamp = message.timestamp && Number.isFinite(Date.parse(message.timestamp))
       ? clock.format(Date.parse(message.timestamp)) : undefined}
@@ -195,7 +199,8 @@
       {/if}
     {:else}
       {@const text = message.staged?.caption ?? message.text}
-      <article class="message" data-message-id={message.id} class:user={message.kind === "user"} aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
+      <article class="message" data-message-id={message.id} data-response={message.kind === "assistant" ? "" : undefined}
+        class:user={message.kind === "user"} aria-label={message.kind === "user" ? "Your message" : "Agent response"} title={timestamp}>
         {#if message.kind === "user"}
           <UserAvatar {githubId} />
           {@const images = message.promptId ? promptImages?.[message.promptId] : undefined}
@@ -242,6 +247,14 @@
             </svg>
           </button>
         {/if}
+        {#if comment && message.kind === "assistant" && text}
+          <button class="comment" title="Comment on response" aria-label="Comment on response"
+            onmousedown={event => event.preventDefault()} onclick={() => review?.open(message.id, text)}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 2h12v9H8l-4 3v-3H2zM5 5h6M5 8h4" />
+            </svg>
+          </button>
+        {/if}
         {@render rewindButton(message)}
       </article>
     {/if}
@@ -257,6 +270,10 @@
     {/if}
   {/each}
 </div>
+
+{#if comment && transcript}
+  <ResponseComment bind:this={review} {transcript} add={comment} />
+{/if}
 
 <style>
   .diagnostic { margin: 5px 0 5px 24px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--vscode-descriptionForeground, #aaa); }
@@ -311,10 +328,10 @@
   dialog img { display: block; max-width: 90vw; max-height: 90vh; }
   .close { position: absolute; right: 5px; top: 5px; background: #000b; color: white; font-size: 18px; }
   :is(.message, .notice, summary):has(> :is(.copy, .rewind)) { position: relative; padding-right: 26px; }
-  .message:has(> .copy + .rewind) { padding-right: 48px; }
-  .message:has(> .rewind) > .copy { right: 22px; }
+  .message:has(> .copy + :is(.rewind, .comment)) { padding-right: 48px; }
+  .message:has(> :is(.rewind, .comment)) > .copy { right: 22px; }
   :is(.notice, summary) > .rewind { top: calc(50% - 11px); }
-  .rewind, .copy { display: grid; place-items: center; position: absolute; top: 7px; right: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground, #aaa); opacity: 0; }
-  :is(.message, .notice, summary):hover > :is(.copy, .rewind), :is(.copy, .rewind):focus-visible { opacity: 1; }
-  :is(.copy, .rewind):hover { background: var(--vscode-toolbar-hoverBackground, #5555); color: var(--vscode-foreground); }
+  .rewind, .copy, .comment { display: grid; place-items: center; position: absolute; top: 7px; right: 0; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-descriptionForeground, #aaa); opacity: 0; }
+  :is(.message, .notice, summary):hover > :is(.copy, .rewind, .comment), :is(.copy, .rewind, .comment):focus-visible { opacity: 1; }
+  :is(.copy, .rewind, .comment):hover { background: var(--vscode-toolbar-hoverBackground, #5555); color: var(--vscode-foreground); }
 </style>

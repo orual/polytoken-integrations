@@ -122,6 +122,43 @@ test('cross-project batch confirms the exact payload and destination before one 
   queue.dispose();
 });
 
+test('response notes stay with the originating session and join file notes in one preview', async () => {
+  const deliveries = [], jumps = [];
+  const queue = new ReviewQueue(async () => assert.fail('must not redirect a response'),
+    async (...args) => { deliveries.push(args); return true; }, undefined, undefined,
+    async (...args) => jumps.push(args));
+  const other = { ...target, sessionId: 'other' };
+  const quote = 'a formatted selection\n```sh\nls\n```';
+  queue.focus(target);
+  queue.addResponse(target, 'row:1', quote, 'Why this?\nWhat about hidden files?');
+  queue.add(thread('a.ts'), excerpt('a.ts', '/one'), 'fix this');
+  queue.addResponse(other, 'row:1', 'different reply', 'not for this session');
+  const [note] = queue.getChildren(target);
+  const item = queue.getTreeItem(note);
+  await commands.get(item.command.command)(...item.command.arguments);
+  assert.deepEqual(jumps, [[target, 'row:1', quote]]);
+  assert.equal(queue.statusFor(target).count, 2);
+  confirm = async () => undefined;
+  await queue.submit();
+  assert.equal(queue.statusFor(target).count, 2);
+  assert.equal(deliveries.length, 0);
+  let preview;
+  confirm = async (_, options, action) => { preview = options.detail; return action; };
+  await queue.submit();
+  assert.equal(deliveries.length, 1);
+  const [[session, payload]] = deliveries;
+  assert.deepEqual(session, target);
+  assert.ok(preview.endsWith(payload));
+  assert.ok(payload.includes('````\n' + quote + '\n````\n\nWhy this?\nWhat about hidden files?'));
+  assert.ok(payload.includes('fix this'));
+  assert.ok(!payload.includes('different reply'));
+  assert.equal(queue.statusFor(target).count, 0);
+  assert.equal(queue.statusFor(other).count, 1);
+  await commands.get('polytoken.removeFileNote')(queue.getChildren(other)[0]);
+  assert.equal(queue.status.count, 0);
+  queue.dispose();
+});
+
 test('cancellation and delivery errors retain notes for retry', async () => {
   let hint, calls = 0;
   const queue = new ReviewQueue(async root => { hint = root; return target; }, async () => {
@@ -175,11 +212,13 @@ test('comment plugin links successful replies to the submitted selection across 
   }, async () => true);
   const a = thread('/one/a.ts'), b = thread('/one/b.ts');
   queue.add(a, excerpt('a.ts', '/one'), 'First question');
+  queue.addResponse(target, 'response', 'Earlier reply', 'Why this reply?');
   queue.add(b, excerpt('b.ts', '/one'), 'Second question');
   confirm = async (_, options, action) => action;
   await queue.submit(target);
   assert.equal(queue.status.count, 0);
-  const [first, second] = payload.match(/c_[0-9a-f]{16}/g);
+  const [first, response, second] = payload.match(/c_[0-9a-f]{16}/g);
+  assert.ok(payload.includes(`Comment ${response}: Why this reply?`));
   assert.notEqual(first, second);
   const user = { type: 'user', content: payload };
   const call = { type: 'assistant', blocks: [{ type: 'tool_use', id: 'call', name: 'plugin__comment__reply',

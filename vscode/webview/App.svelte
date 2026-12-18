@@ -583,6 +583,7 @@
             <Transcript messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
               copy={text => vscode.postMessage({ type: "copyMessage", text })}
+              comment={(id, quote, comment) => vscode.postMessage({ type: "commentResponse", id, quote, comment })}
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
@@ -737,7 +738,7 @@
         {/if}
         {#if fileNotes.count}
           <button class="terminal-button send-notes" disabled={!session || session.status === "disconnected" || fileNotes.submitting}
-            title="Preview pending file notes and send them to this conversation"
+            title="Preview pending notes and send them to this conversation"
             onclick={() => vscode.postMessage({ type: "sendNotes" })}>Send notes ({fileNotes.count})</button>
         {/if}
       </div>
