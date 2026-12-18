@@ -87,7 +87,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       default = pkgs.mkShell {
-        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite];
+        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite nodejs prefetch-npm-deps];
       };
     });
   };

@@ -265,6 +265,7 @@
   },
   "napi": { "binaryName": "polytoken" },
   "scripts": {
+    "bump": "node bump-version.mjs",
     "release-notes": "node release-notes.mjs",
     "native": "napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
     "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",

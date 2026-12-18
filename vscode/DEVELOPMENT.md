@@ -63,8 +63,8 @@ The Linux build uses Rocky Linux 8 (glibc 2.28). The Alpine build links against 
 
 Before cutting a new release:
 
-1. Set the same version in `vscode/package.json`, `vscode/package-lock.json`, `plugins/comment/polytoken.plugin.json`, and `[workspace.package]` in the root `Cargo.toml`. Run `cargo check --workspace` to update `Cargo.lock`.
-2. Update the `fetchNpmDeps` hash in `vscode/default.nix` with `prefetch-npm-deps vscode/package-lock.json`.
+1. From the repository root, run `nix develop -c npm --prefix vscode run bump -- patch` to increment the patch version, or replace `patch` with an exact version such as `0.2.0`. The script updates the extension, comment plugin, Cargo workspace, both lockfiles, and the Nix dependency hash.
+2. Review the changes with `git diff`. The script doesn’t commit or tag anything.
 3. Add highlights at the top of [CHANGELOG.md](CHANGELOG.md) under an exact version heading such as `## 0.1.5`. Write freeform Markdown, including `###` subheadings for migration instructions or examples. VS Code displays this file on the extension’s Changelog tab.
 4. Fetch the release tags with `git fetch origin --tags`. From `vscode/`, preview the GitHub draft with `npm run --silent release-notes`. The preview reads the local changelog and committed Git history.
 5. Run the workflow on `main` and check **Create a draft GitHub Release** to bundle all five VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` under tag `vscode-v<version>`.
