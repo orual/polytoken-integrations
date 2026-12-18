@@ -1,13 +1,15 @@
 <script lang="ts">
   import type { ReviewComment, DiscussionAction, TranscriptEntry } from "../src/protocol";
-  import UserAvatar from "./UserAvatar.svelte";
   import Markdown from "./Markdown.svelte";
+  import UserAvatar from "./UserAvatar.svelte";
 
-  let { note, githubId, submitting, save, replies = [], discuss }: {
+  let { note, githubId, agentAvatar, model, submitting, save, replies = [], discuss }: {
     note: ReviewComment;
+    githubId?: string;
+    agentAvatar: import("svelte").Snippet<[string?]>;
+    model?: string;
     replies?: Extract<TranscriptEntry, { kind: "user" | "assistant" }>[];
     discuss?: (action: DiscussionAction) => void;
-    githubId?: string;
     submitting?: boolean;
     save: (value: string | null) => void;
   } = $props();
@@ -119,7 +121,6 @@
 
 <aside class:diff={!!note.source.diff} class:editing use:mark data-discussion={note.discussion ? note.key : undefined}
   aria-label={note.discussion ? "Discussion" : "Pending review comment"}>
-  <UserAvatar {githubId} />
   <div class="content">
     {#if !marked && !note.source.diff}
       <div class="reference">{note.source.passage ? note.source.quote : "Whole response"}</div>
@@ -130,23 +131,33 @@
       </button>
     {/if}
     {#if !collapsed && (!editing || note.discussion)}
-      <div class="body">{note.comment}</div>
+      <div class="entry">
+        <UserAvatar {githubId} />
+        <div class="body"><span class="sr-only">You: </span>{note.comment}</div>
+      </div>
       {#each replies as reply (reply.id)}
-        <div class="reply">
-          <strong>{reply.kind === "user" ? "You" : reply.model || "Polytoken"}</strong>
-          {#if reply.kind === "user"}<div class="body">{reply.text}</div>
-          {:else}<Markdown text={reply.text} />{/if}
+        <div class="entry">
+          {#if reply.kind === "user"}
+            <UserAvatar {githubId} />
+            <div class="body"><span class="sr-only">You: </span>{reply.text}</div>
+          {:else}
+            {@render agentAvatar(reply.model ?? model)}
+            <div><span class="sr-only">{reply.model ?? model ?? "Polytoken"}: </span><Markdown text={reply.text} /></div>
+          {/if}
         </div>
       {/each}
     {/if}
     {#if editing}
-      <textarea use:focus bind:value={draft} rows="2" disabled={sending}
-        aria-label={note.discussion ? "Reply" : "Review note"} placeholder={note.discussion ? "Reply…" : "Leave a comment…"}
-        onkeydown={event => {
-          if (event.isComposing) return;
-          if (event.key === "Escape") { event.preventDefault(); cancel(); }
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
-        }}></textarea>
+      <div class="entry">
+        <UserAvatar {githubId} />
+        <textarea use:focus bind:value={draft} rows="2" disabled={sending}
+          aria-label={note.discussion ? "Reply" : "Review note"} placeholder={note.discussion ? "Reply…" : "Leave a comment…"}
+          onkeydown={event => {
+            if (event.isComposing) return;
+            if (event.key === "Escape") { event.preventDefault(); cancel(); }
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
+          }}></textarea>
+      </div>
       {#if note.discussion?.error}<div role="alert">{note.discussion.error}</div>{/if}
       <footer>
         <button disabled={sending} onclick={cancel}>Cancel</button>
@@ -189,15 +200,15 @@
     color: var(--review-ink); font: var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, system-ui);
     white-space: normal; overflow-wrap: anywhere;
   }
-  aside :global(.avatar.user) { color: var(--vscode-descriptionForeground, #aaa); }
   aside.diff { grid-column: 1 / -1; position: sticky; left: 0; width: min(600px, 100cqw); }
   aside.editing { color: var(--vscode-foreground, #ddd); }
   .content { flex: 1; min-width: 0; }
   .reference { font-size: 11px; opacity: .75; max-height: 5em; overflow: auto; margin-bottom: 4px; }
   .body { white-space: pre-wrap; }
-  .reply, .thread-actions, .reply + textarea, .body + textarea { margin-top: 6px; }
-  .reply strong, .thread-actions, button.resolved { color: var(--vscode-descriptionForeground, #aaa); font-size: 11px; }
-  .thread-actions { display: flex; gap: 10px; }
+  .entry { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; }
+  .entry + .entry, .thread-actions { margin-top: 6px; }
+  .thread-actions, button.resolved { color: var(--vscode-descriptionForeground, #aaa); font-size: 11px; }
+  .thread-actions { display: flex; gap: 10px; padding-left: 24px; }
   .thread-actions button, button.resolved { padding: 0; }
   .thread-actions button:hover, button.resolved:hover { color: var(--vscode-foreground, #ddd); text-decoration: underline; }
   [role="alert"] { color: var(--vscode-errorForeground, #f48771); }

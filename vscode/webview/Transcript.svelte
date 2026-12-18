@@ -47,7 +47,7 @@
       if (message.kind === "user") {
         previous = undefined;
       } else if (message.kind === "assistant" || message.kind === "text") {
-        if (previous === undefined || index - previous > 2) rows.add(index);
+        if (previous === undefined || index - previous > 2 || (message.kind === "assistant" && message.replyTo)) rows.add(index);
         previous = index;
       } else if (previous === undefined && (message.kind === "thought" ||
           message.kind === "tool" || (message.kind === "shell" && message.source === "Agent"))) {
@@ -108,7 +108,7 @@
   {#each byMessage.get(id) ?? [] as note (note.key)}
     {#if file === undefined ? !note.source.diff && (note.source.passage?.block ?? -1) === index :
         note.source.diff?.file === file && note.source.diff.index === index}
-      <ReviewCard {note} {githubId} {submitting} {discuss} replies={replies.get(note.key)} save={value => {
+      <ReviewCard {note} {githubId} {agentAvatar} {model} {submitting} {discuss} replies={replies.get(note.key)} save={value => {
         if (note.comment) updateComment?.(note.key, value);
         else {
           if (value) comment?.(note.source, value);
