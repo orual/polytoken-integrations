@@ -112,7 +112,11 @@ The **Activity** panel on the right-hand side of a Polytoken tab (hidden by defa
 
 Click any agent's directory path (or run **Polytoken: Follow Agent Directory**) to reveal it in Explorer.
 
-Click the colour icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to highlight lines edited by Polytoken sessions in the gutter, colour-coded by session. Place the cursor on a line or selection to see which session and subagent made the edit, attach it to the parent session's draft, or jump to the subagent tool call in **Activity**. The extension indexes the sessions you open on the workspace host and matches as exactly as possible at a line level, including retrospectively as best it can. It cannot track subsequent edits made elsewhere and currently requires that you open a session to index it.
+Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to colour-code the gutter by session. Hover over the code on a marked line to see the session title and ID, model, subagent, and edit time. Use **View edit** to jump to the tool call, **Comment** to add a pending review note, or **Discuss** to attach the code to the session’s draft. For subagent edits, comments and drafts go to the parent session.
+
+For context, jump to the preceding agent message or tool call in the same turn. For subagent edits, **Subagent prompt** takes you to the call that assigned the work. When the session is open, the hover can also show the assignment and link to the **Current plan**, which may have changed since the edit.
+
+The extension indexes the sessions you open on the workspace host and matches as exactly as possible at a line level, including retrospectively as best it can. It cannot track subsequent edits made elsewhere and currently requires that you open a session to index it.
 
 ## Persistence
 

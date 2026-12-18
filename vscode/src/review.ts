@@ -162,12 +162,12 @@ export class ReviewQueue implements vscode.Disposable {
     thread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
   }
 
-  add(thread: vscode.CommentThread, excerpt: Excerpt, comment: string, context?: string): void {
+  add(thread: vscode.CommentThread, excerpt: Excerpt, comment: string, context?: string, target?: SessionRef): void {
     if (this.disposed || !comment.trim()) return;
     this.describe(thread, comment);
     const prior = this.forThread(thread);
     if (prior) this.notes.delete(prior);
-    this.notes.add({ thread, uri: thread.uri, excerpt: { ...excerpt }, context, comment, session: prior?.session ?? this.active });
+    this.notes.add({ thread, uri: thread.uri, excerpt: { ...excerpt }, context, comment, session: target ?? prior?.session ?? this.active });
     this.changed();
   }
 

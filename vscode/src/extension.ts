@@ -39,7 +39,9 @@ export async function activate(context: vscode.ExtensionContext) {
   }
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
-  const attribution = new Attribution(context.globalStorageUri.fsPath, open);
+  const attribution = new Attribution(context.globalStorageUri.fsPath, open,
+    (document, range, target) => plans.annotate({ document, range, target }),
+    id => panels.get(id)?.conversation);
   const viewType = "polytoken.session";
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
   let shuttingDown = false;

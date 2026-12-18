@@ -420,6 +420,39 @@ test('attribution opens the matching edit after a new panel has replayed its his
   assert.equal(messages[reveal].id, messages[snapshot].session.messages[1].id);
   conversation.revealEdit('removed');
   assert.equal(messages.filter(message => message.type === 'revealMessage').length, 1);
+  conversation.revealEdit('second', undefined, true);
+  assert.equal(messages.at(-1).id, messages[snapshot].session.messages[0].id);
+});
+
+test('attribution links the preceding agent context and the exact worker assignment, never a prior turn', async t => {
+  const session = source('context');
+  const { webview, messages, conversation } = panel(t, session);
+  const history = [
+    { type: 'assistant', blocks: [{ type: 'text', text: 'Previous turn' }] },
+    { type: 'user', content: 'Original user prompt' },
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'first', name: 'file_write', input: {} }] },
+    { type: 'tool_result', call_id: 'first', write_target: '/project/a.ts',
+      content: { diff_preview: { new_path: 'a.ts', lines: [{ added: 'one' }], omitted_line_count: 0 } } },
+    { type: 'assistant', blocks: [{ type: 'text', text: 'Next step' },
+      { type: 'thinking', text: 'not context' }, { type: 'tool_use', id: 'next', name: 'file_write', input: {} }] },
+    { type: 'tool_result', call_id: 'next', write_target: '/project/a.ts',
+      content: { diff_preview: { new_path: 'a.ts', lines: [{ added: 'two' }], omitted_line_count: 0 } } },
+    ...['a', 'b'].flatMap(id => [
+      { type: 'assistant', blocks: [{ type: 'tool_use', id, name: 'subagent', input: { prompt: `Task ${id}` } }] },
+      { type: 'tool_result', call_id: id, content: { text: JSON.stringify({ handles: [`worker:${id}`] }) } },
+    ]),
+  ];
+  session.snapshot = async () => JSON.stringify({ history, sync: {}, state: { flags: [], todos: [], active_plan: 'Plan' }, turnInFlight: false });
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.equal(conversation.editContext('first').row, undefined);
+  assert.equal(conversation.editContext('next').row.text, 'Next step');
+  const info = conversation.editContext('edit', 'worker:b');
+  assert.equal(info.prompt, 'Task b');
+  assert.equal(info.plan, true);
+  assert.equal(conversation.editContext('edit', 'other').prompt, undefined);
+  conversation.revealEdit('edit', 'worker:b', true);
+  assert.equal(messages.at(-1).id, info.row.id);
 });
 
 test('one turn with multiple text/tool cycles leaves only the current thought streaming', async t => {

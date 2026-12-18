@@ -56,7 +56,7 @@ export class Conversation {
   private published?: SessionSnapshot["messages"];
   private panelReady = false;
   private reviewPreview?: { id: string; finish: (approved: boolean) => void };
-  private searchTarget?: { hit: SearchHit; query: string } | { source: TranscriptQuote } | { callId: string; worker?: string };
+  private searchTarget?: { hit: SearchHit; query: string } | { source: TranscriptQuote } | { callId: string; worker?: string; context?: boolean };
   private sequence = 0;
   private historyTotal?: number;
   private readonly diagnostics = new ThreadDiagnostics();
@@ -579,8 +579,28 @@ export class Conversation {
     return current?.quote === source.quote && isDeepStrictEqual(current?.diff, source.diff);
   }
 
-  revealEdit(callId: string, worker?: string) {
-    this.searchTarget = { callId, worker };
+  editContext(callId: string, worker?: string) {
+    const rows = this.snapshot?.messages;
+    if (!rows) return;
+    const plan = !!this.snapshot?.plan;
+    if (worker) {
+      const launch = rows.find(row => row.kind === "tool" && row.spawnHandles?.includes(worker));
+      const prompt = launch?.kind === "tool" ? launch.input.find(field => field.label === "prompt")?.value : undefined;
+      return { plan, row: launch, prompt };
+    }
+    const index = rows.findIndex(row => row.kind === "tool" && row.editCallId === callId);
+    for (let i = index - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.kind === "user" || row.kind === "compaction") break;
+      if (row.kind === "tool" || row.kind === "assistant" || (row.kind === "shell" && row.source === "Agent")) {
+        return { plan, row };
+      }
+    }
+    return { plan };
+  }
+
+  revealEdit(callId: string, worker?: string, context = false) {
+    this.searchTarget = { callId, worker, context };
     if (this.published) this.revealTarget();
   }
 
@@ -593,6 +613,11 @@ export class Conversation {
       const { id, quote, diff } = target.source;
       const query = quote.trim().split(/\r?\n/, 1)[0].slice(0, 160);
       return this.send({ type: "revealMessage", id, query, ...(diff && { diffRow: `${diff.file}:${diff.index}` }) });
+    }
+    if ("callId" in target && target.context) {
+      const row = this.editContext(target.callId, target.worker)?.row;
+      if (!row) return this.failed("No earlier agent context is available for this edit.");
+      return this.send({ type: "revealMessage", id: row.id, query: "" });
     }
     if ("worker" in target && target.worker) {
       this.monitor.revealEdit(target.worker, target.callId);
@@ -905,7 +930,7 @@ export class Conversation {
     }
   }
 
-  private async showPlan(requestId?: string) {
+  async showPlan(requestId?: string) {
     const text = requestId ? this.approvals.plan(requestId) : this.snapshot?.plan?.text;
     if (!text) throw new Error("No current plan is available.");
     const plan = this.snapshot?.plan;

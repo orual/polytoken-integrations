@@ -25,7 +25,9 @@ comments on responses, diffs, plans, and files into one review.
 ## Attribution
 
 - [ ] Index saved sessions in the background without opening tabs or starting daemons.
-- [ ] Show the originating prompt and an edit summary in attribution hovers.
+- [x] Show session IDs and edit metadata in one interactive hover on marked lines.
+- [x] Link to nearby agent context, subagent assignments, and the current plan.
+- [ ] Preview the tool call’s diff in the attribution hover when available.
 - [ ] Preserve attribution across partial edits and file renames when the
   match is unambiguous.
 - [ ] Jump between agent-authored edits and filter them by conversation or agent.

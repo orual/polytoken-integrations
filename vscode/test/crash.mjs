@@ -400,6 +400,7 @@ if (process.argv[2] === '--host') {
         monitor.refresh(snapshot.history);
         const { job, calls: workerCalls } = await deadline(indexed.promise, 'background worker edits');
         assert.equal(job.subagentHandle, 'critic:review');
+        assert.ok(tool('subagent').spawnHandles?.includes(job.subagentHandle));
         assert.equal(workerCalls[0].editCallId, 'worker_edit');
         assert.equal(workerCalls[0].diff.files[0].path, path.join(process.argv[4], 'nested', 'worker.txt'));
         assert.equal(workerCalls[0].diff.files[0].lines[0].text, 'worker line');

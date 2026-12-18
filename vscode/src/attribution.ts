@@ -19,6 +19,9 @@ interface Edit extends SessionRef {
 
 const command = "polytoken.showAttribution";
 const discuss = "polytoken.discussAttribution";
+const comment = "polytoken.commentAttribution";
+const context = "polytoken.attributionContext";
+const plan = "polytoken.attributionPlan";
 const enabled = () => vscode.workspace.getConfiguration("polytoken").get<boolean>("agentAttribution", true);
 const title = (edit: Edit) => (edit.title || edit.sessionId).replace(/\s+/g, " ");
 const label = (edit: Edit) => [title(edit).slice(0, 48), edit.worker].filter(Boolean).join(" · ");
@@ -85,13 +88,17 @@ export class Attribution implements vscode.Disposable {
   private editor?: vscode.TextEditor;
   private matches: Edit[] = [];
   private generation = 0;
+  private hoverId = 0;
+  private hoverRange?: vscode.Range;
   private timer?: NodeJS.Timeout;
   private writes = Promise.resolve();
   private readonly indexed = new Map<string, Map<string | undefined, string>>();
   private disposed = false;
 
   constructor(private readonly storage: string,
-    private readonly open: (target: SessionRef) => Promise<Pick<Conversation, "attach" | "revealEdit"> | undefined>) {
+    private readonly open: (target: SessionRef) => Promise<Pick<Conversation, "attach" | "revealEdit"> | undefined>,
+    private readonly annotate: (document: vscode.TextDocument, range: vscode.Range, target: SessionRef) => Promise<void>,
+    private readonly current: (sessionId: string) => Pick<Conversation, "editContext" | "showPlan"> | undefined) {
     this.db = join(storage, "attribution.sqlite");
     this.subscriptions = [
       vscode.commands.registerCommand("polytoken.toggleAttribution", () => {
@@ -117,8 +124,17 @@ export class Attribution implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("polytoken.agentAttribution")) this.refresh();
       }),
-      vscode.commands.registerCommand(command, () => this.show()),
-      vscode.commands.registerCommand(discuss, () => this.discuss()),
+      vscode.languages.registerHoverProvider([{ scheme: "file" }, { scheme: "vscode-remote" }], {
+        provideHover: (document, position) => this.hover(document, position.line),
+      }),
+      vscode.commands.registerCommand(command, (id?: number) => this.show(this.range(id))),
+      vscode.commands.registerCommand(discuss, (id?: number) => this.discuss(this.range(id))),
+      vscode.commands.registerCommand(comment, (id: number) => this.discuss(this.range(id), true)),
+      vscode.commands.registerCommand(context, (id: number) => this.show(this.range(id), true)),
+      vscode.commands.registerCommand(plan, (id: number) => {
+        const sessions = parents(this.hits(this.range(id)));
+        if (sessions.length === 1) return this.current(sessions[0].sessionId)?.showPlan();
+      }),
     ];
     this.refresh();
   }
@@ -179,6 +195,7 @@ export class Attribution implements vscode.Disposable {
     if (this.disposed) return;
     clearTimeout(this.timer);
     const generation = ++this.generation;
+    this.hoverRange = undefined;
     this.editor?.setDecorations(this.decoration, []);
     if (this.editor && this.gutterVisible) {
       for (const type of this.gutters.values()) this.editor.setDecorations(type, []);
@@ -223,11 +240,10 @@ export class Attribution implements vscode.Disposable {
         colours.set(edit.sessionId, colour);
         const group = groups.get(colour) ?? [];
         groups.set(colour, group);
-        const hover = new vscode.MarkdownString().appendText([label(edit), timestamp(edit)].filter(Boolean).join(" · "));
         for (const line of edit.lines) {
           if (seen.has(line)) continue;
           seen.add(line);
-          group.push({ range: editor.document.lineAt(line).range, hoverMessage: hover });
+          group.push({ range: editor.document.lineAt(line).range });
         }
       }
     }
@@ -239,58 +255,104 @@ export class Attribution implements vscode.Disposable {
     for (const [colour, type] of this.gutters) editor.setDecorations(type, groups.get(colour) ?? []);
   }
 
-  private selection() {
-    const range = this.editor?.selection;
+  private range(id?: number) {
+    if (id === undefined) return this.editor?.selection;
+    return id === this.hoverId ? this.hoverRange : undefined;
+  }
+
+  private hits(range: vscode.Range | undefined) {
     if (!range) return [];
     const last = range.end.line - Number(!range.isEmpty && range.end.character === 0);
     return this.matches.filter(edit => edit.lines.some(line => line >= range.start.line && line <= last));
   }
 
+  private hover(document: vscode.TextDocument, line: number) {
+    const editor = this.editor;
+    if (!editor || document !== editor.document || !this.matches.length) return;
+    const selected = line === editor.selection.start.line;
+    if (!selected && !this.gutterVisible) return;
+    const range = document.lineAt(line).range;
+    const target = selected && !editor.selection.isEmpty ? editor.selection : range;
+    const hits = this.hits(target);
+    if (!hits.length) return;
+    // Bind links to this line, not the cursor. A refresh invalidates links
+    // from a different document or an older attribution result.
+    this.hoverRange = target;
+    const args = `?${encodeURIComponent(JSON.stringify([++this.hoverId]))}`;
+    const hover = new vscode.MarkdownString();
+    const sessions = parents(hits);
+    hover.isTrusted = { enabledCommands: [command, discuss, comment, context, plan] };
+    const action = sessions.length > 1 ? "Choose conversation" : hits.some(hit => hit.worker) ? "Discuss in parent" : "Discuss in session";
+    const view = hits.length > 1 ? `Browse ${hits.length} edits` : hits[0].worker ? "View subagent edit" : "View edit";
+    for (const session of sessions.slice(0, 5)) {
+      hover.appendMarkdown("**").appendText(title(session)).appendMarkdown("**");
+      if (title(session) !== session.sessionId) hover.appendMarkdown(" · ").appendText(session.sessionId);
+      const edits = hits.filter(edit => edit.sessionId === session.sessionId && edit.projectPath === session.projectPath);
+      const details = new Set(edits.map(edit => [edit.worker, edit.model, timestamp(edit)].filter(Boolean).join(" · ")));
+      for (const detail of [...details].slice(0, 5)) {
+        if (detail) hover.appendMarkdown("  \n").appendText(detail);
+      }
+      hover.appendMarkdown("\n\n");
+    }
+    const edit = hits[0];
+    const info = this.current(edit.sessionId)?.editContext(edit.callId, edit.worker);
+    if (hits.length === 1 && info?.prompt) {
+      const text = info.prompt.replace(/\s+/g, " ").trim();
+      hover.appendMarkdown("**Assignment:** ").appendText(text.length > 200 ? text.slice(0, 200) + "…" : text).appendMarkdown("\n\n");
+    }
+    const link = (label: string, id: string) => `[${label}](command:${id}${args})`;
+    const links = [link(view, command)];
+    if (hits.length > 1 || !info || info.row) {
+      const label = hits.length > 1 ? "Browse context" : edit.worker ? "Subagent prompt" :
+        !info ? "Edit context" : info.row?.kind === "assistant" ? "Previous message" : "Previous tool";
+      links.push(link(label, context));
+    }
+    if (sessions.length === 1 && info?.plan) links.push(link("Current plan", plan));
+    links.push(link("Comment", comment), link(action, discuss));
+    hover.appendMarkdown(links.join("  ·  "));
+    return new vscode.Hover(hover, range);
+  }
+
   private render() {
     const editor = this.editor;
     if (!editor) return;
-    const hits = this.selection();
+    const hits = this.hits(editor.selection);
     if (!hits.length) return editor.setDecorations(this.decoration, []);
-    const hover = new vscode.MarkdownString();
     const sessions = parents(hits);
-    hover.isTrusted = { enabledCommands: [command, discuss] };
-    const action = sessions.length > 1 ? "Choose conversation" : hits.some(hit => hit.worker) ? "Discuss in parent" : "Discuss in session";
-    const view = hits.length > 1 ? `Browse ${hits.length} edits` : hits[0].worker ? "View subagent edit" : "View edit";
-    hover.appendMarkdown(`[${action}](command:${discuss})  ·  [${view}](command:${command})\n\n`);
-    for (const edit of hits.slice(0, 5)) {
-      hover.appendText([title(edit), edit.worker, edit.model, timestamp(edit)]
-        .filter(Boolean).join(" · ")).appendMarkdown("\n\n");
-    }
     const line = editor.document.lineAt(editor.selection.start.line);
     const summary = sessions.length > 1 ? `${sessions.length} sessions · ${hits.length} edits` :
       hits.length === 1 ? label(hits[0]) : `${title(hits[0]).slice(0, 48)} · ${hits.length} edits`;
     const latest = editTime(hits[0]);
     const when = latest === undefined ? "" : ` · ${hits.length > 1 ? "latest " : ""}${date.format(latest)}`;
-    editor.setDecorations(this.decoration, [{ range: line.range, hoverMessage: hover,
+    editor.setDecorations(this.decoration, [{ range: line.range,
       renderOptions: { after: { contentText: `Polytoken · ${summary}${when}` } } }]);
   }
 
-  private async show() {
-    const hits = this.selection();
+  private async show(range?: vscode.Range, showContext = false) {
+    const hits = this.hits(range);
     if (!hits.length) return vscode.window.showInformationMessage("No matching Polytoken edits for this selection.");
     const edit = hits.length === 1 ? hits[0] : (await vscode.window.showQuickPick(hits.map(edit => ({
       label: label(edit), description: edit.model, detail: [edit.sessionId, timestamp(edit)].filter(Boolean).join(" · "), edit,
     })), { title: "Matching Polytoken edits" }))?.edit;
     if (!edit) return;
     const conversation = await this.open({ projectPath: edit.projectPath, sessionId: edit.sessionId });
-    conversation?.revealEdit(edit.callId, edit.worker);
+    conversation?.revealEdit(edit.callId, edit.worker, showContext);
   }
 
-  private async discuss() {
+  private async discuss(range?: vscode.Range, addNote = false) {
     const editor = this.editor;
-    const sessions = parents(this.selection());
-    if (!editor || !sessions.length) return vscode.window.showInformationMessage("No matching Polytoken edits for this selection.");
-    const part = excerpt(editor.document, editor.selection, vscode.workspace.getWorkspaceFolder(editor.document.uri)?.uri.fsPath);
+    const sessions = parents(this.hits(range));
+    if (!editor || !range || !sessions.length) return vscode.window.showInformationMessage("No matching Polytoken edits for this selection.");
+    const { document } = editor;
+    const version = document.version;
     const target = sessions.length === 1 ? sessions[0] : (await vscode.window.showQuickPick(sessions.map(edit => ({
       label: title(edit), description: edit.sessionId, detail: edit.projectPath, edit,
-    })), { title: "Add selection to conversation draft" }))?.edit;
-    if (!target) return;
-    const conversation = await this.open({ projectPath: target.projectPath, sessionId: target.sessionId });
+    })), { title: addNote ? "Choose conversation for review note" : "Add selection to conversation draft" }))?.edit;
+    if (!target || document.isClosed || version !== document.version) return;
+    const session = { projectPath: target.projectPath, sessionId: target.sessionId };
+    if (addNote) return this.annotate(document, range, session);
+    const part = excerpt(document, range, vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath);
+    const conversation = await this.open(session);
     await conversation?.attach(part);
   }
 

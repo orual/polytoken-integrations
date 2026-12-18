@@ -135,7 +135,7 @@
     "commands": [
       { "command": "polytoken.setup", "title": "Install and Set Up", "category": "Polytoken" },
       { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
-      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(symbol-color)", "toggled": "polytoken.fileAttributionVisible" },
+      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "media/polytoken.svg", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
       { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Source Session", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },

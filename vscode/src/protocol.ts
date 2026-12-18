@@ -33,6 +33,7 @@ export interface ToolEntry {
   title: string;
   brief?: string;
   spawnModel?: string;
+  spawnHandles?: string[];
   reasoningEffort?: string;
   input: { label: string; value: string }[];
   text?: string;
@@ -544,11 +545,14 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       }
       const content = item.content_full ?? item.live_display ?? item.content;
       tool.text = text(content) || (record(content) && content.image ? "Image result" : readable(content ?? ""));
-      if (tool.title === "subagent" && !item.is_error && spawns.size) {
+      if (tool.title === "subagent" && !item.is_error) {
         let payload: unknown;
         try { payload = JSON.parse(tool.text); } catch { /* Older results can be plain text. */ }
         if (record(payload)) {
-          const spawn = spawns.get(names(payload.handles)[0] ?? String(payload.handle));
+          const handles = names(payload.handles);
+          if (!handles.length && typeof payload.handle === "string") handles.push(payload.handle);
+          tool.spawnHandles = handles;
+          const spawn = spawns.get(handles[0]);
           if (spawn) {
             tool.spawnModel = spawn.model;
             tool.reasoningEffort = spawn.effort;
