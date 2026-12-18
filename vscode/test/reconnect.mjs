@@ -523,6 +523,57 @@ test('a stream gap replaces stale history, refreshes approvals and keeps draft f
   assert.ok(current.detached);
 });
 
+test('withdraw & edit restores the original parts even if dequeue arrives before the receipt', async t => {
+  const session = source('editing');
+  const id = '01a28231-7ce6-7823-bd30-3522517f916e';
+  const turn = { prompt_id: '01a28231-7cd1-7912-b568-fd8931a59588' };
+  const queue = { revision: '7', items: [{ queue_item_id: id, content_preview: 'short', image_count: 1 }] };
+  session.snapshot = async () => JSON.stringify({
+    sync: { turn, queue, daemon_epoch: 'epoch', actions: { can_dequeue_newest: true } },
+    state: { flags: [], todos: [] }, history: [], turnInFlight: true,
+  });
+  const { webview, draft, messages } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  const post = webview.postMessage;
+  function request(message, expected) {
+    return new Promise((resolve, reject) => {
+      webview.postMessage = response => {
+        if (response.type === expected) resolve(response);
+        else if (response.type === 'error') reject(Error(response.message));
+        return post(response);
+      };
+      webview.receive(message);
+    });
+  }
+  const sends = [];
+  session.sendMessage = async (text, images) => {
+    sends.push({ text, images: JSON.parse(images) });
+    return sends.length === 1 ? id : undefined;
+  };
+  draft.attachments.add([{ name: 'photo.png', bytes: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer }]);
+  draft.attach({ path: '/project/file', text: 'unsaved selection', dirty: true,
+    startLine: 1, startColumn: 1, endLine: 1, endColumn: 12, language: 'text' });
+  await request({ type: 'send', content: '//original', files: [1], context: [1] }, 'sent');
+  session.withdrawNewest = async revision => {
+    assert.equal(revision, '7');
+    assert.ok(draft.queued.delete(id));
+    return JSON.stringify({ id, content: sends[0].text, images: sends[0].images });
+  };
+  const withdraw = { type: 'withdraw', newest: id, revision: '7' };
+  await request({ ...withdraw, revision: '6' }, 'error');
+  assert.ok(draft.queued.has(id));
+  const result = await request(withdraw, 'withdrawn');
+  assert.equal(result.content, '//original');
+  const files = messages.findLast(m => m.type === 'attachments').files;
+  const excerpts = messages.findLast(m => m.type === 'context').excerpts;
+  assert.deepEqual(files.map(file => file.name), ['photo.png']);
+  assert.deepEqual(excerpts.map(part => part.text), ['unsaved selection']);
+  assert.equal(sends.length, 1);
+  await request({ type: 'send', content: '//revised', files: [files[0].id], context: [excerpts[0].id] }, 'sent');
+  assert.deepEqual(sends[1], { text: sends[0].text.replace('/original', '/revised'), images: sends[0].images });
+});
+
 test('a daemon restart offers only undrained drafts from this tab, including attachments', async t => {
   const old = source('old');
   const current = source('new');

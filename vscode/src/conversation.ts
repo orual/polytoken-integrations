@@ -1133,12 +1133,19 @@ export class Conversation {
           throw new Error("The queue changed. Check the latest message.");
         }
         if (this.attachments.size || this.excerpts.size) throw new Error("Send or remove your draft attachments before withdrawing.");
+        // The dequeue event can clear our recovery copy before the HTTP
+        // response arrives. Keep the original parts until withdrawal succeeds.
+        const original = this.draft.queued.get(message.newest);
+        const epoch = this.daemonEpoch;
         try {
           const item = JSON.parse(await this.session.withdrawNewest(queue.revision));
-          this.attachments.restoreImages(item.images ?? []);
-          if (this.draft.queued.delete(item.id) || this.attachments.size) await this.saveDraft();
+          const local = original?.epoch === epoch && item.id === message.newest ? original : undefined;
+          if (local) this.draft.restoreParts(local);
+          else this.attachments.restoreImages(item.images ?? []);
+          if (this.draft.queued.delete(item.id) || this.attachments.size || this.excerpts.size) await this.saveDraft();
           this.sendFiles();
-          this.send({ type: "withdrawn", content: promptDraft(item.content) });
+          this.sendContext();
+          this.send({ type: "withdrawn", content: local?.text ?? promptDraft(item.content) });
         } finally {
           void this.reload().catch(error => this.failed(error));
         }

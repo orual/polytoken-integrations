@@ -643,9 +643,9 @@
                     <span>Queued</span>
                     {#if index === queue.items.length - 1}
                       <button class="terminal-button" disabled={!!shell || !queue.canWithdraw || sending || !!uploading || withdrawing || !!files.length || !!excerpts.length}
-                        title="Return the newest queued message to the composer"
+                        title="Edit the newest queued message in the composer"
                         onclick={() => { withdrawing = true; vscode.postMessage({ type: "withdraw", revision: queue.revision, newest: item.id }); }}>
-                        {withdrawing ? "Withdrawing…" : "Withdraw"}
+                        {withdrawing ? "Loading…" : "Edit"}
                       </button>
                     {/if}
                   </div>

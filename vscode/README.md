@@ -76,7 +76,9 @@ Long conversations open at the latest messages or your saved reading position. O
 | **Ctrl+F** (**Cmd+F** on macOS) | Search the transcript, including collapsed thoughts and tool output. |
 | **Alt+Up/Down** | Jump between prompts. You can also drag the position bar on the right. |
 
-**Queue and stop.** Queued messages appear in italics below the agent’s live output, above the composer. **Withdraw** returns the newest one to the composer. **Escape** or **Stop** interrupts the turn without sending your draft. Messages already in the queue can start immediately. **Ctrl+Enter** adds your draft last and processes the whole queue together. With no draft or queued messages, it just stops the turn.
+**Edit a queued message.** Click **Edit** on the newest queued message to move it back to the composer. The tab saves your current draft text and restores the attachments and selected code for messages you queued here. Press **Enter** to send the revision. If the agent is still busy, it goes to the end of the queue.
+
+**Stop a turn.** **Escape** or **Stop** interrupts the turn without sending your draft. Messages already in the queue can start immediately. **Ctrl+Enter** adds your draft last and processes the whole queue together. With no draft or queued messages, it just stops the turn.
 
 **Shell commands.** In an empty composer, type `!` to run a private command in the daemon’s shell, or `!!` to share the command and output with the agent on its next turn. **Enter** runs the command without starting an agent turn.
 

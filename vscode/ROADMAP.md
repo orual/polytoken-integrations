@@ -20,7 +20,7 @@ comments on responses, diffs, plans, and files into one review.
 - [x] Resolve and reopen discussions without losing their history.
 - [x] Keep sent passage and diff comments at their source, with inline replies, resolution, and reopening in the session tab.
 - [x] Improve initial rendering and scrolling in very long conversations.
-- [ ] Edit queued messages in place if the daemon supports it.
+- [x] Withdraw the newest queued message, edit it in the composer, and resubmit it at the end of the queue.
 
 ## Attribution
 

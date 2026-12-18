@@ -217,6 +217,12 @@ if (process.argv[2] === '--host') {
       assert.equal(restored.id, pendingQueue.items[1].queue_item_id);
       assert.equal(restored.content, draft);
       assert.deepEqual((await queue()).items, initial.items);
+      const edited = restored.content.replaceAll('Withdraw', 'Revise');
+      const editedId = await other.sendMessage(edited);
+      const revised = await queue();
+      assert.notEqual(editedId, draftId);
+      assert.deepEqual(revised.items.map(item => item.queue_item_id), [initial.items[0].queue_item_id, editedId]);
+      assert.equal(JSON.parse(await other.withdrawNewest(revised.revision)).content, edited);
       const images = [{ media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }];
       const imageId = await other.sendMessage('', JSON.stringify(images));
       const withImage = await queue();
