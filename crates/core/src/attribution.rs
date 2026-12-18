@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
 mod saved;
-pub use saved::index_saved;
+pub use saved::{index_saved, saved_previews};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,9 +146,50 @@ fn write(
     Ok(())
 }
 
+#[derive(Default, Serialize)]
+pub struct IndexStats {
+    sessions: i64,
+    files: i64,
+    edits: i64,
+}
+
+/// Keep review anchors in the same database untouched.
+pub fn manage_index(db: &Path, project: &str, clear: bool) -> Result<IndexStats> {
+    if !db.try_exists()? {
+        return Ok(IndexStats::default());
+    }
+    let mut conn = Connection::open(db)?;
+    let tx = begin(&mut conn)?;
+    let stats = tx.query_row(
+        "SELECT count(DISTINCT session), count(DISTINCT path), count(*) FROM edits WHERE project=?",
+        [project],
+        |row| {
+            Ok(IndexStats {
+                sessions: row.get(0)?,
+                files: row.get(1)?,
+                edits: row.get(2)?,
+            })
+        },
+    )?;
+    if clear {
+        tx.execute("DELETE FROM edits WHERE project=?", [project])?;
+        tx.execute("DELETE FROM saved_attribution WHERE project=?", [project])?;
+    }
+    tx.commit()?;
+    Ok(stats)
+}
+
 /// Return zero-based editor lines. Repeated text has no reliable position,
 /// even if one occurrence still sits at the old line number.
 pub fn lookup(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
+    Ok(candidates(db, path, document)?
+        .into_iter()
+        .filter(|hit| !hit.lines.is_empty())
+        .collect())
+}
+
+/// Include edits with no exact hits so the editor can check for partial matches.
+pub fn candidates(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
     if !db.try_exists()? {
         return Ok(Vec::new());
     }
@@ -189,18 +230,16 @@ pub fn lookup(db: &Path, path: &str, document: &str) -> Result<Vec<Match>> {
             .collect();
         lines.sort_unstable();
         lines.dedup();
-        if !lines.is_empty() {
-            matches.push(Match {
-                project_path: row.get(0)?,
-                session_id: row.get(1)?,
-                title: row.get(2)?,
-                call_id: row.get(3)?,
-                model: row.get(4)?,
-                timestamp: row.get(5)?,
-                worker: row.get(7)?,
-                lines,
-            });
-        }
+        matches.push(Match {
+            project_path: row.get(0)?,
+            session_id: row.get(1)?,
+            title: row.get(2)?,
+            call_id: row.get(3)?,
+            model: row.get(4)?,
+            timestamp: row.get(5)?,
+            worker: row.get(7)?,
+            lines,
+        });
     }
     Ok(matches)
 }

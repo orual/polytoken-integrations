@@ -116,13 +116,17 @@ Place the cursor on an attributed line and hover over the **Polytoken** label at
 
 Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to try the experimental diff gutter. Click a change marker to open VS Code’s inline diff. If Git also changed those lines, pick **Polytoken** from the diff dropdown. The Polytoken and comment icons in the diff header open the edit and add a review note, respectively. Click the toolbar icon again to turn it off.
 
-Polytoken reconstructs the comparison from matching edits in open sessions, leaving unrelated changes alone. Where it can't reconstruct the original lines, it shows the session colour in the gutter instead.
+Polytoken reconstructs the comparison from matching edits in open or saved sessions, leaving unrelated changes alone. It reads saved diff previews on demand without starting the daemon. Where it can't reconstruct the original lines, it shows the session colour in the gutter instead.
+
+With attribution on, use the arrows in the editor toolbar to jump between agent edits in this file. Use the filter icon to narrow the results by session, subagent, or model. Choose **All edits** to reset the filter.
 
 For context, jump to the preceding agent message or tool call in the same turn. For subagent edits, **Subagent prompt** takes you to the call that assigned the work. When the session is open, the hover can also show the assignment and link to the **Current plan**, which may have changed since the edit.
 
 The extension indexes saved sessions for the open workspace in the background, including subagent edits. It reads saved tool results on the workspace host without opening tabs or starting daemons. Use **Refresh Sessions** to pick up edits from other clients. Showing all sessions in the sidebar doesn’t expand the background scan to other projects.
 
-The local index stores line fingerprints and edit metadata, not the code itself. Attribution needs an exact, unique line match, so later edits and repeated lines can leave gaps. Turn off `polytoken.agentAttribution` to stop indexing and hide attribution.
+The local index stores line fingerprints and edit metadata, not the code itself. An exact, unique line match takes priority. **Partial match** means the indentation changed or enough text and surrounding context survived an edit to identify the line. Ambiguous matches stay blank. Polytoken follows file renames observed in VS Code and can use rename records from Git or the latest jj snapshot. It doesn’t infer authorship from shell commands.
+
+Run **Polytoken: Manage Attribution Index** to inspect counts and the database location, rebuild the workspace index, or clear it. Clearing leaves review comments and session history intact and pauses indexing in this window until you rebuild or reload. Turn off `polytoken.agentAttribution` to stop indexing and hide attribution across reloads.
 
 ## Persistence
 

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { transcript, type ToolEntry } from "./protocol";
@@ -88,6 +88,34 @@ async function git(cwd: string, args: string[], maxBuffer = 1024 * 1024): Promis
 function inside(root: string, path: string) {
   const rel = relative(root, path);
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+// Follow only explicit renames inside this checkout. In particular, do not
+// attribute a copy, or a file in a sibling worktree with the same contents.
+export async function previousPath(root: string, path: string): Promise<string | undefined> {
+  if (!inside(root, path)) return;
+  const missing = (source: string) => lstat(source).then(() => false, error => error.code === "ENOENT");
+  try {
+    const rows = await jj(root, "--ignore-working-copy", "diff", "-T",
+      'if(status_char == "R", json(source.path().absolute()) ++ "\\t" ++ json(target.path().absolute()) ++ "\\n")');
+    for (const row of rows.split("\n").filter(Boolean)) {
+      const [from, to] = row.split("\t").map(field => JSON.parse(field));
+      if (to === path && inside(root, from) && await missing(from)) return from;
+    }
+  } catch { /* Not a jj workspace. */ }
+  try {
+    const top = (await git(root, ["rev-parse", "--show-toplevel"])).trimEnd();
+    const options = ["--name-status", "-z", "--no-ext-diff", "--no-textconv", "--find-renames"];
+    for (const args of [["diff", ...options, "--diff-filter=R", "HEAD", "--"],
+      ["log", "-1", "--format=", "--follow", ...options, "--", relative(root, path)]]) {
+      const fields = (await git(root, args)).split("\0");
+      for (let i = 0; i + 2 < fields.length; i += 3) {
+        if (!/^R\d+$/.test(fields[i]) || resolve(top, fields[i + 2]) !== path) continue;
+        const from = resolve(top, fields[i + 1]);
+        if (inside(root, from) && await missing(from)) return from;
+      }
+    }
+  } catch { /* Unversioned files still support editor rename events. */ }
 }
 
 async function linkedWorkspace(projectDir: string, launchDir: string) {

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
-import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots } from '../dist/changes.js';
+import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots, previousPath } from '../dist/changes.js';
 import { changeSummary, groupChanges } from '../dist/monitor.js';
 
 test('failed jobs keep a stable finish time across refreshes even without a daemon timestamp', async t => {
@@ -158,6 +158,28 @@ test('colocated jj workspace is discovered as a linked git worktree', async t =>
   assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 0, removed: 0 });
   await writeFile(path.join(linked, 'new'), 'replacement\n');
   assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 1, removed: 2 });
+  await writeFile(path.join(linked, 'new'), 'untracked\nunsnapshotted\n');
+  await rename(path.join(linked, 'new'), path.join(linked, 'renamed'));
+  jj('status');
+  assert.equal(await previousPath(linked, path.join(linked, 'renamed')), path.join(linked, 'new'));
+});
+
+test('attribution follows Git renames but not copies or a reused source path', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-rename-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args]);
+  git('init', '-q');
+  const old = path.join(root, 'old file');
+  const moved = path.join(root, 'new file');
+  await writeFile(old, 'unique line\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  git('mv', old, moved);
+  assert.equal(await previousPath(root, moved), old);
+  git('commit', '-qm', 'rename');
+  assert.equal(await previousPath(root, moved), old);
+  await writeFile(old, 'unique line\n');
+  assert.equal(await previousPath(root, moved), undefined);
 });
 
 test('non-colocated jj counts live files and committed work since divergence, excluding later trunk edits', async t => {

@@ -115,8 +115,7 @@ export class Conversation {
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("polytoken.githubAvatar")) void this.sendAvatar();
         if (event.affectsConfiguration("polytoken.agentAttribution")) {
-          this.live?.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
-          if (this.snapshot && this.live) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
+          this.reindex();
         }
         if (Object.keys(transcriptDefaults).some(key => event.affectsConfiguration(`polytoken.${key}`))) this.sendTranscriptSettings();
         if (event.affectsConfiguration("polytoken.diffBase") || event.affectsConfiguration("polytoken.diffTrunk")) {
@@ -180,6 +179,11 @@ export class Conversation {
     const waiting = pending && (pending.permissions.length || pending.decisions.length || pending.needsTui);
     const state = waiting ? "waiting" : this.snapshot?.status === "busy" ? "working" : this.lastOutcome;
     this.tree.activity.update(this.session.id, state);
+  }
+
+  reindex() {
+    this.live?.monitor.setIndexer(this.attribution?.enabled ? this.indexWorker : undefined);
+    if (this.snapshot && this.live) this.attribution?.index(this.projectPath, this.snapshot, this.monitor.workerHandles);
   }
 
   private readonly indexWorker = (job: MonitorJob, calls: ToolEntry[]) => {

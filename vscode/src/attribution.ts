@@ -6,7 +6,9 @@ import type { SessionSnapshot, ToolEntry } from "./protocol";
 import type { MonitorJob } from "./monitor";
 import { excerpt } from "./selection";
 import { AttributionDiff, attributionBase } from "./attributionDiff";
-import type { DiffView } from "./diff";
+import { previewDiff, type DiffView } from "./diff";
+import { editStarts, matchPartial, type Candidate } from "./attributionMatches";
+import { previousPath } from "./changes";
 import type { Conversation } from "./conversation";
 import { native, type SessionRef, type Sessions } from "./sessions";
 import { sessionDirectory } from "./sessionSearch";
@@ -16,14 +18,16 @@ interface AuthorIndex {
   previews: Map<string, DiffView>;
 }
 
-interface Edit extends SessionRef {
+interface Edit extends SessionRef, Candidate {
   callId: string;
   worker?: string;
   title: string;
   model?: string;
   timestamp?: string;
-  lines: number[];
+  renamedFrom?: string;
 }
+
+type Filter = { sessionId: string; worker?: string | null } | { model: string };
 
 const command = "polytoken.showAttribution";
 const discuss = "polytoken.discussAttribution";
@@ -95,12 +99,18 @@ export class Attribution implements vscode.Disposable {
   private gutterVisible = false;
   private editor?: vscode.TextEditor;
   private matches: Edit[] = [];
+  private allMatches: Edit[] = [];
+  private readonly filters = new WeakMap<vscode.TextDocument, Filter>();
+  private readonly renames = new Map<string, string[]>();
+  private readonly archived = new Map<string, Promise<Map<string, DiffView>>>();
+  private previous?: Promise<string | undefined>;
+  private paused = false;
   private generation = 0;
   private hoverId = 0;
   private hoverRange?: vscode.Range;
   private timer?: NodeJS.Timeout;
   private scanTimer?: NodeJS.Timeout;
-  private scanning = false;
+  private scanning?: Promise<void>;
   private rescan = false;
   private writes = Promise.resolve();
   private readonly indexed = new Map<string, Map<string | undefined, AuthorIndex>>();
@@ -110,15 +120,30 @@ export class Attribution implements vscode.Disposable {
   constructor(private readonly storage: string,
     private readonly open: (target: SessionRef) => Promise<Pick<Conversation, "attach" | "revealEdit"> | undefined>,
     private readonly annotate: (document: vscode.TextDocument, range: vscode.Range, target: SessionRef) => Promise<void>,
-    private readonly current: (sessionId: string) => Pick<Conversation, "editContext" | "showPlan"> | undefined) {
+    private readonly current: (sessionId: string) => Pick<Conversation, "editContext" | "showPlan" | "reindex"> | undefined) {
     this.db = join(storage, "attribution.sqlite");
     this.subscriptions = [
       vscode.commands.registerCommand("polytoken.toggleAttribution", () => {
         const doc = this.editor?.document;
-        if (!doc || !enabled()) return;
+        if (!doc || !this.enabled) return;
         if (!this.marked.delete(doc)) this.marked.add(doc);
         this.updateGutterVisibility();
         this.renderGutter();
+        if (this.gutterVisible && !this.allMatches.length) this.refresh();
+      }),
+      vscode.commands.registerCommand("polytoken.nextAttribution", () => this.jump(1)),
+      vscode.commands.registerCommand("polytoken.previousAttribution", () => this.jump(-1)),
+      vscode.commands.registerCommand("polytoken.filterAttribution", () => this.chooseFilter()),
+      vscode.workspace.onDidRenameFiles(({ files }) => {
+        for (const { oldUri, newUri } of files) {
+          const root = vscode.workspace.getWorkspaceFolder(oldUri);
+          if (!this.enabled || !root || root.uri.fsPath !== vscode.workspace.getWorkspaceFolder(newUri)?.uri.fsPath) continue;
+          const prior = this.renames.get(oldUri.fsPath) ?? [];
+          this.renames.delete(oldUri.fsPath);
+          this.renames.set(newUri.fsPath, [oldUri.fsPath, ...prior.filter(path => path !== newUri.fsPath)]);
+        }
+        this.previous = undefined;
+        this.refresh();
       }),
       vscode.window.onDidChangeActiveColorTheme(() => {
         for (const type of this.gutters.values()) type.dispose();
@@ -126,7 +151,12 @@ export class Attribution implements vscode.Disposable {
         this.renderGutter();
       }),
       vscode.window.onDidChangeActiveTextEditor(() => this.refresh()),
-      vscode.window.onDidChangeWindowState(state => { if (state.focused) this.refresh(); }),
+      vscode.window.onDidChangeWindowState(state => {
+        if (state.focused) {
+          this.previous = undefined;
+          this.refresh();
+        }
+      }),
       vscode.window.onDidChangeTextEditorSelection(event => {
         if (event.textEditor === this.editor) this.render();
       }),
@@ -154,16 +184,17 @@ export class Attribution implements vscode.Disposable {
     this.refresh();
   }
 
-  get enabled() { return enabled(); }
+  get enabled() { return enabled() && !this.paused; }
 
   watchHistory(sessions: Sessions) {
     const schedule = () => {
       clearTimeout(this.scanTimer);
-      if (this.disposed || !enabled()) return;
+      if (this.disposed || !this.enabled) return;
       this.scanTimer = setTimeout(() => void this.scan(sessions), 500);
     };
     this.subscriptions.push(
       sessions.onDidChangeTreeData(schedule),
+      vscode.commands.registerCommand("polytoken.manageAttribution", () => this.manage(sessions)),
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("polytoken.agentAttribution")) schedule();
       }),
@@ -171,12 +202,16 @@ export class Attribution implements vscode.Disposable {
     schedule();
   }
 
-  private async scan(sessions: Sessions) {
+  private scan(sessions: Sessions, rebuild = false) {
     if (this.scanning) {
       this.rescan = true;
-      return;
+      return this.scanning;
     }
-    this.scanning = true;
+    this.scanning = this.scanHistory(sessions, rebuild).finally(() => { this.scanning = undefined; });
+    return this.scanning;
+  }
+
+  private async scanHistory(sessions: Sessions, rebuild: boolean) {
     let changed = false;
     try {
       if (!await native.cliPath()) return;
@@ -187,10 +222,15 @@ export class Attribution implements vscode.Disposable {
         // The sidebar's “all sessions” mode is not permission to read other projects.
         const entries = await sessions.getChildren(false);
         for (const { projectPath, sessionId, label } of entries) {
-          if (this.disposed || !enabled()) return;
+          if (this.disposed || !this.enabled) return;
           // Enqueue one session at a time so live writes can run between scans.
           this.writes = this.writes.then(async () => {
-            if (this.disposed || !enabled() || !sessions.inWorkspace(projectPath) || this.current(sessionId)) return;
+            if (this.disposed || !this.enabled || !sessions.inWorkspace(projectPath)) return;
+            const open = this.current(sessionId);
+            if (open) {
+              if (rebuild) open.reindex();
+              return;
+            }
             if (await native.indexSavedEdits(this.db, directory, projectPath, sessionId, label)) changed = true;
           }).catch(error => {
             console.warn(`Polytoken: could not index saved session ${sessionId}`, error);
@@ -201,14 +241,103 @@ export class Attribution implements vscode.Disposable {
     } catch (error) {
       console.warn("Polytoken: could not list saved sessions for attribution", error);
     } finally {
-      this.scanning = false;
-      if (changed) this.refresh();
+      if (changed) {
+        this.archived.clear();
+        this.refresh();
+      }
     }
+  }
+
+  private async manage(sessions: Sessions) {
+    const roots = vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
+    if (!roots.length) return vscode.window.showInformationMessage("Open a workspace to inspect attribution.");
+    const stats = await Promise.all(roots.map(async root => {
+      const counts = JSON.parse(await native.manageAttribution(this.db, root, false));
+      return `${root}: ${counts.sessions} sessions, ${counts.files} files, ${counts.edits} edits`;
+    }));
+    const rebuild = "Rebuild index";
+    const clear = "Clear index";
+    const choice = await vscode.window.showInformationMessage("Workspace attribution index", {
+      modal: true, detail: [...stats, "", this.db, "",
+        "Clearing pauses indexing in this window until you rebuild or reload. Session history and review comments are preserved."].join("\n"),
+    }, ...(enabled() ? [rebuild, clear] : [clear]));
+    if (!choice || this.disposed) return;
+    if (choice === rebuild && !await native.cliPath()) {
+      return vscode.window.showWarningMessage("Install Polytoken before rebuilding the index.");
+    }
+    this.paused = true;
+    clearTimeout(this.scanTimer);
+    this.refresh();
+    try {
+      await this.scanning;
+      await this.writes;
+      for (const root of roots) await native.manageAttribution(this.db, root, true);
+      this.indexed.clear();
+      this.renames.clear();
+    } catch (error) {
+      this.paused = false;
+      this.refresh();
+      throw error;
+    }
+    if (choice === rebuild) {
+      this.paused = false;
+      await this.scan(sessions, true);
+      await this.writes;
+      this.refresh();
+    }
+  }
+
+  private applyFilter() {
+    if (!this.editor) return;
+    const filter = this.filters.get(this.editor.document);
+    this.matches = !filter ? this.allMatches : this.allMatches.filter(edit =>
+      "model" in filter ? edit.model === filter.model :
+        edit.sessionId === filter.sessionId && (filter.worker === undefined || (edit.worker ?? null) === filter.worker));
+    if (this.gutterVisible) this.renderGutter();
+    this.render();
+  }
+
+  private async chooseFilter() {
+    const doc = this.editor?.document;
+    if (!doc || !this.enabled) return;
+    const items: (vscode.QuickPickItem & { filter?: Filter })[] = [{ label: "All edits" }];
+    for (const edit of parents(this.allMatches)) {
+      const sessionId = edit.sessionId;
+      items.push({ label: title(edit), description: sessionId, filter: { sessionId } });
+      const workers = new Set(this.allMatches.filter(hit => hit.sessionId === sessionId).map(hit => hit.worker ?? null));
+      if (workers.size === 1 && workers.has(null)) continue;
+      for (const worker of workers) {
+        items.push({ label: worker ?? "Main agent", description: title(edit), filter: { sessionId, worker } });
+      }
+    }
+    for (const model of new Set(this.allMatches.map(edit => edit.model))) {
+      if (model) items.push({ label: model, description: "Model", filter: { model } });
+    }
+    const picked = await vscode.window.showQuickPick(items, { title: "Filter agent edits in this file", matchOnDescription: true });
+    if (!picked || doc !== this.editor?.document) return;
+    if (picked.filter) this.filters.set(doc, picked.filter);
+    else this.filters.delete(doc);
+    this.applyFilter();
+  }
+
+  private jump(direction: 1 | -1) {
+    const editor = this.editor;
+    if (!editor) return;
+    const starts = editStarts(this.matches);
+    if (!starts.length) {
+      vscode.window.setStatusBarMessage("Polytoken: No matching agent edits in this file.", 2500);
+      return;
+    }
+    if (direction < 0) starts.reverse();
+    const line = starts.find(line => direction * (line - editor.selection.active.line) > 0) ?? starts[0];
+    const position = editor.document.lineAt(line).range.start;
+    editor.selection = new vscode.Selection(position, position);
+    editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }
 
   forget(project: string, sessionId: string) {
     this.indexed.delete(JSON.stringify([project, sessionId]));
-    if (this.gutterVisible && !this.disposed) this.renderGutter();
+    if (!this.disposed) this.refresh();
   }
 
   index(project: string, session: SessionSnapshot, workers: string[]) {
@@ -221,7 +350,7 @@ export class Attribution implements vscode.Disposable {
 
   private write(project: string, session: SessionSnapshot, author: { parent: string[] } | { worker: string },
     rows: SessionSnapshot["messages"], model?: string) {
-    if (!enabled()) return;
+    if (!this.enabled) return;
     const previews = new Map<string, DiffView>();
     const edits = rows.flatMap(row => {
       if (row.kind !== "tool" || !row.editCallId || !row.diff || row.status !== "Completed") return [];
@@ -258,7 +387,7 @@ export class Attribution implements vscode.Disposable {
   }
 
   private updateGutterVisibility() {
-    const visible = !!this.editor && this.marked.has(this.editor.document) && enabled();
+    const visible = !!this.editor && this.marked.has(this.editor.document) && this.enabled;
     if (visible === this.gutterVisible) return;
     this.gutterVisible = visible;
     void vscode.commands.executeCommand("setContext", "polytoken.fileAttributionVisible", visible);
@@ -273,32 +402,85 @@ export class Attribution implements vscode.Disposable {
     if (this.editor && this.gutterVisible) {
       for (const type of this.gutters.values()) this.editor.setDecorations(type, []);
     }
-    this.matches = [];
+    this.matches = this.allMatches = [];
+    if (this.editor?.document !== vscode.window.activeTextEditor?.document || !this.enabled) {
+      this.archived.clear();
+      this.previous = undefined;
+    }
     const editor = this.editor = vscode.window.activeTextEditor;
     this.updateGutterVisibility();
     if (!this.gutterVisible || this.scm?.document !== editor?.document) this.clearDiff();
-    if (!editor || !enabled()) return;
+    if (!editor || !this.enabled) return;
     const doc = editor.document;
     if (!["file", "vscode-remote"].includes(doc.uri.scheme)) return;
     if (doc.offsetAt(doc.lineAt(doc.lineCount - 1).range.end) > 2 * 1024 * 1024) return this.clearDiff();
     this.timer = setTimeout(async () => {
       try {
-        const result = await native.matchEdits(this.db, doc.uri.fsPath, doc.getText());
+        const hits = await this.findMatches(doc, doc.getText(), generation);
         if (generation !== this.generation) return;
-        const hits: Edit[] = JSON.parse(result);
-        // Linked worktrees can live outside the open workspace. Match their
-        // actual paths, never the same relative filename in the main checkout.
-        this.matches = vscode.workspace.getWorkspaceFolder(doc.uri) ? hits :
-          hits.filter(hit => vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === hit.projectPath));
         // ISO strings with different offsets don't sort chronologically in SQLite.
-        this.matches.sort((a, b) => (editTime(b) ?? -Infinity) - (editTime(a) ?? -Infinity));
-        if (this.gutterVisible) this.renderGutter();
-        this.render();
+        this.allMatches = hits.sort((a, b) => (editTime(b) ?? -Infinity) - (editTime(a) ?? -Infinity));
+        this.applyFilter();
       } catch (error) {
         if (generation === this.generation) this.clearDiff();
         console.warn("Polytoken: could not match edits", error);
       }
     }, 150);
+  }
+
+  private async findMatches(doc: vscode.TextDocument, text: string, generation: number) {
+    const path = doc.uri.fsPath;
+    const root = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath;
+    const hits: Edit[] = [];
+    const collect = async (source: string) => {
+      const candidates: Edit[] = JSON.parse(await native.matchEdits(this.db, source, text, true));
+      for (const edit of candidates) {
+        if (generation !== this.generation) return;
+        const local = vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === edit.projectPath);
+        if (!root && !local) continue;
+        if (source !== path) edit.renamedFrom = source;
+        const author = this.indexed.get(JSON.stringify([edit.projectPath, edit.sessionId]))?.get(edit.worker ?? undefined);
+        if (author) edit.diff = author.previews.get(edit.callId);
+        else if (local) {
+          const key = JSON.stringify([edit.sessionId, edit.worker, source]);
+          let request = this.archived.get(key);
+          if (!request) {
+            request = this.loadPreviews(edit, source);
+            this.archived.set(key, request);
+          }
+          edit.diff = (await request).get(edit.callId);
+        }
+        if (edit.diff?.files[0]?.path !== source) edit.diff = undefined;
+        hits.push(edit);
+      }
+    };
+    await collect(path);
+    if (root && generation === this.generation) {
+      const aliases = this.renames.get(path);
+      if (aliases) {
+        for (const alias of aliases) await collect(alias);
+      } else if (this.gutterVisible) {
+        this.previous ??= previousPath(root, path);
+        const prior = await this.previous;
+        if (prior && generation === this.generation) await collect(prior);
+      }
+    }
+    if (hits.some(hit => hit.diff)) matchPartial(text, hits);
+    return hits.filter(edit => edit.lines.length);
+  }
+
+  private async loadPreviews(edit: Edit, path: string) {
+    const previews = new Map<string, DiffView>();
+    try {
+      const saved = await native.savedEditPreviews(sessionDirectory(), edit.sessionId, path, edit.worker);
+      for (const { callId, tool, preview } of JSON.parse(saved)) {
+        const diff = previewDiff(preview, tool, path);
+        if (diff) previews.set(callId, diff);
+      }
+    } catch {
+      // A removed or changing log must not hide exact fingerprint matches.
+    }
+    return previews;
   }
 
   private clearDiff() {
@@ -311,11 +493,8 @@ export class Attribution implements vscode.Disposable {
     const config = vscode.workspace.getConfiguration("scm", document.uri);
     if (!["all", "gutter"].includes(config.get("diffDecorations", "all")) ||
         config.get<string>("diffDecorationsGutterAction") === "none") return this.clearDiff();
-    const previews = this.matches.flatMap(edit => {
-      const key = JSON.stringify([edit.projectPath, edit.sessionId]);
-      const diff = this.indexed.get(key)?.get(edit.worker ?? undefined)?.previews.get(edit.callId);
-      return diff?.files[0]?.path === document.uri.fsPath ? [{ ...edit, diff }] : [];
-    });
+    const previews = this.matches.flatMap(edit => edit.diff ? [{ ...edit, diff: edit.diff,
+      lines: edit.lines.filter(line => !edit.partial?.includes(line)) }] : []);
     const base = previews.length && attributionBase(document.getText(), previews);
     if (!base) {
       this.clearDiff();
@@ -400,6 +579,10 @@ export class Attribution implements vscode.Disposable {
       hover.appendMarkdown("\n\n");
     }
     const edit = hits[0];
+    if (edit.renamedFrom) hover.appendText(`Renamed from ${edit.renamedFrom}`).appendMarkdown("\n\n");
+    if (hits.some(hit => hit.partial?.some(line => line >= target.start.line && line <= target.end.line))) {
+      hover.appendMarkdown("*Partial match · code changed since the edit.*\n\n");
+    }
     const info = this.current(edit.sessionId)?.editContext(edit.callId, edit.worker);
     if (hits.length === 1 && info?.prompt) {
       const text = info.prompt.replace(/\s+/g, " ").trim();
@@ -427,12 +610,13 @@ export class Attribution implements vscode.Disposable {
     const line = editor.document.lineAt(editor.selection.start.line);
     const summary = sessions.length > 1 ? `${sessions.length} sessions · ${hits.length} edits` :
       hits.length === 1 ? label(hits[0]) : `${title(hits[0]).slice(0, 48)} · ${hits.length} edits`;
+    const partial = hits.some(hit => hit.partial?.includes(line.lineNumber)) ? " · partial match" : "";
     const latest = editTime(hits[0]);
     const when = latest === undefined ? "" : ` · ${hits.length > 1 ? "latest " : ""}${date.format(latest)}`;
     const end = line.range.end;
     editor.setDecorations(this.decoration, [{ range: new vscode.Range(end, end),
       hoverMessage: this.hover(editor.selection.isEmpty ? line.range : editor.selection, hits, sessions),
-      renderOptions: { after: { contentText: `Polytoken · ${summary}${when}` } } }]);
+      renderOptions: { after: { contentText: `Polytoken · ${summary}${when}${partial}` } } }]);
   }
 
   private async show(range?: vscode.Range, showContext = false) {

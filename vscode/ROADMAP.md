@@ -28,12 +28,14 @@ comments on responses, diffs, plans, and files into one review.
 - [x] Show session IDs and edit metadata on the cursor-line annotation.
 - [x] Link to nearby agent context, subagent assignments, and the current plan.
 - [x] Try VS Code’s SCM gutter for inline edit previews and review actions.
-- [ ] Preserve attribution across partial edits and file renames when the
+- [x] Load matching diff previews from saved sessions without starting a daemon.
+- [x] Preserve attribution across partial edits and file renames when the
   match is unambiguous.
-- [ ] Jump between agent-authored edits and filter them by conversation or agent.
-- [ ] Let users inspect, rebuild, and clear the local index.
-- [ ] Investigate attribution for changes made outside structured file tools
-  if Polytoken can identify their origin.
+- [x] Jump between agent-authored edits and filter them by conversation or agent.
+- [x] Let users inspect, rebuild, and clear the local index.
+- [x] Investigate changes outside structured file tools. Polytoken `423635e3f`
+  records no file write targets for shell tools. Leave these unattributed until
+  the daemon can identify the writer and the changed lines.
 
 ## Multi-agent activity and worktrees
 

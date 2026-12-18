@@ -60,10 +60,51 @@ pub async fn index_saved_edits(
 }
 
 #[napi]
-pub async fn match_edits(db: String, path: String, document: String) -> Result<String> {
+pub async fn saved_edit_previews(
+    root: String,
+    session: String,
+    path: String,
+    worker: Option<String>,
+) -> Result<String> {
     tokio::task::spawn_blocking(move || {
-        let hits = polytoken_core::attribution::lookup(Path::new(&db), &path, &document)
+        let previews = polytoken_core::attribution::saved_previews(
+            Path::new(&root),
+            &session,
+            worker.as_deref(),
+            &path,
+        )
+        .map_err(js_error)?;
+        serde_json::to_string(&previews).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
+pub async fn manage_attribution(db: String, project: String, clear: bool) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let stats = polytoken_core::attribution::manage_index(Path::new(&db), &project, clear)
             .map_err(js_error)?;
+        serde_json::to_string(&stats).map_err(js_error)
+    })
+    .await
+    .map_err(js_error)?
+}
+
+#[napi]
+pub async fn match_edits(
+    db: String,
+    path: String,
+    document: String,
+    include_partial: Option<bool>,
+) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let lookup = if include_partial.unwrap_or(false) {
+            polytoken_core::attribution::candidates
+        } else {
+            polytoken_core::attribution::lookup
+        };
+        let hits = lookup(Path::new(&db), &path, &document).map_err(js_error)?;
         serde_json::to_string(&hits).map_err(js_error)
     })
     .await

@@ -1,9 +1,39 @@
 import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { editStarts, matchPartial } from '../dist/attributionMatches.js';
+
+test('partial attribution needs unique context, yields to exact matches and never crosses hunks', () => {
+  const edit = () => ({ lines: [], diff: { files: [{ lines: [
+    { kind: 'context', text: 'function load() {' },
+    { kind: 'removed', text: '  return original;' },
+    { kind: 'added', text: '  return readFile(path);' },
+    { kind: 'context', text: '}' },
+    { kind: 'hunk', text: '@@' },
+    { kind: 'added', text: '  const fallback = true;' },
+  ] }] } });
+  const text = '// moved\nfunction load() {\n  return readFile(name);\n}\nconst fallback = true;';
+  const changed = edit();
+  matchPartial(text, [changed]);
+  assert.deepEqual(changed.lines, [2, 4]);
+  assert.deepEqual(changed.partial, [2, 4]);
+  const ambiguous = [edit(), edit()];
+  matchPartial(text, ambiguous);
+  assert.deepEqual(ambiguous.map(hit => hit.lines), [[], []]);
+  const older = edit();
+  matchPartial(text, [older, { lines: [2, 4] }]);
+  assert.deepEqual(older.lines, []);
+  const repeated = edit();
+  matchPartial(text + '\n' + text, [repeated]);
+  assert.deepEqual(repeated.lines, []);
+  const unrelated = edit();
+  matchPartial('function load() {\n  return somethingElse();\n}\nconst fallback = false;', [unrelated]);
+  assert.deepEqual(unrelated.lines, []);
+  assert.deepEqual(editStarts([{ lines: [2, 3, 7] }, { lines: [1, 7] }]), [1, 2, 7]);
+});
 
 test('sibling edits share a parent draft but navigate to distinct workers', { timeout: 5000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'polytoken-attribution-'));
@@ -12,8 +42,9 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const lines = ['const first = 1;', 'const second = 2;'];
   const commands = new Map();
   const gutters = new Map();
-  let themeChanged, selectionChanged, annotation, provider, scm;
+  let themeChanged, selectionChanged, annotation, provider, scm, pick = 'worker:b';
   const ready = Promise.withResolvers();
+  const crossSession = Promise.withResolvers();
   const disposable = () => ({ dispose() {} });
   const editor = {
     document: { uri: { scheme: 'file', fsPath: path, toString: () => path, with: () => `before:${path}` },
@@ -21,7 +52,8 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       getText: range => range && range.start.line === range.end.line ? lines[range.start.line] : lines.join('\n'),
       lineAt: line => ({ range: { isEmpty: false, start: { line, character: 0 },
         end: { line, character: lines[line].length } } }), offsetAt: () => 34 },
-    selection: { isEmpty: false, start: { line: 0, character: 0 }, end: { line: 1, character: 17 } },
+    selection: { isEmpty: false, active: { line: 0 }, start: { line: 0, character: 0 }, end: { line: 1, character: 17 } },
+    revealRange() {},
     setDecorations(type, items) {
       if (type.icon) {
         if (items.length) gutters.set(type.icon, items.length);
@@ -31,6 +63,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       annotation = items[0];
       const text = annotation?.renderOptions.after.contentText;
       if (text?.includes('2 edits')) ready.resolve(text);
+      if (annotation?.hoverMessage.value.includes('Archived session')) crossSession.resolve();
     },
   };
   const vscode = {
@@ -43,21 +76,24 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       appendMarkdown(text) { this.value += text; return this; }
     },
     Range: class { constructor(start, end) { this.start = start; this.end = end; } },
+    Selection: class { constructor(start, end) { this.active = this.start = start; this.end = end; this.isEmpty = true; } },
+    TextEditorRevealType: { InCenterIfOutsideViewport: 1 },
     EventEmitter: class { dispose() {} },
     scm: { createSourceControl() { return scm = { inputBox: {}, dispose() { scm = undefined; } }; } },
     commands: { executeCommand() {}, registerCommand(id, callback) { commands.set(id, callback); return disposable(); } },
-    workspace: { registerTextDocumentContentProvider(_, value) { provider = value; return disposable(); },
+    workspace: { workspaceFolders: [{ uri: { fsPath: root } }],
+      registerTextDocumentContentProvider(_, value) { provider = value; return disposable(); },
       getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
-      onDidChangeConfiguration: disposable, onDidChangeTextDocument: disposable },
+      onDidRenameFiles: disposable, onDidChangeConfiguration: disposable, onDidChangeTextDocument: disposable },
     window: { activeTextEditor: editor, activeColorTheme: { kind: 2 },
       onDidChangeActiveColorTheme(listener) { themeChanged = listener; return disposable(); },
       createTextEditorDecorationType({ gutterIconPath: icon }) { return { icon, dispose() { gutters.delete(icon); } }; },
       onDidChangeActiveTextEditor: disposable, onDidChangeWindowState: disposable,
       onDidChangeTextEditorSelection(listener) { selectionChanged = listener; return disposable(); },
-      showQuickPick: async items => items.find(item => item.label.includes('worker:b')) },
+      showQuickPick: async items => items.find(item => item.label.includes(pick)) },
   };
   const load = Module._load;
-  let Attribution, sessionHue, attributionBase;
+  let Attribution, sessionHue, attributionBase, native;
   try {
     Module._load = function (id, ...args) {
       if (id === 'vscode') return vscode;
@@ -65,6 +101,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     };
     ({ Attribution, sessionHue } = createRequire(import.meta.url)('../dist/attribution.js'));
     ({ attributionBase } = createRequire(import.meta.url)('../dist/attributionDiff.js'));
+    ({ native } = createRequire(import.meta.url)('../dist/sessions.js'));
   } finally {
     Module._load = load;
   }
@@ -81,10 +118,10 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     assert.deepEqual(ref, { projectPath: root, sessionId: 'parent123' });
     return { attach: part => attached.push(part), revealEdit: (...args) => jumps.push(args) };
   }, async (document, range, target) => { notes.push([document.getText(range), target]); },
-  id => ({
+  id => id === 'parent123' ? ({
     editContext: (_, worker) => ({ plan: true, row: { kind: 'tool' }, prompt: `Inspect ${worker}` }),
     showPlan: () => plans.push(id),
-  }));
+  }) : undefined);
   t.after(() => attribution.dispose());
   const session = { id: 'parent123', title: 'Refactor', messages: [] };
   const workers = ['worker:a', 'worker:b'];
@@ -148,6 +185,19 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   themeChanged();
   assert.deepEqual([...gutters.values()], [1]);
   assert.ok(!gutters.has(dark));
+  editor.selection = previous;
+  commands.get('polytoken.nextAttribution')();
+  assert.equal(editor.selection.active.line, 1);
+  commands.get('polytoken.previousAttribution')();
+  assert.equal(editor.selection.active.line, 0);
+  await commands.get('polytoken.filterAttribution')();
+  assert.equal(gutters.size, 0);
+  commands.get('polytoken.previousAttribution')();
+  assert.equal(editor.selection.active.line, 1);
+  pick = 'All edits';
+  await commands.get('polytoken.filterAttribution')();
+  assert.equal(gutters.size, 1);
+  pick = 'worker:b';
   toggle();
   assert.equal(scm, undefined);
   editor.selection = previous;
@@ -160,4 +210,34 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   assert.deepEqual(jumps, []);
   await commands.get('polytoken.showAttribution')();
   assert.deepEqual(jumps, [['same-call-id', 'worker:b', false]]);
+
+  // A stopped session and an open worker touched the same line. Selecting
+  // the archived author must use its own preview and review destination.
+  const oldData = process.env.POLYTOKEN_DATA_PATH;
+  process.env.POLYTOKEN_DATA_PATH = root;
+  t.after(() => {
+    if (oldData === undefined) delete process.env.POLYTOKEN_DATA_PATH;
+    else process.env.POLYTOKEN_DATA_PATH = oldData;
+  });
+  const logs = join(root, 'sessions-v1');
+  await mkdir(join(logs, 'archive'), { recursive: true });
+  const log = [
+    { type: 'assistant', blocks: [{ type: 'tool_use', name: 'file_edit_search_replace', id: 'same-call-id' }] },
+    { type: 'tool_result', results: [{ tool_use_id: 'same-call-id', write_target: path,
+      live_display: { diff_preview: { old_path: path, new_path: path, omitted_line_count: 0,
+        lines: [{ removed: 'archived original' }, { added: lines[1] }] } } }] },
+  ];
+  await writeFile(join(logs, 'archive', 'log.jsonl'), log.map(message => JSON.stringify({ message })).join('\n'));
+  await native.indexSavedEdits(join(root, 'attribution.sqlite'), logs, root, 'archive', 'Archived session');
+  attribution.forget(root, 'archive');
+  await crossSession.promise;
+  assert.match(annotation.hoverMessage.value, /parent123/);
+  pick = 'Archived session';
+  await commands.get('polytoken.filterAttribution')();
+  toggle();
+  const original = scm.quickDiffProvider.provideOriginalResource(editor.document.uri);
+  assert.equal(provider.provideTextDocumentContent(original), `${lines[0]}\narchived original`);
+  await commands.get('polytoken.commentChange')(editor.document.uri, changes, 0);
+  assert.deepEqual(notes.pop(), [lines[1], { projectPath: root, sessionId: 'archive' }]);
+  assert.equal(attached.length, 1);
 });
