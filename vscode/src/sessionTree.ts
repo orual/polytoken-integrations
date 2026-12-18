@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { readdir, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileDecorations, linkedRoots, sessionRoot } from "./changes";
-import type { Entry, Sessions, SessionRef } from "./sessions";
+import { native, type Entry, type Sessions, type SessionRef } from "./sessions";
 import type { Note, ReviewQueue } from "./review";
 import { indicators, SidebarActivity } from "./sidebarActivity";
 
@@ -132,6 +132,13 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
 
   async getChildren(node?: Node): Promise<Node[]> {
     if (!node) {
+      const missing = !await native.cliPath();
+      await vscode.commands.executeCommand("setContext", "polytoken.cliMissing", missing);
+      if (missing) {
+        this.rows.clear();
+        this.activity.show(this.visible, []);
+        return [];
+      }
       const entries = await this.sessions.getChildren();
       this.grouped = vscode.workspace.getConfiguration("polytoken").get<boolean>("groupSessionsByProject", false);
       const projects = (vscode.workspace.workspaceFolders ?? []).map<Project>(folder => ({ kind: "project", folder, sessions: [], explorers: [] }));

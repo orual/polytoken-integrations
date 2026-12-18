@@ -46,6 +46,25 @@ impl Summary {
     }
 }
 
+// Remote extension hosts often inherit a PATH that omits the installer’s
+// default directory. Never change the environment of the shared Node process.
+pub fn cli_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::home_dir();
+    std::env::split_paths(&path)
+        .chain(home.iter().map(|dir| dir.join(".local/bin")))
+        .chain(home.iter().map(|dir| dir.join("bin")))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("polytoken"))
+        .find(|file| {
+            file.is_file() && rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok()
+        })
+}
+
+pub fn cli_command() -> Command {
+    Command::new(cli_path().unwrap_or_else(|| "polytoken".into()))
+}
+
 #[derive(Debug, Default)]
 pub struct Launch {
     pub existing: Option<String>,
@@ -81,7 +100,7 @@ impl Launch {
 
     pub async fn list(&self, cwd: Option<&Path>) -> Result<Vec<Summary>> {
         let root = cwd.map(Path::canonicalize).transpose()?;
-        let output = Command::new("polytoken")
+        let output = cli_command()
             .args(["sessions", "--all", "--format", "json"])
             .output()
             .await
@@ -112,7 +131,7 @@ impl Launch {
         if row.is_live {
             return Ok(None);
         }
-        let mut command = Command::new("polytoken");
+        let mut command = cli_command();
         let prepared = prepare(&mut command)?;
         let output = command
             .args(["continue", "--no-attach", "--", id])
@@ -147,7 +166,7 @@ impl Launch {
                 id.to_owned()
             }
             (None, Some(id)) => id.clone(),
-            (None, None) => self.start(cwd, &mut Command::new("polytoken")).await?,
+            (None, None) => self.start(cwd, &mut cli_command()).await?,
         };
         let daemon = Daemon::attach(&id, cwd)
             .await
@@ -239,7 +258,7 @@ enum ReceiptPolicy {
 
 impl LiveSession {
     pub async fn list() -> Result<Vec<Self>> {
-        let output = Command::new("polytoken")
+        let output = cli_command()
             .args(["sessions", "--format", "json"])
             .output()
             .await

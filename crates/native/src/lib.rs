@@ -234,6 +234,14 @@ pub async fn session_activity(
 }
 
 #[napi]
+pub async fn cli_path() -> Option<String> {
+    polytoken_core::cli_path()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+#[napi]
 pub async fn create_session(project_path: String) -> Result<Session> {
     open_session(project_path, None).await
 }

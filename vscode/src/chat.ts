@@ -29,6 +29,11 @@ export function participant(refresh: () => void) {
       const text = prompt(request);
       const folder = ref ? workspace(ref.projectPath) : await chooseProject();
       if (!folder || token.isCancellationRequested) return;
+      if (!await native.cliPath()) {
+        stream.markdown("Set up Polytoken on this workspace host, then send your message again.");
+        stream.button({ command: "polytoken.setup", title: "Install and Set Up" });
+        return;
+      }
       const projectPath = folder.uri.fsPath;
       const session = ref ? await native.attachSession(projectPath, ref.sessionId) : await native.createSession(projectPath);
       ref = { projectPath, sessionId: session.id };

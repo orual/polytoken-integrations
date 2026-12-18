@@ -39,7 +39,8 @@ export async function chooseProject() {
 
 export async function openTui(ref: SessionRef) {
   // The live registry reports TUI attachments; `sessions --all` omits them.
-  const { stdout } = await promisify(execFile)("polytoken", ["sessions", "--format", "json"]);
+  const cli = await native.cliPath() ?? "polytoken";
+  const { stdout } = await promisify(execFile)(cli, ["sessions", "--format", "json"]);
   const live: { session_id: string; attachment_state: string }[] = JSON.parse(stdout);
   if (live.some(row => row.session_id === ref.sessionId && row.attachment_state === "attached")) {
     void vscode.window.showWarningMessage("A TUI is already attached to this session. Detach it in the other terminal, then try again.");
@@ -48,7 +49,7 @@ export async function openTui(ref: SessionRef) {
   vscode.window.createTerminal({
     name: `Polytoken · ${ref.sessionId}`,
     cwd: vscode.Uri.file(ref.projectPath),
-    shellPath: "polytoken",
+    shellPath: cli,
     shellArgs: ["continue", "--", ref.sessionId],
     location: vscode.TerminalLocation.Editor,
   }).show();
@@ -247,7 +248,7 @@ export class Sessions {
     if (file.scheme !== "file" || !file.fsPath.toLowerCase().endsWith(".html")) {
       throw new Error("Choose an .html file on the workspace host.");
     }
-    await promisify(execFile)("polytoken", ["export-session", "--output-file", file.fsPath, "--force", "--", row.id]);
+    await promisify(execFile)(await native.cliPath() ?? "polytoken", ["export-session", "--output-file", file.fsPath, "--force", "--", row.id]);
     void vscode.window.showInformationMessage(`Exported session to ${file.fsPath}`);
   }
 

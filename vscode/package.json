@@ -132,6 +132,7 @@
       }
     },
     "commands": [
+      { "command": "polytoken.setup", "title": "Install and Set Up", "category": "Polytoken" },
       { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
       { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(symbol-color)", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
@@ -173,7 +174,12 @@
     },
     "viewsWelcome": [{
       "view": "polytoken.sessions",
-      "contents": "No sessions in this workspace.\n[New Session](command:polytoken.newSession)"
+      "when": "polytoken.cliMissing",
+      "contents": "Polytoken is not installed on this workspace host.\n[Install and Set Up](command:polytoken.setup)"
+    }, {
+      "view": "polytoken.sessions",
+      "when": "!polytoken.cliMissing",
+      "contents": "No sessions in this workspace.\n[New Session](command:polytoken.newSession)\n[Configure Polytoken](command:polytoken.setup)"
     }],
     "submenus": [{ "id": "polytoken.selection", "label": "More Polytoken Actions" }],
     "menus": {
@@ -246,7 +252,7 @@
     "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",
     "build": "npm run native && npm run check && tsc && vite build && cp ../plugins/comment/install.cjs ../plugins/comment/publisher.json dist/",
     "test": "node --experimental-strip-types --test test/*.mjs webview/*.test.mjs",
-    "test:ci": "node --experimental-strip-types --test test/attachments.mjs test/attribution.mjs test/diff.mjs test/feedback.mjs test/focus.mjs test/plugin.mjs test/protocol.mjs test/reconnect.mjs test/release-notes.mjs test/review.mjs test/transport.mjs webview/*.test.mjs",
+    "test:ci": "node --experimental-strip-types --test test/attachments.mjs test/attribution.mjs test/diff.mjs test/feedback.mjs test/focus.mjs test/plugin.mjs test/protocol.mjs test/reconnect.mjs test/release-notes.mjs test/review.mjs test/setup.mjs test/transport.mjs webview/*.test.mjs",
     "package": "npm run build && node package.mjs"
   },
   "devDependencies": {

@@ -2,15 +2,19 @@
 
 Use [Polytoken](https://polytoken.dev) in VS Code: open sessions in editor tabs, browse files where the agent is operating as well as in linked Git or Jujutsu worktrees, review agent plans and work inline, monitor subagents and background jobs, and generally get things done in a better environment than a terminal, with familiar niceties.
 
-What's Polytoken? It is an LLM agent harness, and a pretty good one. Install and configure the `polytoken` CLI at [polytoken.dev](https://polytoken.dev) (see the [docs](https://docs.polytoken.dev) for setup), then open a trusted project in VS Code.
+What's Polytoken? It is an LLM agent harness, and a pretty good one. Open a trusted project in VS Code and run **Polytoken: Install and Set Up** to get started.
 
 Maintained by [orual](https://bsky.app/profile/nonbinary.computer). Report extension bugs on [GitHub](https://github.com/orual/polytoken-integrations/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).
 
 ## Requirements and installation
 
-Install `polytoken` on the machine that hosts your workspace and run the initial onboarding and configuration in a terminal to set up your inference provider and model(s). The VS Code extension host needs `polytoken` on its `PATH`.
+For Remote SSH, Remote Tunnels, and WSL, connect to the remote window first. Install the extension there so it runs alongside the workspace and daemon.
 
-For Remote SSH, Remote Tunnels, and WSL, it's best to connect to the remote window first and install the extension there so it runs alongside the workspace and daemon over loopback.
+Choose **Install and Set Up** in the Polytoken sidebar or run **Polytoken: Install and Set Up** from the Command Palette. The extension looks for `polytoken` on the workspace host’s `PATH`, then in `~/.local/bin` and `~/bin`. If it’s missing, the extension asks before downloading the latest release to `~/.local/bin/polytoken` and verifies its SHA-256 before installation. It leaves existing installations, shell profiles, and update settings alone.
+
+In the terminal that opens, [connect a provider and choose a default model](https://docs.polytoken.dev/quick-start/). Save your configuration, then click **+** in the sidebar. Run the setup command again whenever you want to reopen `polytoken config ui`.
+
+For [manual CLI installation](https://docs.polytoken.dev/installation/), use **Polytoken 0.10.3 or newer**. Earlier 0.10 releases lack the session directory information needed to stage attachments.
 
 <details>
 <summary><strong>Manual installation and compatibility</strong></summary>

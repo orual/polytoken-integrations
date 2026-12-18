@@ -727,7 +727,7 @@ if (process.argv[2] === '--host') {
       }
       const directive = payload.messages.at(-1)?.content?.[0]?.text;
       if (directive?.includes('Re-ask that exact question') && tools.some(tool => tool.name === 'ask_user_question')) {
-        const input = JSON.parse(directive.split('\n\n')[1]);
+        const input = JSON.parse(directive.slice(directive.indexOf('{'), directive.lastIndexOf('}') + 1));
         response(res, { name: 'ask_user_question', id: 'reasked', input });
         return;
       }

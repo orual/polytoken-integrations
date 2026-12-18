@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::process::Command;
 
 #[derive(Debug, Default)]
 pub struct Launch(polytoken_core::Launch);
@@ -81,7 +80,7 @@ impl Launch {
             }
             (None, Some(id)) => (id.clone(), None),
             (None, None) => {
-                let mut command = Command::new("polytoken");
+                let mut command = polytoken_core::cli_command();
                 let bridge =
                     crate::mcp::Bridge::prepare(&mut command, cwd, std::mem::take(&mut servers))?;
                 (self.0.start(cwd, &mut command).await?, bridge)

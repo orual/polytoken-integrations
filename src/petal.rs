@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 /// route per model. Use registry names, not labels or effort variants.
 pub async fn print_config() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
-    let report = tokio::process::Command::new("polytoken")
+    let report = polytoken_core::cli_command()
         .args(["models", "--format", "json"])
         .output()
         .await

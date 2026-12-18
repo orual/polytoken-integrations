@@ -5,6 +5,7 @@ import { Attribution } from "./attribution";
 import { CommentAnchors } from "./commentAnchors";
 import { chooseProject, native, openTui, resumeSession, Sessions, type SessionRef } from "./sessions";
 import { participant } from "./chat";
+import { setupCommand } from "./setup";
 import { Conversation } from "./conversation";
 import type { Session } from "../native";
 import { WorkspaceFocus } from "./focus";
@@ -125,6 +126,7 @@ export function activate(context: vscode.ExtensionContext) {
     attribution,
     review,
     plans,
+    setupCommand(refresh),
     vscode.commands.registerCommand("polytoken.installCommentPlugin", async () => {
       const folder = await chooseProject();
       if (!folder) return;
@@ -158,7 +160,7 @@ export function activate(context: vscode.ExtensionContext) {
       try {
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
           title: "Verifying and installing the Polytoken comment plugin…" },
-        () => install(version, project, file?.fsPath, choice === "Replace Existing", checksum));
+        async () => install(version, project, file?.fsPath, choice === "Replace Existing", checksum, await native.cliPath() ?? "polytoken"));
       } catch (error) {
         const help = "Setup instructions";
         if (await vscode.window.showErrorMessage(`Comment plugin: ${error}`, help) === help) {
@@ -188,8 +190,16 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("polytoken.newSession", async () => {
       const folder = await chooseProject();
       if (!folder) return;
+      if (!await native.cliPath()) return vscode.commands.executeCommand("polytoken.setup");
       const path = folder.uri.fsPath;
-      await display(path, await native.createSession(path));
+      try {
+        await display(path, await native.createSession(path));
+      } catch (error) {
+        const setup = "Open Setup";
+        if (await vscode.window.showErrorMessage(`Polytoken: ${error}`, setup) === setup) {
+          await vscode.commands.executeCommand("polytoken.setup");
+        }
+      }
     }),
     vscode.commands.registerCommand("polytoken.openSession", async (arg?: SessionRef) => { await open(arg); }),
     vscode.commands.registerCommand("polytoken.searchSessions", async () => {

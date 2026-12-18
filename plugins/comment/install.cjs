@@ -22,7 +22,7 @@ async function download(version, filename) {
   return Buffer.concat(chunks);
 }
 
-async function install(version, project, localFile, replace = false, unsignedSha256) {
+async function install(version, project, localFile, replace = false, unsignedSha256, cli = "polytoken") {
   const unsigned = unsignedSha256 !== undefined;
   if (unsigned && (!/^[a-f0-9]{64}$/.test(unsignedSha256) ||
       (publisher.unsignedSha256 && publisher.unsignedSha256 !== unsignedSha256))) {
@@ -40,7 +40,7 @@ async function install(version, project, localFile, replace = false, unsignedSha
     await writeFile(file, bytes, { mode: 0o600 });
     const verify = ["plugin-dev", "verify"];
     if (!unsigned) verify.push("--require-signature");
-    const { stdout } = await run("polytoken", [...verify, file], { timeout: 30000 });
+    const { stdout } = await run(cli, [...verify, file], { timeout: 30000 });
     if (!stdout.startsWith(`manifest: name=${publisher.plugin_name} version=`)) {
       throw new Error("Expected the comment plugin.");
     }
@@ -55,7 +55,7 @@ async function install(version, project, localFile, replace = false, unsignedSha
     }
     const args = ["plugin-dev", "install", "--project", resolve(project)];
     if (replace) args.push("--force");
-    const result = await run("polytoken", [...args, file], { timeout: 30000 });
+    const result = await run(cli, [...args, file], { timeout: 30000 });
     return result.stdout.trim();
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -23,6 +23,14 @@ After building, run `npm test` from `vscode/` on Linux with `polytoken` on `PATH
 
 Set `POLYTOKEN_TEST_VSCODE` to the absolute path of `code` to also run multi-tab editor tests in a disposable VS Code window.
 
+To check a CLI release without replacing your installation, put its directory first on `PATH` for the test process. For example, from `vscode/`:
+
+```sh
+PATH="/path/to/cli-directory:$PATH" node --test test/crash.mjs
+```
+
+Test the minimum supported release and the current `latest` channel when changing the daemon integration. On Linux x64, 0.10.3 and 0.10.4 passed this suite. Versions 0.10.0–0.10.2 failed attachment staging because `/state` omitted `session_dir`.
+
 ## CI builds and releases
 
 The [Build VS Code extension](https://github.com/orual/polytoken-integrations/actions/workflows/vsix.yml) workflow runs on manual dispatch. It builds `darwin-arm64` on macOS and uses native x64 and ARM64 runners for both Linux variants.

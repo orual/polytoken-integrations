@@ -509,7 +509,7 @@ async fn export(daemon: &Daemon, id: &str) -> Result<String> {
         .parent()
         .context("Missing sessions root")?
         .join(format!("export-{id}-{}.html", uuid::Uuid::new_v4()));
-    let status = tokio::process::Command::new("polytoken")
+    let status = polytoken_core::cli_command()
         .args(["export-session", id, "--output-file"])
         .arg(&output)
         .stdin(std::process::Stdio::null())
