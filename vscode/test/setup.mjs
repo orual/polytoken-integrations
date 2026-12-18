@@ -11,13 +11,13 @@ const require = createRequire(import.meta.url);
 const native = require('../native/polytoken.node');
 const binary = '#!/bin/sh\nprintf "[]"\n';
 
-function downloads(t, bytes = binary) {
+function downloads(t, bytes = binary, version = '1.2.3') {
   const artifact = releaseFiles(process.platform, process.arch).binary;
   const sha = createHash('sha256').update(binary).digest('hex');
   const urls = new Map([
     ['channels.json', JSON.stringify({ product: 'polytoken', schema: 1, channels: { latest: '1.2.3', stable: '1.2.2' } })],
-    [`1.2.3/SHA256SUMS.${process.platform === 'darwin' ? 'macos' : 'linux'}`, `${sha}  ${artifact}\n`],
-    [`1.2.3/${artifact}`, bytes],
+    [`${version}/SHA256SUMS.${process.platform === 'darwin' ? 'macos' : 'linux'}`, `${sha}  ${artifact}\n`],
+    [`${version}/${artifact}`, bytes],
   ]);
   return t.mock.method(globalThis, 'fetch', async url => {
     const path = new URL(url);
@@ -40,8 +40,8 @@ test('a bad download leaves no executable and a concurrent install wins', async 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'polytoken');
   const { signal } = new AbortController();
-  const bad = downloads(t, 'truncated');
-  await assert.rejects(installCli(path, signal), /checksum mismatch/);
+  const bad = downloads(t, 'truncated', '1.2.2');
+  await assert.rejects(installCli(path, signal, 'stable'), /checksum mismatch/);
   assert.deepEqual(await readdir(dir), []);
   bad.mock.restore();
   downloads(t);

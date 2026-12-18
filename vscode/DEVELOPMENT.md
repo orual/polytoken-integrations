@@ -23,11 +23,26 @@ After building, run `npm test` from `vscode/` on Linux with `polytoken` on `PATH
 
 Set `POLYTOKEN_TEST_VSCODE` to the absolute path of `code` to also run multi-tab editor tests in a disposable VS Code window.
 
-To check a CLI release without replacing your installation, put its directory first on `PATH` for the test process. For example, from `vscode/`:
+### CLI compatibility
+
+[VS Code CLI compatibility](../.github/workflows/vscode-compat.yml) builds the extension once on Linux x64 and runs the daemon integration suite against both public channels daily at 06:23 UTC. You can also start it from GitHub Actions. These checks do not publish anything.
+
+After `npm run build`, run either check from `vscode/` on Linux:
 
 ```sh
-PATH="/path/to/cli-directory:$PATH" node --test test/crash.mjs
+npm run test:compat -- stable
+npm run test:compat -- latest
 ```
+
+The runner uses the extension’s checksum-verified installer in a temporary directory. It prints the CLI version and removes the download after the test.
+
+To test **Polytoken’s `main` tip** before release, build the CLI at that revision in the private project’s build environment. Run the same suite there against the resulting executable, recording the upstream commit alongside the result:
+
+```sh
+npm run test:compat -- /absolute/path/to/polytoken
+```
+
+This mode uses the supplied binary without downloading a release or replacing your installed CLI. Keep private builds and their logs in the private environment. The public workflow needs no upstream credentials.
 
 Test the minimum supported release and the current `latest` channel when changing the daemon integration. On Linux x64, 0.10.3 and 0.10.4 passed this suite. Versions 0.10.0–0.10.2 failed attachment staging because `/state` omitted `session_dir`.
 

@@ -14,7 +14,7 @@ export function releaseFiles(platform: string, arch: string) {
   return { binary: `${os}-${arch === "x64" ? "amd64" : arch}/polytoken`, checksums: `SHA256SUMS.${os}` };
 }
 
-export async function installCli(destination: string, signal: AbortSignal) {
+export async function installCli(destination: string, signal: AbortSignal, channel: "latest" | "stable" = "latest") {
   const files = releaseFiles(process.platform, process.arch);
   async function download(path: string) {
     const response = await fetch(`${base}/${path}`, { signal, redirect: "error" });
@@ -23,7 +23,7 @@ export async function installCli(destination: string, signal: AbortSignal) {
   }
 
   const metadata = await (await download("channels.json")).json();
-  const version = metadata?.channels?.latest;
+  const version = metadata?.channels?.[channel];
   if (metadata?.product !== "polytoken" || metadata.schema !== 1 ||
       typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error("Invalid Polytoken release metadata.");
@@ -55,6 +55,7 @@ export async function installCli(destination: string, signal: AbortSignal) {
     signal.throwIfAborted();
     // Publish only the verified file, without replacing another install or a symlink.
     await link(file, destination);
+    return version;
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
