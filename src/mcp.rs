@@ -2,6 +2,7 @@
 //! relay mode. Only the socket address crosses the daemon process boundary.
 use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
 use anyhow::{Context, Result, bail, ensure};
+use iddqd::{BiHashItem, BiHashMap, IdOrdItem, IdOrdMap, bi_upcast, id_upcast};
 use rmcp::{
     ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -12,8 +13,10 @@ use rmcp::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    borrow::Cow,
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
+    hash::RandomState,
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -29,6 +32,18 @@ use tokio::{
 };
 
 const SOCKET: &str = "POLYTOKEN_ACP_SOCKET";
+
+struct CatalogServer(McpServerStdio);
+
+impl IdOrdItem for CatalogServer {
+    type Key<'a> = &'a str;
+
+    fn key(&self) -> &str {
+        &self.0.name
+    }
+
+    id_upcast!();
+}
 
 pub struct Bridge {
     task: JoinHandle<()>,
@@ -199,7 +214,7 @@ impl Bridge {
     }
 
     fn listen(cwd: &Path, servers: Vec<McpServer>, socket: PathBuf, file: File) -> Result<Self> {
-        let mut catalog = BTreeMap::new();
+        let mut catalog = IdOrdMap::new();
         for server in servers {
             let McpServer::Stdio(server) = server else {
                 bail!("Only stdio MCP servers are supported");
@@ -210,7 +225,7 @@ impl Bridge {
             );
             ensure!(valid_name(&server.name), "Invalid MCP server name");
             ensure!(
-                catalog.insert(server.name.clone(), server).is_none(),
+                catalog.insert_unique(CatalogServer(server)).is_ok(),
                 "Duplicate MCP server name"
             );
         }
@@ -258,7 +273,7 @@ enum Route {
 /// selects from the ACP client's catalog, not an arbitrary executable.
 async fn serve(
     mut stream: UnixStream,
-    catalog: &BTreeMap<String, McpServerStdio>,
+    catalog: &IdOrdMap<CatalogServer>,
     cwd: &Path,
     mut registry: &File,
 ) -> Result<()> {
@@ -282,7 +297,7 @@ async fn serve(
     let mut aggregate = Aggregate::default();
     match route {
         Route::Server(name) => {
-            if let Some(server) = catalog.get(&name) {
+            if let Some(CatalogServer(server)) = catalog.get(name.as_str()) {
                 // Dedicated routes preserve the entire MCP protocol verbatim.
                 let mut child = spawn(server, cwd)?;
                 let (mut rx, mut tx) = stream.split();
@@ -297,7 +312,8 @@ async fn serve(
         }
         Route::Remaining(excluded) => {
             let connections = catalog
-                .values()
+                .iter()
+                .map(|CatalogServer(server)| server)
                 .filter(|s| !excluded.contains(&s.name))
                 .map(|server| async move {
                     tokio::time::timeout(Duration::from_secs(10), Backend::connect(server, cwd))
@@ -360,28 +376,52 @@ impl Backend {
     }
 }
 
+struct RoutedTool {
+    tool: Tool,
+    original: Cow<'static, str>,
+    backend: usize,
+    position: usize,
+}
+
+impl BiHashItem for RoutedTool {
+    type K1<'a> = &'a str;
+    type K2<'a> = usize;
+
+    fn key1(&self) -> &str {
+        &self.tool.name
+    }
+
+    fn key2(&self) -> usize {
+        self.position
+    }
+
+    bi_upcast!();
+}
+
 #[derive(Default)]
 struct Aggregate {
     backends: Vec<Backend>,
-    tools: Vec<Tool>,
-    routes: BTreeMap<String, (usize, String)>,
+    tools: BiHashMap<RoutedTool, RandomState>,
 }
 
 impl Aggregate {
     fn add(&mut self, backend: Backend, tools: Vec<Tool>) -> Result<()> {
         for mut tool in tools {
             let name = format!("{}_{}", backend.name, tool.name);
+            let original = std::mem::replace(&mut tool.name, name.into());
+            tool.description = Some(format!("{}\nACP bridge: original tool mcp__{}__{}. Use this tool with the same arguments.",
+                tool.description.as_deref().unwrap_or_default(), backend.name, original).into());
             // Never let e.g. a_b/c silently shadow a/b_c.
+            let route = RoutedTool {
+                tool,
+                original,
+                backend: self.backends.len(),
+                position: self.tools.len(),
+            };
             ensure!(
-                self.routes
-                    .insert(name.clone(), (self.backends.len(), tool.name.to_string()))
-                    .is_none(),
+                self.tools.insert_unique(route).is_ok(),
                 "Ambiguous MCP tool name; use dedicated routes"
             );
-            tool.description = Some(format!("{}\nACP bridge: original tool mcp__{}__{}. Use this tool with the same arguments.",
-                tool.description.as_deref().unwrap_or_default(), backend.name, tool.name).into());
-            tool.name = name.into();
-            self.tools.push(tool);
         }
         self.backends.push(backend);
         Ok(())
@@ -398,7 +438,18 @@ impl ServerHandler for Aggregate {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.clone()))
+        // Hash iteration is unordered. The second key preserves the order
+        // advertised by each backend without a separate list of tools.
+        let tools = (0..self.tools.len())
+            .map(|position| {
+                let route = self
+                    .tools
+                    .get2(&position)
+                    .expect("tool positions are append-only");
+                route.tool.clone()
+            })
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -406,13 +457,13 @@ impl ServerHandler for Aggregate {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let (index, original) = self
-            .routes
-            .get(request.name.as_ref())
+        let route = self
+            .tools
+            .get1(request.name.as_ref())
             .ok_or_else(|| ErrorData::invalid_params("Unknown bridged tool", None))?;
-        request.name = original.clone().into();
+        request.name = route.original.clone();
         let unavailable = || ErrorData::internal_error("Bridged MCP server unavailable", None);
-        let mut call = self.backends[*index]
+        let mut call = self.backends[route.backend]
             .client
             .send_request_with_option(
                 ClientRequest::CallToolRequest(Request::new(request)),
