@@ -111,6 +111,7 @@
   let childStream = $state<StreamPart[]>([]);
   let answering = $state<string[]>([]);
   let pending = $state<Pending>({ permissions: [], decisions: [], needsTui: false });
+  let thread: HTMLElement;
   let transcript: HTMLElement = $state()!;
   let searching = $state(false);
   let follow = $state(true);
@@ -173,7 +174,6 @@
     }
     if (draft && draft !== text) savedDrafts = [...savedDrafts, draft];
     draft = text;
-    follow = true;
     void tick().then(() => composer.focusEnd());
   }
 
@@ -227,14 +227,14 @@
 
   onMount(() => {
     function focusPrompt(event: MouseEvent) {
-      if (event.target !== transcript && !(event.target instanceof HTMLElement && event.target.matches(".thread-content, .composer"))) return;
-      const prompt = transcript.querySelector<HTMLElement>(".prompt-editor");
+      if (event.target !== transcript && event.target !== thread &&
+          !(event.target instanceof HTMLElement && event.target.matches(".thread-content, .draft, .composer"))) return;
+      const prompt = thread.querySelector<HTMLElement>(".prompt-editor");
       if (prompt && event.clientY >= prompt.getBoundingClientRect().top && window.getSelection()?.isCollapsed !== false) {
         composer.focusEnd();
       }
     }
-    const scroller = transcript;
-    scroller.addEventListener("click", focusPrompt);
+    thread.addEventListener("click", focusPrompt);
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
     }
@@ -244,8 +244,8 @@
       composer.dropAt(event.clientX, event.clientY);
       void addFiles(Array.from(event.dataTransfer.files));
     }
-    scroller.addEventListener("dragover", dragOver);
-    scroller.addEventListener("drop", drop);
+    thread.addEventListener("dragover", dragOver);
+    thread.addEventListener("drop", drop);
     function resize() {
       drawer = false;
     }
@@ -472,9 +472,9 @@
     window.addEventListener("keydown", escape);
     vscode.postMessage({ type: "ready" });
     return () => {
-      scroller.removeEventListener("click", focusPrompt);
-      scroller.removeEventListener("dragover", dragOver);
-      scroller.removeEventListener("drop", drop);
+      thread.removeEventListener("click", focusPrompt);
+      thread.removeEventListener("dragover", dragOver);
+      thread.removeEventListener("drop", drop);
       window.removeEventListener("message", receive);
       narrowWindow.removeEventListener("change", resize);
       window.removeEventListener("keydown", escape);
@@ -546,12 +546,13 @@
 
   <div class="workspace">
     <main class="conversation" aria-label="Conversation" inert={drawer}>
-      <div class="thread">
+      <div class="thread" bind:this={thread} class:welcome={firstMessage}>
+        <div class="history-viewport" class:separated={!follow && overflow > 0}>
         <div class="transcript" bind:this={transcript} bind:clientHeight={viewportHeight} onscroll={() => {
           scrollTop = transcript.scrollTop;
           follow = transcript.scrollHeight - scrollTop - transcript.clientHeight < 80;
         }}>
-          <div class="thread-content" class:welcome={firstMessage} bind:clientHeight={contentHeight}>
+          <div class="thread-content" bind:clientHeight={contentHeight}>
           {#if !session}
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>{connectionLost === "offline" ? "Session disconnected" : "Connecting to session…"}</h2></div>
           {:else if firstMessage}
@@ -600,14 +601,6 @@
               {/each}
             </section>
           {/if}
-          <Composer bind:this={composer} bind:draft bind:shell {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
-            allowShell={!sending && !uploading && !files.length && !excerpts.length}
-            messages={session?.messages ?? []} searchHistory={() => vscode.postMessage({ type: "promptHistory" })}
-            {matches} catalogue={session ?? undefined}
-            searchFiles={query => vscode.postMessage({ type: "searchFiles", query })}
-            {files} sessionId={session?.id} {addFiles} {restoredLayout} saveLayout={positions => layout = positions}
-            removeFile={id => vscode.postMessage({ type: "removeFile", id })}
-            disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
           </div>
         </div>
         {#if session && !firstMessage && transcript}
@@ -624,6 +617,17 @@
               oninput={event => jumpToTick(event.currentTarget.valueAsNumber)} />
           </div>
         {/if}
+        </div>
+        <div class="draft">
+          <Composer bind:this={composer} bind:draft bind:shell {send} {commands} {settings} {githubId} inline={!!session && !firstMessage}
+            allowShell={!sending && !uploading && !files.length && !excerpts.length}
+            messages={session?.messages ?? []} searchHistory={() => vscode.postMessage({ type: "promptHistory" })}
+            {matches} catalogue={session ?? undefined}
+            searchFiles={query => vscode.postMessage({ type: "searchFiles", query })}
+            {files} sessionId={session?.id} {addFiles} {restoredLayout} saveLayout={positions => layout = positions}
+            removeFile={id => vscode.postMessage({ type: "removeFile", id })}
+            disabled={!session || session.status === "disconnected" || withdrawing || runningShell} />
+        </div>
       </div>
 
       <div class="input-area">

@@ -1,5 +1,18 @@
 # VS Code engineering notes
 
+## Conversation and review
+
+Prioritise reading and drafting together, preserving scroll position and
+expanded rows when switching tabs, and collecting review notes across
+assistant responses, diffs, and files. Keep unsent notes across reloads.
+
+## Worktree scope
+
+Show where each agent is working, including linked Git worktrees and
+Jujutsu workspaces. Surface their changes and let users navigate to them.
+Leave creating, switching, and removing worktrees to users, agents, and
+the IDE.
+
 ## Linux portability
 
 Keep the glibc release builds compatible with the [VS Code Server Linux
