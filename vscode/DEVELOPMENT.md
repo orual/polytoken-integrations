@@ -44,6 +44,8 @@ npm run test:compat -- /absolute/path/to/polytoken
 
 This mode uses the supplied binary without downloading a release or replacing your installed CLI. Keep private builds and their logs in the private environment. The public workflow needs no upstream credentials.
 
+On the maintainer’s NixOS machine, run `~/.config/polytoken-dev/test-vscode-main` from anywhere in this checkout after building the extension. The helper lives alongside the local flake, outside Git. It checks that the Polytoken checkout is clean and matches `origin/main`, builds the CLI through `direnv` and `just`, then runs `test:compat` with that binary. Set `POLYTOKEN_SOURCE` to use a different checkout. It never pulls or switches branches.
+
 Test the minimum supported release and the current `latest` channel when changing the daemon integration. On Linux x64, 0.10.3 and 0.10.4 passed this suite. Versions 0.10.0–0.10.2 failed attachment staging because `/state` omitted `session_dir`.
 
 ## CI builds and releases
