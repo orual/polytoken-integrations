@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compactionEvent, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
+import { compactionEvent, parseHostMessage, QueueEvents, queuedNotice, sessionFromNative, streamPart, transcript } from '../dist/protocol.js';
 import { ChildHistory, projectJobs } from '../dist/activity.js';
 import { parseCommand } from '../dist/commands.js';
 import { promptHistory } from '../dist/promptHistory.js';
@@ -8,6 +8,19 @@ import { modelOptions, optionValue } from '../dist/modelOptions.js';
 import { Approvals, pendingRequests } from '../dist/permissions.js';
 import { providerNotice } from '../dist/provider.js';
 import { ThreadDiagnostics, inspectionReport, providerReport } from '../dist/diagnostics.js';
+
+test('rejects malformed selectors, approval prompts and file references before rendering', () => {
+  const permission = { value: 'standard', options: [{ value: 'standard', label: 'Standard' }] };
+  const packet = { type: 'settings', settings: { permission } };
+  assert.deepEqual(parseHostMessage(packet), packet);
+  permission.options[0].value = true;
+  assert.equal(parseHostMessage(packet), null);
+  assert.equal(parseHostMessage({ type: 'pending', pending: {
+    permissions: [], decisions: [{ type: 'interrogative', interrogative_type: 'plan_handoff' }], needsTui: false,
+  } }), null);
+  assert.equal(parseHostMessage({ type: 'attachments', files: [{ id: 1, size: 5, name: null }] }), null);
+  assert.equal(parseHostMessage({ type: 'context', excerpts: [{ id: 2, path: 'a' }] }), null);
+});
 
 test('inspection reports omit private fields and preserve tool exposure when filtered', () => {
   const lsp = inspectionReport('lsp', JSON.stringify({
@@ -199,6 +212,57 @@ test('worker history follows nested directory changes independently of parent an
     await history.read(source, 'worker:a');
     assert.equal(history.cwd, cwd);
   }
+});
+
+test('job projection skips malformed records and retains valid archived workers', () => {
+  const jobs = projectJobs([null, { handle: 'bad', kind: 'shell', status: null },
+    { handle: 'shell', kind: 'shell', status: { status: 'running', exit_code: '0' }, current_tool: 'invalid' }],
+  [null, { type: 'subagent_spawn_v2', handle: 'worker', launch: { cwd: '/work' } },
+    { type: 'subagent_complete', handle: 'worker', result_summary: 'done' }]);
+  assert.deepEqual(jobs.map(job => [job.handle, job.status, job.location, job.progress, job.exitCode]),
+    [['shell', 'running', undefined, undefined, undefined], ['worker', 'history', '/work', 'done', undefined]]);
+});
+
+test('prompt image packets validate every path and preserve special keys', () => {
+  assert.equal(parseHostMessage({ type: 'promptImages', images: { id: ['ok', 1] } }), null);
+  const images = JSON.parse('{"__proto__":["image.png"],"other":[]}');
+  assert.deepEqual(parseHostMessage({ type: 'promptImages', images }).images, images);
+});
+
+test('snapshot packets validate nested session data and transcript entries', () => {
+  const session = sessionFromNative({
+    sync: {}, state: { flags: [], todos: [] }, history: [], turnInFlight: false,
+  }, { id: 'session', projectPath: '/work' });
+  const tool = { id: 'edit', kind: 'tool', title: 'Edit', status: 'Completed',
+    input: [{ label: 'path', value: 'a' }], locations: [{ path: 'a', line: 1 }],
+    diff: { files: [{ path: 'a', lines: [{ kind: 'added', text: 'hello', newLine: 1 }] }] } };
+  const packet = { type: 'snapshot', session: { ...session, messages: [tool] }, sequence: 1 };
+  assert.deepEqual(parseHostMessage(packet).session, packet.session);
+  for (const invalid of [
+    { ...session, referenceModels: [{ label: 'x', levels: [1] }] },
+    { ...session, queue: { revision: '1', canWithdraw: true, items: [{ id: 'a', preview: 'x', images: '1' }] } },
+    { ...session, usage: { used: 2, limit: 5, estimated: 'yes' } },
+    { ...session, messages: [{ ...tool, input: [null] }] },
+    { ...session, messages: [{ ...tool, diff: { files: [{ path: 'a', lines: [{ kind: 'added', text: 1 }] }] } }] },
+    { ...session, messages: [{ kind: 'user', id: 'a', text: 'x', rewind: { itemId: 4 } }] },
+  ]) assert.equal(parseHostMessage({ type: 'snapshot', session: invalid }), null);
+});
+
+test('activity packets validate jobs, focus and detailed changes', () => {
+  const tool = { kind: 'tool', id: 'edit', title: 'Edit', status: 'Completed', input: [], locations: [] };
+  const activity = { jobs: [{ handle: 'job', kind: 'subagent', status: 'running', title: 'worker',
+    edits: { added: 1, removed: 0 } }], selectedHandle: 'job', focus: { kind: 'child', handle: 'worker' },
+    detail: { state: 'transcript', handle: 'job', messages: [tool], earlierEdit: tool,
+      changes: { tool: { files: [{ path: '/work/a', added: 1, removed: 0,
+        previews: [{ path: '/work/a', lines: [{ kind: 'added', text: 'hello' }] }] }] } } } };
+  assert.deepEqual(parseHostMessage({ type: 'activity', activity }).activity, activity);
+  for (const invalid of [
+    { ...activity, jobs: [{ ...activity.jobs[0], edits: { added: '1', removed: 0 } }] },
+    { ...activity, focus: { kind: 'child' } },
+    { ...activity, detail: { ...activity.detail, messages: [{ ...tool, status: 'Unknown' }] } },
+    { ...activity, detail: { ...activity.detail, changes: { tool: { files: [null] } } } },
+    { ...activity, detail: { state: 'output', handle: 'job', stdout: 1 } },
+  ]) assert.equal(parseHostMessage({ type: 'activity', activity: invalid }), null);
 });
 
 test('status and flags stay outside the transcript, and capability grants are distinct from tool permissions', () => {

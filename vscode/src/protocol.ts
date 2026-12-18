@@ -1,12 +1,13 @@
-import type { Activity } from "./monitor";
+import type { Activity, ChangedFile, ChangesOverview, MonitorDetail, MonitorJob } from "./monitor";
 import type { Diagnostic } from "./diagnostics";
 import { agentShellEntry, localShellEntry, type ShellEntry } from "./shell";
 import { providerNotice, type ProviderNotice } from "./provider";
 import type { Pending } from "./permissions";
 import type { Excerpt } from "./selection";
-import type { Settings } from "./commands";
+import { settingNames, type Settings } from "./commands";
+import { parseDecision, type DecisionRequest } from "./decision";
 import type { RewindPoint as NativeRewindPoint } from "../native";
-import { inputDiff, patchDiff, previewDiff, type DiffAnchor, type DiffView } from "./diff";
+import { inputDiff, patchDiff, previewDiff, type DiffAnchor, type DiffFile, type DiffView } from "./diff";
 
 export type SessionStatus = "connecting" | "idle" | "busy" | "disconnected";
 
@@ -224,24 +225,157 @@ export type WebviewMessage =
   | { type: "permission"; id: string; granted: boolean }
   | { type: "openFile"; path: string; line?: number };
 
-const record = (value: unknown): value is Record<string, unknown> =>
+export const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const optionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
+const optionalString = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
+const optionalNumber = (value: unknown): value is number | undefined => value === undefined || Number.isFinite(value);
+const optionalBoolean = (value: unknown): value is boolean | undefined => value === undefined || typeof value === "boolean";
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
+const status = (value: unknown): value is ToolEntry["status"] =>
+  value === "Running" || value === "Completed" || value === "Failed" || value === "Interrupted";
+const rewind = (value: unknown): value is RewindPoint | undefined => value === undefined ||
+  (record(value) && typeof value.itemId === "string" && optionalString(value.callId) && optionalString(value.batch));
+const totals = (value: unknown): value is { added: number; removed: number } =>
+  record(value) && typeof value.added === "number" && typeof value.removed === "number";
+
+export function isSettings(value: unknown): value is Settings {
+  if (!record(value)) return false;
+  return settingNames.every(name => {
+    const selection = value[name];
+    return selection === undefined || (record(selection) && typeof selection.value === "string" &&
+      Array.isArray(selection.options) && selection.options.every(option =>
+        record(option) && typeof option.value === "string" && typeof option.label === "string"));
+  });
+}
+
+function imageLists(value: unknown): value is Record<string, string[]> {
+  return record(value) && Object.values(value).every(strings);
+}
+
+function diffFile(value: unknown): value is DiffFile {
+  return record(value) && typeof value.path === "string" && Array.isArray(value.lines) &&
+    value.lines.every(line => record(line) && typeof line.text === "string" &&
+      (line.kind === "hunk" || line.kind === "added" || line.kind === "removed" || line.kind === "context") &&
+      optionalNumber(line.oldLine) && optionalNumber(line.newLine));
+}
+
+function diffView(value: unknown): value is DiffView {
+  return record(value) && Array.isArray(value.files) && value.files.every(diffFile) &&
+    optionalString(value.note) && optionalString(value.tooltip);
+}
 
 function entry(value: unknown): value is TranscriptEntry {
   if (!record(value) || typeof value.id !== "string" || !optionalString(value.timestamp)) return false;
   if (value.kind === "shell") return typeof value.command === "string" && typeof value.stdout === "string" &&
-    typeof value.stderr === "string" && ["Agent", "Private", "Shared"].includes(String(value.source));
-  if (value.kind === "diagnostic") return typeof value.text === "string" && ["info", "warning", "error"].includes(String(value.level));
+    typeof value.stderr === "string" && (value.source === "Agent" || value.source === "Private" || value.source === "Shared") &&
+    optionalString(value.editCallId) && optionalString(value.cwd) && optionalString(value.model) &&
+    optionalString(value.details) && optionalNumber(value.exitCode) && optionalNumber(value.durationMs) &&
+    (value.status === undefined || status(value.status));
+  if (value.kind === "diagnostic") return typeof value.text === "string" &&
+    (value.level === "info" || value.level === "warning" || value.level === "error");
   if (value.kind === "thought") return typeof value.text === "string" &&
-    (value.durationMs === undefined || Number.isSafeInteger(value.durationMs));
-  if (value.kind === "compaction") return optionalString(value.summary) && optionalString(value.agent);
+    optionalNumber(value.durationMs) && optionalString(value.model);
+  if (value.kind === "compaction") return optionalString(value.summary) && optionalString(value.agent) && rewind(value.rewind);
   if (value.kind === "tool") {
     return typeof value.title === "string" && optionalString(value.brief) && optionalString(value.text) &&
-      Array.isArray(value.input) && Array.isArray(value.locations) && typeof value.status === "string";
+      optionalString(value.editCallId) && optionalString(value.model) && optionalString(value.spawnModel) &&
+      optionalString(value.reasoningEffort) && optionalString(value.summary) && optionalNumber(value.durationMs) &&
+      (value.spawnHandles === undefined || strings(value.spawnHandles)) && rewind(value.rewind) &&
+      Array.isArray(value.input) && value.input.every(field => record(field) && typeof field.label === "string" && typeof field.value === "string") &&
+      Array.isArray(value.locations) && value.locations.every(location => record(location) &&
+        typeof location.path === "string" && optionalNumber(location.line)) &&
+      status(value.status) && (value.diff === undefined || diffView(value.diff));
   }
-  return (value.kind === "user" || value.kind === "assistant" || value.kind === "notice" || value.kind === "failure") &&
-    typeof value.text === "string";
+  if (value.kind === "failure") return typeof value.text === "string";
+  if (value.kind === "notice") return typeof value.text === "string" && optionalString(value.detail) &&
+    optionalString(value.model) && optionalString(value.effort) && optionalBoolean(value.failed) && rewind(value.rewind);
+  return (value.kind === "user" || value.kind === "assistant") && typeof value.text === "string" &&
+    optionalString(value.model) && optionalString(value.promptId) && optionalNumber(value.rawIndex) && rewind(value.rewind) &&
+    (value.replyTo === undefined || (record(value.replyTo) && typeof value.replyTo.id === "string" &&
+      typeof value.replyTo.quote === "string" && typeof value.replyTo.row === "string")) &&
+    (value.staged === undefined || (record(value.staged) && typeof value.staged.caption === "string" &&
+      Array.isArray(value.staged.files) && value.staged.files.every(file => record(file) &&
+        typeof file.name === "string" && typeof file.path === "string" && typeof file.image === "boolean")));
+}
+
+function changedFile(value: unknown): value is ChangedFile {
+  return record(value) && typeof value.path === "string" &&
+    Array.isArray(value.previews) && value.previews.every(diffFile) && totals(value);
+}
+
+function changes(value: unknown): value is ChangesOverview {
+  return record(value) && record(value.tool) && Array.isArray(value.tool.files) && value.tool.files.every(changedFile) &&
+    (value.workspace === undefined || (record(value.workspace) && typeof value.workspace.root === "string" &&
+      typeof value.workspace.base === "string" && totals(value.workspace.totals) && optionalBoolean(value.workspace.truncated) &&
+      Array.isArray(value.workspace.files) && value.workspace.files.every(changedFile)));
+}
+
+function job(value: unknown): value is MonitorJob {
+  return record(value) && typeof value.handle === "string" && typeof value.kind === "string" &&
+    typeof value.status === "string" && typeof value.title === "string" && optionalNumber(value.endedAt) &&
+    optionalNumber(value.exitCode) && optionalString(value.diffBase) && optionalString(value.parentHandle) &&
+    optionalString(value.subagentHandle) && optionalString(value.model) && optionalString(value.spawnModel) &&
+    optionalString(value.reasoningEffort) && optionalString(value.location) && optionalString(value.progress) &&
+    optionalString(value.error) && (value.edits === undefined || totals(value.edits)) &&
+    (value.currentTool === undefined || (record(value.currentTool) &&
+      typeof value.currentTool.name === "string" && optionalString(value.currentTool.brief)));
+}
+
+function detail(value: unknown): value is MonitorDetail | null {
+  if (value === null) return true;
+  if (!record(value) || typeof value.handle !== "string") return false;
+  if (value.state === "loading") return true;
+  if (value.state === "error") return typeof value.message === "string";
+  if (value.state === "output") return optionalString(value.stdout) && optionalString(value.stderr);
+  return value.state === "transcript" && Array.isArray(value.messages) && value.messages.every(entry) &&
+    changes(value.changes) && (value.earlierEdit === undefined ||
+      (entry(value.earlierEdit) && (value.earlierEdit.kind === "tool" || value.earlierEdit.kind === "shell")));
+}
+
+function activity(value: unknown): value is Activity {
+  return record(value) && Array.isArray(value.jobs) && value.jobs.every(job) &&
+    (value.selectedHandle === null || typeof value.selectedHandle === "string") &&
+    detail(value.detail) && optionalBoolean(value.stopping) && optionalString(value.revealEdit) &&
+    record(value.focus) && (value.focus.kind === "parent" ||
+      (value.focus.kind === "child" && typeof value.focus.handle === "string"));
+}
+
+function snapshot(s: unknown): s is SessionSnapshot {
+  if (!record(s) || typeof s.id !== "string" || typeof s.title !== "string" ||
+      !strings(s.skills) || !strings(s.subagents) || !strings(s.modelGroups) ||
+      !Array.isArray(s.referenceModels) || !s.referenceModels.every(model => record(model) &&
+        typeof model.label === "string" && strings(model.levels) && optionalString(model.defaultLevel)) ||
+      typeof s.autoHandoffActive !== "boolean" || typeof s.canQueue !== "boolean" ||
+      !optionalString(s.historyRevision) || !optionalString(s.blocked) || !optionalNumber(s.notificationCount) ||
+      (s.queue !== undefined && (!record(s.queue) || typeof s.queue.revision !== "string" ||
+        typeof s.queue.canWithdraw !== "boolean" || !Array.isArray(s.queue.items) ||
+        !s.queue.items.every(item => record(item) && typeof item.id === "string" &&
+          typeof item.preview === "string" && typeof item.images === "number"))) ||
+      (s.providerWait !== undefined && (!record(s.providerWait) || typeof s.providerWait.text !== "string" ||
+        (s.providerWait.level !== "warning" && s.providerWait.level !== "error"))) ||
+      (s.goal !== undefined && (!record(s.goal) || typeof s.goal.summary !== "string" ||
+        typeof s.goal.lifecycle !== "string" || !optionalString(s.goal.path) || !optionalString(s.goal.reason))) ||
+      (s.sourceControl !== undefined && (!record(s.sourceControl) || typeof s.sourceControl.kind !== "string" ||
+        typeof s.sourceControl.label !== "string" || !optionalBoolean(s.sourceControl.dirty) ||
+        !optionalNumber(s.sourceControl.ahead) || !optionalNumber(s.sourceControl.behind))) ||
+      (s.usage !== undefined && (!record(s.usage) || typeof s.usage.used !== "number" ||
+        typeof s.usage.limit !== "number" || typeof s.usage.estimated !== "boolean")) ||
+      (s.plan !== undefined && (!record(s.plan) || typeof s.plan.text !== "string" ||
+        !optionalString(s.plan.path) || !optionalString(s.plan.directory))) ||
+      (s.status !== "connecting" && s.status !== "idle" && s.status !== "busy" && s.status !== "disconnected") ||
+      !optionalString(s.projectPath) || !optionalString(s.cwd) || !optionalString(s.model) || !optionalString(s.facet) ||
+      (s.interruptedQueue !== undefined && (!Array.isArray(s.interruptedQueue) ||
+        !s.interruptedQueue.every(item => record(item) && typeof item.id === "string" && typeof item.preview === "string"))) ||
+      !Array.isArray(s.updates) || !s.updates.every(update =>
+        record(update) && typeof update.text === "string" && optionalString(update.timestamp)) || !optionalString(s.promptId) ||
+      !Array.isArray(s.messages) || !s.messages.every(entry) ||
+      !Array.isArray(s.flags) || !s.flags.every((f: unknown) =>
+        record(f) && typeof f.path === "string" && (f.mode === "included" || f.mode === "referenced")) ||
+      !Array.isArray(s.todos) || !s.todos.every((t: unknown) =>
+        record(t) && Number.isSafeInteger(t.id) && typeof t.title === "string" &&
+        typeof t.description === "string" &&
+        (t.status === "pending" || t.status === "in_progress" || t.status === "done" || t.status === "blocked"))) return false;
+  return true;
 }
 
 export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
@@ -251,7 +385,7 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
       ...(typeof value.diffRow === "string" && { diffRow: value.diffRow }) };
   }
   if (value.type === "draftRecovery" && optionalString(value.key)) {
-    return { type: "draftRecovery", key: value.key as string | undefined };
+    return { type: "draftRecovery", key: value.key };
   }
   if (value.type === "report" && typeof value.diagnostics === "string" && typeof value.draft === "string") {
     return { type: "report", diagnostics: value.diagnostics, draft: value.draft, diagnosticsOnly: value.diagnosticsOnly === true };
@@ -266,15 +400,15 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
     return { type: "fileMatches", matches: { query, files, building: building === true, truncated: truncated === true, failed: failed === true } };
   }
   if (value.type === "attachmentPreview" && typeof value.path === "string" && optionalString(value.preview)) {
-    return { type: "attachmentPreview", path: value.path, preview: value.preview as string | undefined };
+    return { type: "attachmentPreview", path: value.path, preview: value.preview };
   }
-  if (value.type === "promptImages" && record(value.images)) {
-    return { type: "promptImages", images: value.images as Record<string, string[]> };
-  }
+  if (value.type === "promptImages" && imageLists(value.images)) return { type: "promptImages", images: value.images };
   if (value.type === "sent" && typeof value.queued === "boolean") return { type: "sent", queued: value.queued };
   if (value.type === "withdrawn" && typeof value.content === "string") return { type: "withdrawn", content: value.content };
-  if (value.type === "recalled" && optionalString(value.text)) return { type: "recalled", text: value.text as string | undefined };
-  if (value.type === "attachments" && Array.isArray(value.files)) return { type: "attachments", files: value.files };
+  if (value.type === "recalled" && optionalString(value.text)) return { type: "recalled", text: value.text };
+  if (value.type === "attachments" && Array.isArray(value.files) && value.files.every(file =>
+    record(file) && Number.isSafeInteger(file.id) && typeof file.name === "string" &&
+    Number.isSafeInteger(file.size) && optionalString(file.preview))) return { type: "attachments", files: value.files };
   if (value.type === "provider") {
     const notice = value.notice;
     if (!notice) return { type: "provider" };
@@ -291,9 +425,9 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
   }
   if (value.type === "showActivity") return { type: "showActivity" };
   if (value.type === "compaction" && typeof value.text === "string" && typeof value.active === "boolean" && optionalString(value.id)) {
-    return { type: "compaction", text: value.text, active: value.active, id: value.id as string | undefined };
+    return { type: "compaction", text: value.text, active: value.active, id: value.id };
   }
-  if (value.type === "rewound" && optionalString(value.text)) return { type: "rewound", text: value.text as string | undefined };
+  if (value.type === "rewound" && optionalString(value.text)) return { type: "rewound", text: value.text };
   if (value.type === "avatar") {
     const githubId = typeof value.githubId === "string" && /^\d+$/.test(value.githubId) ? value.githubId : undefined;
     return { type: "avatar", githubId };
@@ -313,54 +447,48 @@ export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "
         typeof note.source.quote === "string")) {
     return { type: "fileNotes", count: value.count, submitting: value.submitting, comments: value.comments };
   }
-  if (value.type === "context" && Array.isArray(value.excerpts)) return { type: "context", excerpts: value.excerpts };
+  if (value.type === "context" && Array.isArray(value.excerpts) && value.excerpts.every(item =>
+    record(item) && Number.isSafeInteger(item.id) && typeof item.path === "string" && optionalString(item.projectPath) &&
+    typeof item.language === "string" && typeof item.text === "string" && typeof item.dirty === "boolean" &&
+    [item.startLine, item.startColumn, item.endLine, item.endColumn].every(Number.isSafeInteger))) {
+    return { type: "context", excerpts: value.excerpts };
+  }
   if (value.type === "pending" && record(value.pending) && typeof value.pending.needsTui === "boolean" &&
-      Array.isArray(value.pending.permissions) && Array.isArray(value.pending.decisions)) {
+      Array.isArray(value.pending.permissions) && value.pending.permissions.every(item =>
+        record(item) && typeof item.id === "string" && typeof item.question === "string" && typeof item.details === "string" &&
+        optionalString(item.explanation) && optionalString(item.risk) && optionalString(item.permissiveness)) &&
+      Array.isArray(value.pending.decisions)) {
+    const decisions: DecisionRequest[] = [];
+    for (const item of value.pending.decisions) {
+      const decision = parseDecision(item);
+      if (!decision) return null;
+      decisions.push(decision);
+    }
     const annotations = record(value.pending.annotations)
-      ? Object.fromEntries(Object.entries(value.pending.annotations).filter(([, text]) => typeof text === "string")) as Record<string, string>
+      ? Object.fromEntries(Object.entries(value.pending.annotations).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
       : undefined;
     const edited = Array.isArray(value.pending.edited) ? value.pending.edited.filter(id => typeof id === "string") : [];
-    return { type: "pending", pending: { permissions: value.pending.permissions, decisions: value.pending.decisions, needsTui: value.pending.needsTui, annotations, edited } };
+    return { type: "pending", pending: { permissions: value.pending.permissions, decisions, needsTui: value.pending.needsTui, annotations, edited } };
   }
-  if (value.type === "settings" && record(value.settings)) return { type: "settings", settings: value.settings };
+  if (value.type === "settings" && isSettings(value.settings)) return { type: "settings", settings: value.settings };
   if (value.type === "commandResult" && typeof value.message === "string") return { type: "commandResult", message: value.message };
   if (value.type === "stream" && optionalString(value.handle)) {
     const part = value.part;
-    const handle = value.handle as string | undefined;
+    const handle = value.handle;
     if (part === null) return { type: "stream", handle, part };
     if (!record(part) || (part.kind !== "text" && part.kind !== "thought") || typeof part.text !== "string") return null;
     return { type: "stream", handle, part: { kind: part.kind, text: part.text } };
   }
-  if (value.type === "activity" && record(value.activity) && Array.isArray(value.activity.jobs) &&
-      record(value.activity.focus)) return { type: "activity", activity: value.activity as unknown as Activity };
+  if (value.type === "activity" && activity(value.activity)) return { type: "activity", activity: value.activity };
   if (value.type === "disconnected") return { type: "disconnected", retrying: value.retrying === true };
   if (value.type === "error") return typeof value.message === "string" ?
     { type: "error", message: value.message,
       action: typeof value.action === "string" ? value.action : undefined } : null;
-  if (value.type !== "snapshot" || !record(value.session)) return null;
-  const s = value.session;
-  if (
-    typeof s.id !== "string" || typeof s.title !== "string" ||
-    (s.plan !== undefined && (!record(s.plan) || typeof s.plan.text !== "string" || !optionalString(s.plan.path))) ||
-    !["connecting", "idle", "busy", "disconnected"].includes(String(s.status)) ||
-    !optionalString(s.projectPath) || !optionalString(s.cwd) || !optionalString(s.model) || !optionalString(s.facet) ||
-    (s.interruptedQueue !== undefined && (!Array.isArray(s.interruptedQueue) ||
-      !s.interruptedQueue.every(item => record(item) && typeof item.id === "string" && typeof item.preview === "string"))) ||
-    !Array.isArray(s.updates) || !s.updates.every(update =>
-      record(update) && typeof update.text === "string" && optionalString(update.timestamp)) || !optionalString(s.promptId) ||
-    !Array.isArray(s.messages) || !s.messages.every(entry) ||
-    !Array.isArray(s.flags) || !s.flags.every((f: unknown) =>
-      record(f) && typeof f.path === "string" && (f.mode === "included" || f.mode === "referenced")) ||
-    !Array.isArray(s.todos) || !s.todos.every((t: unknown) =>
-      record(t) && Number.isSafeInteger(t.id) && typeof t.title === "string" &&
-      typeof t.description === "string" &&
-      (t.status === "pending" || t.status === "in_progress" || t.status === "done" || t.status === "blocked"))
-  ) return null;
-  if (value.sequence !== undefined && !Number.isSafeInteger(value.sequence)) return null;
+  if (value.type !== "snapshot" || !snapshot(value.session)) return null;
+  if (value.sequence !== undefined && (typeof value.sequence !== "number" || !Number.isSafeInteger(value.sequence))) return null;
   if (value.keep !== undefined && (typeof value.keep !== "number" || !Number.isSafeInteger(value.keep) ||
       value.keep < 0 || value.sequence === undefined)) return null;
-  return { type: "snapshot", session: s as unknown as SessionSnapshot,
-    sequence: value.sequence as number | undefined, keep: value.keep };
+  return { type: "snapshot", session: value.session, sequence: value.sequence, keep: value.keep };
 }
 
 function readable(value: unknown): string {

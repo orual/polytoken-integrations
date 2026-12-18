@@ -1,5 +1,6 @@
 import type { Session } from "../native";
 import { parseDecision, type DecisionRequest } from "./decision";
+import { record } from "./protocol";
 
 export interface Approval {
   id: string;
@@ -28,15 +29,16 @@ export function pendingRequests(items: unknown): Pending {
       decisions.push(request);
       continue;
     }
-    if (item?.interrogative_type !== "permission" || typeof item.interrogative_id !== "string" ||
+    if (!record(item) || item.interrogative_type !== "permission" || typeof item.interrogative_id !== "string" ||
         typeof item.question !== "string") continue;
-    const report = item.permission_classifier_unsure_report;
+    const report = record(item.permission_classifier_unsure_report) ? item.permission_classifier_unsure_report : {};
     const details = [item.permission_tool_call, item.permission_candidate_rule, item.extension_context]
       .filter(part => part != null).map(part => JSON.stringify(part, null, 2)).join("\n");
     permissions.push({
       id: item.interrogative_id, question: item.question, details,
-      explanation: report?.explanation, risk: report?.risk_level,
-      permissiveness: report?.user_permissiveness_level,
+      explanation: typeof report.explanation === "string" ? report.explanation : undefined,
+      risk: typeof report.risk_level === "string" ? report.risk_level : undefined,
+      permissiveness: typeof report.user_permissiveness_level === "string" ? report.user_permissiveness_level : undefined,
     });
   }
   return { permissions, decisions, needsTui: permissions.length + decisions.length < items.length };

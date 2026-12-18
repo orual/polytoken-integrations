@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
-import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots, previousPath } from '../dist/changes.js';
+import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots, previousPath, ToolChanges } from '../dist/changes.js';
 import { changeSummary, groupChanges } from '../dist/monitor.js';
 
 test('failed jobs keep a stable finish time across refreshes even without a daemon timestamp', async t => {
@@ -58,6 +58,16 @@ test('a shared path has one row with both previews; other working tree paths sta
   workspace.files.push(other);
   assert.deepEqual(groupChanges({ tool, workspace }), { edits: [{ file, current }], other: [other] });
   assert.deepEqual(groupChanges({ tool: { files: [] }, workspace }).other, [current, other]);
+});
+
+test('edit summaries ignore malformed history and still match valid embedded results', () => {
+  const changes = new ToolChanges();
+  for (const item of [null, 1, { type: 'assistant', blocks: [null, { type: 'tool_use', id: 'bad', name: null },
+    { type: 'tool_use', id: 'write', name: 'file_write', input: { path: 'a', content: 'hello' } }] },
+    { type: 'tool_result', results: [null, { call_id: 1 }, { tool_use_id: 'write', content: 'ok' }] }]) {
+    changes.accept(item, '/project');
+  }
+  assert.deepEqual(changes.snapshot().files.map(file => file.path), ['/project/a']);
 });
 
 test('edit summaries retain successful tools across history pages and bounded transcript', async () => {

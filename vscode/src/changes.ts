@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { transcript, type EditEntry } from "./protocol";
+import { record, transcript, type EditEntry } from "./protocol";
 import type { DiffFile, DiffLine } from "./diff";
 import type { ChangedFile, ChangesOverview } from "./monitor";
 
@@ -28,23 +28,26 @@ function add(files: Map<string, ChangedFile>, path: string, preview: DiffFile) {
 
 /** Summarises successful edit tools as their results arrive, across page boundaries. */
 export class ToolChanges {
-  private readonly pending = new Map<string, { block: any; cwd?: string; timestamp?: string }>();
+  private readonly pending = new Map<string, { block: Record<string, unknown>; cwd?: string; timestamp?: string }>();
   private readonly files = new Map<string, ChangedFile>();
   readonly calls: EditEntry[] = [];
 
-  accept(item: any, cwd?: string) {
-    if (item?.type === "assistant" && Array.isArray(item.blocks)) {
+  accept(item: unknown, cwd?: string) {
+    if (!record(item)) return;
+    if (item.type === "assistant" && Array.isArray(item.blocks)) {
       for (const block of item.blocks) {
-        if (block?.type === "tool_use" && typeof block.id === "string" &&
+        if (record(block) && block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string" &&
             (editTools.has(block.name) || block.name === "shell_exec")) {
-          this.pending.set(block.id, { block, cwd, timestamp: item.emitted_at });
+          this.pending.set(block.id, { block, cwd, timestamp: typeof item.emitted_at === "string" ? item.emitted_at : undefined });
         }
       }
     }
-    const results = item?.type === "tool_result" ? (Array.isArray(item.results) ? item.results : [item]) :
-      item?.type === "assistant" && Array.isArray(item.blocks) ? item.blocks.filter((b: any) => b?.type === "tool_result") : [];
+    const results: unknown[] = item.type === "tool_result" ? (Array.isArray(item.results) ? item.results : [item]) :
+      item.type === "assistant" && Array.isArray(item.blocks) ? item.blocks.filter(b => record(b) && b.type === "tool_result") : [];
     for (const result of results) {
-      const id = result?.call_id ?? result?.tool_use_id;
+      if (!record(result)) continue;
+      const id = result.call_id ?? result.tool_use_id;
+      if (typeof id !== "string") continue;
       const pending = this.pending.get(id);
       if (!pending) continue;
       this.pending.delete(id);

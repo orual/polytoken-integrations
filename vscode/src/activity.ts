@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { Session } from "../native";
 import { running, type Activity, type MonitorJob, type MonitorFocus, type MonitorDetail } from "./monitor";
-import { isCompletion, isSpawn, spawnSelection, transcript, type EditEntry } from "./protocol";
+import { isCompletion, isSpawn, record, spawnSelection, transcript, type EditEntry } from "./protocol";
 import { ToolChanges, workspaceChanges } from "./changes";
 
 type Source = Pick<Session, "jobs" | "jobOutput" | "subagentHistory" | "cancelJob">;
@@ -9,49 +9,55 @@ const pageSize = 128;
 const tailBytes = 32 * 1024;
 const string = (value: unknown) => typeof value === "string" && value ? value : undefined;
 
-export function projectJobs(rows: unknown, history: any[]): MonitorJob[] {
+export function projectJobs(rows: unknown, history: readonly unknown[]): MonitorJob[] {
   if (!Array.isArray(rows)) throw new Error("Invalid Polytoken job list");
   const jobs = new Map<string, MonitorJob>();
   for (const row of rows) {
-    if (!string(row?.handle) || !string(row.kind) || !string(row.status?.status)) continue;
+    if (!record(row) || !record(row.status)) continue;
+    const handle = string(row.handle), kind = string(row.kind), status = string(row.status.status);
+    if (!handle || !kind || !status) continue;
     const child = row.kind === "subagent";
-    const tool = row.current_tool;
-    jobs.set(row.handle, {
-      handle: row.handle,
-      kind: row.kind,
+    const tool = record(row.current_tool) ? row.current_tool : undefined;
+    const toolName = string(tool?.tool_name);
+    const parent = record(row.parent) ? row.parent : undefined;
+    jobs.set(handle, {
+      handle,
+      kind,
       model: string(row.model),
       reasoningEffort: string(row.reasoning_effort),
-      status: row.status.status,
-      endedAt: row.ended_at ? Date.parse(row.ended_at) : undefined,
-      title: child ? string(row.subagent_handle) ?? row.handle : string(row.command_line) ?? string(row.tool_name) ?? row.handle,
-      parentHandle: string(row.parent?.handle),
-      subagentHandle: child ? string(row.subagent_handle) ?? row.handle : undefined,
+      status,
+      endedAt: typeof row.ended_at === "string" && row.ended_at ? Date.parse(row.ended_at) : undefined,
+      title: child ? string(row.subagent_handle) ?? handle : string(row.command_line) ?? string(row.tool_name) ?? handle,
+      parentHandle: string(parent?.handle),
+      subagentHandle: child ? string(row.subagent_handle) ?? handle : undefined,
       progress: string(row.subagent_progress) ?? string(row.subagent_activity),
-      currentTool: string(tool?.tool_name) ? { name: tool.tool_name, brief: string(tool.brief) } : undefined,
-      exitCode: Number.isInteger(row.status.exit_code) ? row.status.exit_code : undefined,
+      currentTool: toolName ? { name: toolName, brief: string(tool?.brief) } : undefined,
+      exitCode: typeof row.status.exit_code === "number" && Number.isInteger(row.status.exit_code) ? row.status.exit_code : undefined,
       error: string(row.status.error),
     });
   }
   // Retained conversations can outlive the job registry.
   const children = new Map(Array.from(jobs.values()).filter(job => job.subagentHandle).map(job => [job.subagentHandle, job]));
   for (const item of history) {
-    if (!string(item?.handle)) continue;
+    if (!record(item)) continue;
+    const handle = string(item.handle);
+    if (!handle) continue;
     if (isSpawn(item.type)) {
-      let job = children.get(item.handle);
+      let job = children.get(handle);
       if (!job) {
-        job = { handle: item.handle, subagentHandle: item.handle, title: item.handle,
+        job = { handle, subagentHandle: handle, title: handle,
           status: "history", kind: "subagent" };
-        children.set(item.handle, job);
-        jobs.set(item.handle, job);
+        children.set(handle, job);
+        jobs.set(handle, job);
       }
-      job.location = string(item.launch?.cwd);
+      job.location = record(item.launch) ? string(item.launch.cwd) : undefined;
       const spawn = spawnSelection(item);
       job.spawnModel = spawn?.model;
       job.model ??= job.spawnModel;
       if (job.spawnModel) job.reasoningEffort = spawn?.effort
         ?? (job.spawnModel === job.model ? job.reasoningEffort : undefined);
     } else if (isCompletion(item.type)) {
-      const job = children.get(item.handle);
+      const job = children.get(handle);
       if (job && job.status === "history") job.progress = string(item.result_summary);
     }
   }
@@ -78,15 +84,16 @@ export class ChildHistory {
     // Incremental reads keep long-running workers cheap to watch. Keep the
     // directory stack independently of the bounded transcript preview.
     for (let i = 0; i < maxPages; i++) {
-      const page = JSON.parse(await source.subagentHistory(handle, this.offset, pageSize));
+      const page: unknown = JSON.parse(await source.subagentHistory(handle, this.offset, pageSize));
       if (!Array.isArray(page) || page.length > pageSize) throw new Error("Invalid subagent history");
       for (const item of page) {
         this.edits.accept(item, this.cwd ?? launch);
-        if (item?.type === "context_cleared") this.stack.length = 0;
-        if (item?.type !== "state_update") continue;
+        if (!record(item)) continue;
+        if (item.type === "context_cleared") this.stack.length = 0;
+        if (item.type !== "state_update" || !record(item.delta)) continue;
         const delta = item.delta;
-        if (delta?.type === "popd") this.stack.pop();
-        if (delta?.type === "pushd" && string(delta.path) && isAbsolute(delta.path)) this.stack.push(delta.path);
+        if (delta.type === "popd") this.stack.pop();
+        if (delta.type === "pushd" && typeof delta.path === "string" && isAbsolute(delta.path)) this.stack.push(delta.path);
       }
       this.items = this.items.concat(page).slice(-256);
       this.offset += page.length;
@@ -99,10 +106,10 @@ export class ChildHistory {
 
 async function output(source: Source, handle: string, channel: "stdout" | "stderr") {
   const page = async (offset: number, limit: number) => {
-    const result = JSON.parse(await source.jobOutput(handle, channel, offset, limit));
-    if (result.handle !== handle || result.channel !== channel || typeof result.content !== "string" ||
-        !Number.isSafeInteger(result.total) || result.total < 0) throw new Error("Unexpected job output");
-    return result;
+    const result: unknown = JSON.parse(await source.jobOutput(handle, channel, offset, limit));
+    if (!record(result) || result.handle !== handle || result.channel !== channel || typeof result.content !== "string" ||
+        typeof result.total !== "number" || !Number.isSafeInteger(result.total) || result.total < 0) throw new Error("Unexpected job output");
+    return { content: result.content, total: result.total };
   };
   const start = await page(0, tailBytes);
   if (start.total <= tailBytes) return start.content;
@@ -124,7 +131,7 @@ export class ActivityMonitor {
   private workspaces = new Map<string, ReturnType<typeof workspaceChanges>>();
   private trunk = "auto";
   private jobs: MonitorJob[] = [];
-  private history: any[] = [];
+  private history: Record<string, unknown>[] = [];
   private selected: string | null = null;
   private readonly stopping = new Set<string>();
   private focus: MonitorFocus = { kind: "parent" };
@@ -235,10 +242,14 @@ export class ActivityMonitor {
       stopping: this.selected !== null && this.stopping.has(this.selected), focus: this.focus });
   }
 
-  refresh(history?: any[]) {
+  refresh(history?: readonly unknown[]) {
     if (history) {
-      this.history = history.filter(item => string(item?.type)?.startsWith("subagent_"));
-      this.retained = new Set(this.history.filter(item => isSpawn(item.type) && string(item.handle)).map(item => item.handle));
+      this.history = history.filter((item): item is Record<string, unknown> =>
+        record(item) && !!string(item.type)?.startsWith("subagent_"));
+      this.retained = new Set(this.history.flatMap(item => {
+        const handle = string(item.handle);
+        return isSpawn(item.type) && handle ? [handle] : [];
+      }));
       for (const key of this.indexed) if (!this.retained.has(key)) this.indexed.delete(key);
       for (const key of this.children.keys()) if (!this.retained.has(key)) this.children.delete(key);
     }
