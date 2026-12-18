@@ -1,17 +1,59 @@
 # VS Code engineering notes
 
-## Conversation and review
+## Conversation and review (next priority)
 
-Prioritise reading and drafting together, preserving scroll position and
-expanded rows when switching tabs, and collecting review notes across
-assistant responses, diffs, and files. Keep unsent notes across reloads.
+Let people read earlier messages while drafting a reply, then collect
+comments on responses, diffs, plans, and files into one review.
 
-## Worktree scope
+- [x] Keep the draft visible while scrolling back through the transcript.
+- [ ] Restore each tab’s reading position when switching conversations. Follow
+  new output only if the reader was already at the bottom.
+- [ ] Remember which thoughts, tool calls, and edits the reader expanded or
+  collapsed, including manual overrides of automatic folding.
+- [ ] Comment on any text selection in an assistant response. Include the
+  selected passage when sending the review.
+- [ ] Comment on inline diffs, including deleted lines. Preserve which side
+  of the diff the reviewer selected.
+- [ ] Restore unsent review notes after a window reload without submitting them.
+- [ ] Reply from existing VS Code editor comment threads.
+- [ ] Resolve and reopen discussions without losing their history.
+- [ ] Improve initial rendering and scrolling in very long conversations.
+- [ ] Edit queued messages in place if the daemon supports it.
+
+## Attribution
+
+- [ ] Index saved sessions in the background without opening tabs or starting daemons.
+- [ ] Show the originating prompt and an edit summary in attribution hovers.
+- [ ] Preserve attribution across partial edits and file renames when the
+  match is unambiguous.
+- [ ] Jump between agent-authored edits and filter them by conversation or agent.
+- [ ] Let users inspect, rebuild, and clear the local index.
+- [ ] Investigate attribution for changes made outside structured file tools
+  if Polytoken can identify their origin.
+
+## Multi-agent activity and worktrees
 
 Show where each agent is working, including linked Git worktrees and
 Jujutsu workspaces. Surface their changes and let users navigate to them.
 Leave creating, switching, and removing worktrees to users, agents, and
 the IDE.
+
+- [ ] Show running agents across projects and jump to sessions needing input.
+- [ ] Make it easier to navigate between parent sessions and subagents.
+- [ ] Compare changes made by different agents across worktrees.
+- [ ] Summarise token use and cost across sessions where the daemon reports them.
+
+## Testing and distribution
+
+- [ ] Automate Chromium webview tests for scrolling, drafting, and review interactions.
+- [ ] Exercise Remote SSH, Tunnels, WSL, and dev containers on real workspace hosts.
+- [ ] Recover the native `@polytoken` Chat participant after a stream disconnect.
+- [ ] Automate compatibility checks against Polytoken’s `main` in a private
+  environment. Prefer upstream push events and coalesce queued builds.
+  Until then, use the [local compatibility runner](DEVELOPMENT.md#cli-compatibility).
+- [ ] Add Marketplace screenshots and a short demonstration GIF.
+- [ ] Publish the existing release VSIXs to Open VSX once publisher setup is complete.
+- [ ] Switch the comment plugin to signed releases when upstream verification supports them.
 
 ## Linux portability
 
@@ -25,7 +67,12 @@ When changing the toolchain, inspect `extension/native/polytoken.node` from
 the VSIX with `readelf -d` and `readelf -V`. Test session startup on the
 workspace host as well as module loading.
 
-## Outpost and virtual workspaces (deferred)
+## Deferred work
+
+- Revisit native Windows builds when Polytoken supports Windows.
+- Revisit cross-machine synchronisation of attribution and discussions.
+
+### Outpost and virtual workspaces
 
 Revisit Outpost with Ed when there's a concrete need to use a Polytoken
 host other than the VS Code workspace host. Its fit is still open. SSH,
@@ -37,7 +84,7 @@ trusted checkout and revision. Decide how to handle unsaved buffers, branch
 divergence, permissions, and attribution when the editor and agent see
 different contents. A matching relative filename alone isn't sufficient.
 
-## Native Chat handoff (deferred)
+### Native Chat handoff
 
 Revisit adding Polytoken to VS Code Chat's **Continue In** picker when
 Marketplace extensions can register a session provider on the stable API.
