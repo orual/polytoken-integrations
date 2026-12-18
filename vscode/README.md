@@ -65,6 +65,8 @@ Your draft stays visible at the bottom while you scroll back through the convers
 
 Long conversations open at the latest messages or your saved reading position. Older messages render as you scroll. The scrollbar estimates their height until then. Opening **Find** renders the full transcript, so the first search can take longer.
 
+A few controls and shortcuts, some of which are a bit more tailored to the editor:
+
 | Shortcut | Action |
 | --- | --- |
 | **Enter** | Send a message, or queue it if a turn is running. |
@@ -76,11 +78,11 @@ Long conversations open at the latest messages or your saved reading position. O
 | **Ctrl+F** (**Cmd+F** on macOS) | Search the transcript, including collapsed thoughts and tool output. |
 | **Alt+Up/Down** | Jump between prompts. You can also drag the position bar on the right. |
 
-**Edit a queued message.** Click **Edit** on the newest queued message to move it back to the composer. The tab saves your current draft text and restores the attachments and selected code for messages you queued here. Press **Enter** to send the revision. If the agent is still busy, it goes to the end of the queue.
+**Edit a queued message.** While a turn is running, **Queue** places your next message below the agent's live output, above the composer. Queued messages appear in italics until processed. Click **Edit** on the newest queued message to move it back to the composer. The tab saves your current draft text and restores the attachments and selected code for messages you queued here. Press **Enter** to send the revision. If the agent is still busy, it goes to the end of the queue.
 
 **Stop a turn.** **Escape** or **Stop** interrupts the turn without sending your draft. Messages already in the queue can start immediately. **Ctrl+Enter** adds your draft last and processes the whole queue together. With no draft or queued messages, it just stops the turn.
 
-**Shell commands.** In an empty composer, type `!` to run a private command in the daemon’s shell, or `!!` to share the command and output with the agent on its next turn. **Enter** runs the command without starting an agent turn.
+**Shell commands.** With an empty composer, type `!` to run a private shell command in the daemon's shell, or `!!` to share the command and output with the agent on its next turn. **Enter** runs the command as you would expect. It doesn't kick off an agent turn.
 
 **Session details.** Click **Ready** or **Working** in the bottom bar (or run `/inspect`) to inspect providers, MCP servers, plugins, language servers, tools, and diagnostics without disturbing your draft. Run `/feedback` to file an extension issue or send feedback to Polytoken (or the author of this extension).
 
