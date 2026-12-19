@@ -2,11 +2,11 @@
 
 ## 0.2.0
 
-- See which session edited a line, even after you close the conversation. Hover over the Polytoken label at the end of the line to jump to the tool call, add a review comment, or discuss the code.
+- See which session edited a line, even after you close the session. Hover over the Polytoken label at the end of the line to jump to the tool call, add a review comment, or discuss the code.
 - The editor shows session colours to the left of line numbers. Click a change marker on the right to compare the agent’s edit with your current file. Use the toolbar to jump between edits, filter by session, model, or subagent, or hide markers for the file.
 - The extension automatically indexes saved workspace sessions. Turn off `polytoken.agentAttribution` to disable indexing and hide attribution. **Polytoken: Manage Attribution Index** lets you inspect, rebuild, or clear the index.
 - **Inferred from shell** marks exact line matches from supported shell commands. Click **Possible shell edits** in the status bar to inspect Python or `sed` commands that targeted the file without recording which lines changed.
-- Long sessions open on the latest messages. Load older pages without losing your place or your draft. Search still covers the whole conversation.
+- Long sessions open on the latest messages. Load older pages without losing your place or your draft. Search still covers the whole session.
 - The sidebar counts pending review notes and distinguishes permission requests, plan reviews, and requests that need the TUI for open sessions.
 - Streamed responses stay visible while the agent starts a tool and the session catches up. Large diffs render faster and use the same text size as terminal output.
 - Copy shell commands and output separately, or copy an agent’s response as Markdown, including in subagent transcripts.

@@ -4,5 +4,9 @@
 !README.md
 !CHANGELOG.md
 !media/**
+!screenshots/attribution.png
+!screenshots/fanout.png
+!screenshots/question.png
+!screenshots/review.png
 !dist/**
 !native/polytoken.node

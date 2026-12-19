@@ -3,10 +3,14 @@ name: Build VS Code extension
 on:
   workflow_dispatch:
     inputs:
-      draft_release:
-        description: Draft a release from main with VSIX files, the optional unsigned comment plugin, and checksums
-        type: boolean
-        default: false
+      release:
+        description: Create a GitHub Release from main with VSIX files, the optional unsigned comment plugin, and checksums
+        type: choice
+        default: none
+        options:
+          - none
+          - draft
+          - publish
 
 permissions:
   contents: read
@@ -109,9 +113,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Draft GitHub Release
+    name: Create GitHub Release
     needs: [build, plugin]
-    if: inputs.draft_release && github.repository == 'orual/polytoken-integrations' && github.ref == 'refs/heads/main'
+    if: inputs.release != 'none' && github.repository == 'orual/polytoken-integrations' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -132,10 +136,11 @@ jobs:
           pattern: polytoken-*.vsix
           merge-multiple: true
           skip-decompress: true
-      - name: Create draft for the selected commit
+      - name: Create release for the selected commit
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT_PLUGIN_SHA256: ${{ needs.plugin.outputs.sha256 }}
+          RELEASE_MODE: ${{ inputs.release }}
         shell: bash
         run: |
           version=$(unzip -p polytoken-linux-x64-*.vsix extension/package.json | jq -er .version)
@@ -147,7 +152,11 @@ jobs:
           done
           files+=(comment.pt-plugin)
           sha256sum "${files[@]}" > SHA256SUMS
+          args=()
+          if [[ "$RELEASE_MODE" == "draft" ]]; then
+            args+=(--draft)
+          fi
           gh release create "vscode-v$version" "${files[@]}" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${args[@]}" \
             --title "Polytoken for VS Code $version" \
             --notes-file "$RUNNER_TEMP/notes.md"

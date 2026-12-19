@@ -103,14 +103,14 @@ Before cutting a new release:
 2. Review the changes with `git diff`. The script doesn’t commit or tag anything.
 3. Add highlights at the top of [CHANGELOG.md](CHANGELOG.md) under an exact version heading such as `## 0.1.5`. Write freeform Markdown, including `###` subheadings for migration instructions or examples. VS Code displays this file on the extension’s Changelog tab.
 4. Fetch the release tags with `git fetch origin --tags`. From `vscode/`, preview the GitHub draft with `npm run --silent release-notes`. The preview reads the local changelog and committed Git history.
-5. Run the workflow on `main` and check **Create a draft GitHub Release** to bundle all five VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` under tag `vscode-v<version>`.
-6. Review the draft and its VSIXs. **Publishing a stable `vscode-v<version>` GitHub release also publishes its five VSIXs to the Visual Studio Marketplace.** Keep the same version when retrying an unpublished build. Finish README edits before building: the Marketplace uses the README inside the VSIX.
+5. Run the workflow on `main` with **release** set to `draft` (to review before publishing) or `publish` (to publish the GitHub Release immediately) to bundle all five VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` under tag `vscode-v<version>`.
+6. Publishing a draft `vscode-v<version>` GitHub release manually in the GitHub UI triggers Marketplace publishing automatically. If you chose `publish` in step 5, GitHub Actions won't chain workflows from `GITHUB_TOKEN`, so run **Publish VS Code extension** manually with tag `vscode-v<version>`. Keep the same version when retrying an unpublished build, and finish README edits before building (the Marketplace uses the README inside the VSIX).
 
 The draft opens with the matching changelog entry. A collapsible list links to commits since the previous stable `vscode-v*` tag. Without highlights, the list appears directly in the draft. The generator includes the extension, shared crates, comment plugin, Home Manager module, and VSIX workflow. It skips merges and routine `chore`, `ci`, `docs`, `refactor`, `style`, and `test` commits unless marked breaking with `!`. Use the highlights to explain changes that commit subjects alone won’t convey.
 
 ### Marketplace publishing
 
-[`publish-vscode.yml`](../.github/workflows/publish-vscode.yml) runs on GitHub release publication, not on pushes, drafts, or prereleases. The tag must point to a commit on `main`. The job checks the published checksums, extension ID, version, platform, and comment plugin pin before submitting any packages. It never rebuilds the extension.
+[`publish-vscode.yml`](../.github/workflows/publish-vscode.yml) runs on manual GitHub release publication or via manual `workflow_dispatch` on `main` with a published `vscode-v<version>` tag (not on pushes, drafts, or prereleases). The tag must point to a commit on `main`. The job checks the published checksums, extension ID, version, platform, and comment plugin pin before submitting any packages. It never rebuilds the extension.
 
 The `orual` publisher trusts `orual/polytoken-integrations` and the filename `publish-vscode.yml` via GitHub OIDC, with no environment or PAT. Update that policy before renaming the workflow. If an upload fails partway through, rerun the failed job. `vsce --skip-duplicate` skips platforms already published at that version. For changed assets, build a new version.
 

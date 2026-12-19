@@ -67,8 +67,6 @@ Then import `inputs.polytoken-integrations.homeManagerModules.default` and enabl
 
 ## Development
 
-In `0.2.0`, Rust callers can match `polytoken_core::Error` for session and daemon failures and the individual modules’ error types for operations such as history, settings, and commands. For example, match `Error::RecentDaemonExit` when resuming a session. Pass a `settings::Setting` to `settings::set` instead of a string. The two ACP entry points return `AdapterError` and `PetalError`.
-
 Enter a Rust development shell with `nix develop`, or use a local Rust toolchain and SQLite headers.
 
 - `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` run unit tests and lints without an account or running daemon.

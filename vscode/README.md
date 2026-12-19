@@ -1,12 +1,10 @@
 # Polytoken for VS Code
 
-Run [Polytoken](https://polytoken.dev) agents in separate VS Code tabs, even if they all use the same model. Follow each agent into its worktree, review changes inline, and trace a line of code back to the conversation that produced it.
+Use [Polytoken](https://polytoken.dev) in VS Code: open sessions in editor tabs, browse files where the agent is operating as well as in linked Git or Jujutsu worktrees, review agent plans and work inline, trace code back to the session that changed it, monitor subagents and background jobs, and generally get things done in a better environment than a terminal, with familiar niceties.
 
-Open a trusted project and run **Polytoken: Install and Set Up** to get started.
+What's Polytoken? It is an LLM agent harness, and a pretty good one. Open a trusted project in VS Code and run **Polytoken: Install and Set Up** to get started.
 
-![VS Code: tracing a line in the café rota back to the conversation that changed it](screenshots/attribution.gif)
-
-[Still image of the attribution hover](screenshots/attribution.png)
+![VS Code editor showing Polytoken line attribution: hovering over an attributed line in the café rota traces it back to the session that changed it](screenshots/attribution.gif)
 
 Maintained by [orual](https://bsky.app/profile/nonbinary.computer). Report extension bugs on [GitHub](https://github.com/orual/polytoken-integrations/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).
 
@@ -51,7 +49,7 @@ From the sidebar or Command Palette you can:
 - Click the magnifying glass (or run **Polytoken: Search Sessions…**) to search titles, prompts, and replies across saved sessions. Polytoken sessions are flat files so this doesn't need to start a daemon, but it takes the amount of time a filesystem search takes.
 - Click **Open TUI** to attach to the same session in a terminal for controls outside VS Code (if you hit a bug, please do this and include what you find in your bug report).
 
-The sidebar marks unread activity with **●** and counts pending review notes beside each session. Open tabs can show **Permission needed**, **Review plan**, or **Respond in TUI**. **Needs input** covers other questions and sessions where the daemon only reports that it’s waiting. You can also [configure notifications](#settings) for sessions in the background.
+The sidebar marks unread activity with **●** and counts pending review notes beside each session. Open tabs show **Permission needed**, **Review plan**, or **Respond in TUI** when waiting on you (**Needs input** covers other questions). You can also [configure notifications](#settings) for background sessions.
 
 In VSCode Chat, `@polytoken` lets you start a new session there and jump into the full editor tab with **Open in Polytoken**.
 
@@ -61,9 +59,7 @@ Slash commands, models, facets, reasoning effort, permissions, goals, plans, tod
 
 Type `/` to browse commands with completion, or use the bottom bar to switch models, facets, reasoning levels, and permission policies. Use `//` to start a literal prompt with a slash.
 
-![The café manager answers a question, switches models and facets, and watches three subagents check the rota](screenshots/planning.gif)
-
-Still images: [covering the full moon](screenshots/question.png) · [three agents on the case](screenshots/fanout.png)
+![Polytoken session tab in VS Code: the café manager answers a question, switches models and facets, and watches three subagents fan out to check the rota](screenshots/planning.gif)
 
 Type `@` to reference files, directories, skills, models, model groups, or subagents (`@skill:`/`@s:`, `@model:`/`@m:`, `@modelgroup:`/`@mg:`, `@subagent:`/`@a:`, with prefix-based search for those and files). With a model highlighted, press `[` or `]` to set the reasoning level.
 
@@ -71,9 +67,7 @@ Type `@` to reference files, directories, skills, models, model groups, or subag
 
 Your draft stays visible at the bottom while you scroll back through the session. Switch tabs and come back to the same spot, with the same thoughts, tool calls, and edits expanded. Click **↓** to jump back to the latest output and follow along again.
 
-![Aboard Theseus, a draft about the captain stays put while the reader jumps from GLM-5.3’s diagnosis to the regression test results](screenshots/theseus.gif)
-
-[Still image of the flight recorder](screenshots/theseus.png)
+![Polytoken session tab in VS Code: aboard Theseus, a draft about the captain stays pinned at the bottom while jumping between GLM-5.3's diagnosis and the regression test results](screenshots/theseus.gif)
 
 A few controls and shortcuts, some of which are a bit more tailored to the editor:
 
@@ -106,11 +100,7 @@ Long sessions open at the bottom. Click **Load earlier messages** at the top to 
 
 ## Reviewing responses, code, and plans
 
-[All 12 tests passed](screenshots/night-shift.png). Nobody tested what happens when the shift starts *before* moonrise.
-
-![Adding a review note on a changed line, previewing it, and checking the subagent’s overnight test](screenshots/review.gif)
-
-[Still image of the inline review](screenshots/review.png)
+![Inline review in VS Code: adding a review comment on a changed line in the café rota, previewing the notes, and checking the subagent's overnight test run](screenshots/review.gif)
 
 You can collect review notes across agent responses, inline diffs, and files before sending them together:
 
@@ -130,31 +120,21 @@ When an agent writes a plan (having them do this is strongly encouraged), click 
 
 ## Monitoring subagents, jobs, and attribution
 
-![The night shift subagent reproduces the failure at 23:59 beside the original conversation](screenshots/overnight.png)
+![Polytoken Activity panel in VS Code: the night shift subagent reproduces the failure at 23:59 beside the main session](screenshots/overnight.png)
 
 The **Activity** panel on the right-hand side of a Polytoken tab (hidden by default at narrow widths) shows flagged files, running and finished background jobs, and subagents. Select a job to stream its stdout and stderr beside the thread, or expand a subagent to view its progress, tool calls, and file changes. For isolated subagents in Git worktrees or Jujutsu workspaces, **Changes** compares the worktree against the fork point (`polytoken.diffTrunk`), and **Agent edits** groups edits recorded by file tools. If your agent likes to throw sed or python at the wall and see what sticks because it's been trained in the `mini-swe-agent` harness too much for benchmaxxing purposes, those may or may not get picked up.
 
 Click any agent's directory path (or run **Polytoken: Follow Agent Directory**) to reveal it in Explorer.
 
-Place the cursor on an attributed line and hover over the **Polytoken** label at the end of the line to see the session title and ID, model, subagent, and edit time. Use **View edit** to jump to the tool call, **Comment** to add a pending review note, or **Discuss** to attach the code to the session’s draft. For subagent edits, comments and drafts go to the parent session.
+### Agent attribution
 
-Attribution is on by default. The colour **left of the line number** identifies the session for each attributed line. Click the Polytoken icon in the editor toolbar (or run **Polytoken: Toggle File Attribution**) to hide or show markers for this file.
+Attribution is on by default. The colour **left of the line number** identifies the session that edited each line; hover over the **Polytoken** label at the end of a line to see the session, model, subagent, and edit time, then **View edit**, **Comment**, or **Discuss** (comments and drafts for subagent edits go to the parent session). When Polytoken can reconstruct the original lines, click the change marker **right of the line number** to open VS Code's inline diff (or pick **Polytoken** from the diff dropdown if Git also changed those lines). Use the editor toolbar to toggle attribution for the file, jump between edits, or filter by session, subagent, or model.
 
-When Polytoken can reconstruct the original lines, click the change marker **right of the line number** to open VS Code’s inline diff. If Git also changed those lines, pick **Polytoken** from the diff dropdown. The Polytoken and comment icons in the diff header open the edit and add a review note, respectively. Polytoken reads saved diff previews on demand without starting the daemon.
+The extension automatically indexes saved sessions for the open workspace (including subagent edits and edits from other clients) without starting daemons, and follows file renames via VS Code, Git, or Jujutsu. Exact unique line matches take priority; **Partial match** handles changed indentation or surviving surrounding context.
 
-With attribution on, use the arrows in the editor toolbar to jump between agent edits in this file. Use the filter icon to narrow the results by session, subagent, or model. Choose **All edits** to reset the filter.
+**Inferred from shell** attributes exact line matches from straightforward foreground shell writes (literal redirects, heredocs, inline patches, and Nix `flake.lock` updates) without re-running commands. For ambiguous commands such as `sed -i` or inline Python writes, **Possible shell edits** in the status bar lists the commands targeting the file without claiming line-level attribution.
 
-For context, jump to the preceding agent message or tool call in the same turn. For subagent edits, **Subagent prompt** takes you to the call that assigned the work. When the session is open, the hover can also show the assignment and link to the **Current plan**, which may have changed since the edit.
-
-The extension indexes saved sessions for the open workspace at startup and checks for updates when session logs change, the window regains focus, or you refresh the session list. This includes subagent edits and edits from other clients. It reads saved tool results on the workspace host without opening tabs or starting daemons. Showing all sessions in the sidebar doesn’t expand the background scan to other projects.
-
-The local index stores line fingerprints and edit metadata, not the code itself. An exact, unique line match takes priority. **Partial match** means the indentation changed or enough text and surrounding context survived an edit to identify the line. Ambiguous matches stay blank. Polytoken follows file renames observed in VS Code and can use rename records from Git or the latest jj snapshot.
-
-**Inferred from shell** means the line matches text from a successful foreground command in the agent’s history. The extension recognises literal `echo` and `printf` redirects, quoted `cat` heredocs, inline `apply_patch` and `git apply` patches, and incoming `flake.lock` revisions reported by Nix. It requires an exact, unique match and never reruns the command. Use **View edit** to inspect the evidence. Arbitrary scripts, formatters, and external patch files remain unattributed.
-
-**Possible shell edits** in the status bar lists commands that targeted the file but may not have changed it. Click the count to inspect the original commands. Polytoken checks literal paths in `sed -i` and inline Python writes such as `Path(...).write_text(...)` and `open(..., "w")`. These hints don’t mark individual lines.
-
-Run **Polytoken: Manage Attribution Index** to inspect counts and the database location, rebuild the workspace index, or clear it. Clearing leaves review comments and session history intact and pauses indexing in this window until you rebuild or reload. Turn off `polytoken.agentAttribution` to stop indexing and hide attribution across reloads.
+Run **Polytoken: Manage Attribution Index** to inspect, rebuild, or clear the local index (without touching review comments or session history), or turn off `polytoken.agentAttribution` to disable indexing and hide markers.
 
 ## Persistence
 

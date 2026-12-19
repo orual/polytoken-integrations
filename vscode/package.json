@@ -275,6 +275,53 @@
       "fullName": "Polytoken",
       "description": "Start a Polytoken session",
       "isSticky": true
+    }],
+    "walkthroughs": [{
+      "id": "polytoken.getStarted",
+      "title": "Get Started with Polytoken",
+      "description": "Set up Polytoken on your workspace host, run sessions in editor tabs, review changes inline, and trace agent edits.",
+      "steps": [
+        {
+          "id": "setup",
+          "title": "Install and configure Polytoken",
+          "description": "Install the Polytoken CLI on your workspace host and connect a model provider in the terminal configurator.\n[Install and Set Up](command:polytoken.setup)",
+          "completionEvents": ["onCommand:polytoken.setup"],
+          "media": {
+            "image": "screenshots/question.png",
+            "altText": "Polytoken session tab in VS Code: the café manager answers a question and switches models and facets"
+          }
+        },
+        {
+          "id": "session",
+          "title": "Start a session and monitor subagents",
+          "description": "Open sessions in independent editor tabs, browse session files and linked worktrees in the sidebar, and track subagents in the Activity panel.\n[New Session](command:polytoken.newSession)",
+          "completionEvents": ["onCommand:polytoken.newSession", "onView:polytoken.sessions"],
+          "media": {
+            "image": "screenshots/fanout.png",
+            "altText": "Polytoken session tab in VS Code with three subagents fanned out in the Activity panel checking the café rota"
+          }
+        },
+        {
+          "id": "review",
+          "title": "Review responses, diffs, and plans inline",
+          "description": "Comment directly on agent responses, inline diffs, plans, or editor selections, then preview and send your notes together.\n[Submit File Review](command:polytoken.submitFileReview)",
+          "completionEvents": ["onCommand:polytoken.commentSelection", "onCommand:polytoken.submitFileReview"],
+          "media": {
+            "image": "screenshots/review.png",
+            "altText": "Inline review in VS Code showing a review comment on a changed line in the café rota and the preview pane"
+          }
+        },
+        {
+          "id": "attribution",
+          "title": "Trace code back to the session that edited it",
+          "description": "Agent attribution marks edited lines in the gutter and lets you jump to the tool call, open an inline diff, or discuss the code in the source session.\n[Manage Attribution Index](command:polytoken.manageAttribution)",
+          "completionEvents": ["onCommand:polytoken.toggleAttribution", "onCommand:polytoken.manageAttribution"],
+          "media": {
+            "image": "screenshots/attribution.png",
+            "altText": "VS Code editor showing Polytoken line attribution and hover details in the café rota"
+          }
+        }
+      ]
     }]
   },
   "napi": { "binaryName": "polytoken", "dtsHeaderFile": "native/domain.d.ts" },
