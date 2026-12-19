@@ -1,6 +1,6 @@
 {
   "name": "comment",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Connect conversation replies to comments on code, diffs and messages.",
   "capabilities": [],
   "tools": [

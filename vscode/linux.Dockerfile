@@ -33,6 +33,7 @@ COPY plugins/comment/install.cjs plugins/comment/publisher.json ../plugins/comme
 COPY vscode/src src
 COPY vscode/webview webview
 COPY vscode/media media
+COPY vscode/screenshots screenshots
 COPY vscode/*.json vscode/*.mts vscode/*.mjs vscode/.vscodeignore vscode/README.md vscode/CHANGELOG.md ./
 RUN npm run build
 COPY vscode/test test

@@ -1,5 +1,9 @@
 # Polytoken for VS Code
 
+## 0.2.1
+
+- Inline diffs and Markdown code blocks now highlight Go, C, C++, Java, SQL, Svelte, and many more languages. The grammars ship with the extension and work offline.
+
 ## 0.2.0
 
 - See which session edited a line, even after you close the session. Hover over the Polytoken label at the end of the line to jump to the tool call, add a review comment, or discuss the code.

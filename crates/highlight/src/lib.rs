@@ -1,6 +1,13 @@
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::{Arc, LazyLock},
+};
 
-use arborium::Highlighter;
+use arborium::{
+    GrammarStore, Highlighter,
+    advanced::{CompiledGrammar, GrammarConfig},
+    lang_fsharp, lang_perl,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -11,8 +18,10 @@ pub struct Span {
     pub kind: String,
 }
 
+static GRAMMARS: LazyLock<Arc<GrammarStore>> = LazyLock::new(|| Arc::new(GrammarStore::new()));
+
 thread_local! {
-    static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());
+    static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::with_store(GRAMMARS.clone()));
 }
 
 /// Highlights a language name or file path, returning UTF-16 ranges.
@@ -30,6 +39,31 @@ pub fn highlight(language: &str, source: &str) -> Result<Vec<Span>, arborium::Er
     };
     if arborium::get_language(language).is_none() {
         return Ok(Vec::new());
+    }
+    // Arborium 2.18.2 queries children of abstract supertypes that its
+    // Tree-sitter runtime rejects. Prefer the upstream queries once fixed.
+    if matches!(language, "fsharp" | "perl") && GRAMMARS.get(language).is_none() {
+        let config = if language == "fsharp" {
+            GrammarConfig {
+                language: lang_fsharp::language().into(),
+                highlights_query: &lang_fsharp::HIGHLIGHTS_QUERY
+                    .replace("(_type\n", "(simple_type\n"),
+                injections_query: lang_fsharp::INJECTIONS_QUERY,
+                locals_query: lang_fsharp::LOCALS_QUERY,
+            }
+        } else {
+            GrammarConfig {
+                language: lang_perl::language().into(),
+                highlights_query: &lang_perl::HIGHLIGHTS_QUERY
+                    .replace("(postfix_deref ", "(_ ")
+                    .replace("(slices\n", "(_\n"),
+                injections_query: lang_perl::INJECTIONS_QUERY,
+                locals_query: lang_perl::LOCALS_QUERY,
+            }
+        };
+        if let Ok(grammar) = CompiledGrammar::new(config) {
+            GRAMMARS.insert(language, Arc::new(grammar));
+        }
     }
     HIGHLIGHTER.with_borrow_mut(|highlighter| {
         let spans = highlighter.highlight_spans(language, source)?;
@@ -73,6 +107,11 @@ mod tests {
             highlight("unknown", source).expect("unknown language is plain text"),
             vec![]
         );
+        assert!(
+            highlight("nginx", "server { listen 8080; }")
+                .expect("unbundled language is plain text")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -87,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn curated_languages_have_working_grammars() {
+    fn highlights_code_fences_and_diff_extensions() {
         for (language, source) in [
             ("nix", "let x = 1; in x"),
             ("rust", "fn main() {}"),
@@ -101,8 +140,15 @@ mod tests {
             ("toml", "x = true"),
             ("css", "body { color: red; }"),
             ("html", "<div>hello</div>"),
+            ("main.go", "package main\nfunc main() {}"),
+            ("svelte", "<script>let x = 1;</script><p>{x}</p>"),
+            ("sql", "SELECT name FROM accounts;"),
+            ("cpp", "int main() { return 0; }"),
+            ("zig", "const x: u32 = 42;"),
+            ("fsharp", "let answer: int = 42"),
+            ("perl", "my $answer = 42;"),
         ] {
-            let ranges = highlight(language, source).expect("curated grammar loads");
+            let ranges = highlight(language, source).expect("grammar loads");
             assert!(
                 !ranges.is_empty(),
                 "{language} produced no highlighted ranges"
