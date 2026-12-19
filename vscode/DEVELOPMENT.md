@@ -86,7 +86,7 @@ Test the minimum supported release and the current `latest` channel when changin
 
 ## CI builds and releases
 
-The [Build VS Code extension](https://github.com/orual/polytoken-integrations/actions/workflows/vsix.yml) workflow runs on manual dispatch. It builds `darwin-arm64` on macOS and uses native x64 and ARM64 runners for both Linux variants.
+The [Build VS Code extension](https://github.com/orual/polytoken-integrations/actions/workflows/vsix.yml) workflow runs automatically when a push to `main` bumps `version` in `vscode/package.json` (creating a draft GitHub Release) and also supports manual dispatch. It builds `darwin-arm64` on macOS and uses native x64 and ARM64 runners for both Linux variants.
 
 To reproduce a Linux release build on the same CPU architecture, run one of these commands from the repository root with Docker BuildKit:
 
@@ -103,7 +103,7 @@ Before cutting a new release:
 2. Review the changes with `git diff`. The script doesn’t commit or tag anything.
 3. Add highlights at the top of [CHANGELOG.md](CHANGELOG.md) under an exact version heading such as `## 0.1.5`. Write freeform Markdown, including `###` subheadings for migration instructions or examples. VS Code displays this file on the extension’s Changelog tab.
 4. Fetch the release tags with `git fetch origin --tags`. From `vscode/`, preview the GitHub draft with `npm run --silent release-notes`. The preview reads the local changelog and committed Git history.
-5. Run the workflow on `main` with **release** set to `draft` (to review before publishing) or `publish` (to publish the GitHub Release immediately) to bundle all five VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` under tag `vscode-v<version>`.
+5. Push to `main`. Because `vscode/package.json` has a new untagged version, **Build VS Code extension** runs automatically and creates a draft GitHub Release under tag `vscode-v<version>` with all five VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS`. (You can also run the workflow manually on `main` with **release** set to `none`, `draft`, or `publish`.)
 6. Publishing a draft `vscode-v<version>` GitHub release manually in the GitHub UI triggers Marketplace publishing automatically. If you chose `publish` in step 5, GitHub Actions won't chain workflows from `GITHUB_TOKEN`, so run **Publish VS Code extension** manually with tag `vscode-v<version>`. Keep the same version when retrying an unpublished build, and finish README edits before building (the Marketplace uses the README inside the VSIX).
 
 The draft opens with the matching changelog entry. A collapsible list links to commits since the previous stable `vscode-v*` tag. Without highlights, the list appears directly in the draft. The generator includes the extension, shared crates, comment plugin, Home Manager module, and VSIX workflow. It skips merges and routine `chore`, `ci`, `docs`, `refactor`, `style`, and `test` commits unless marked breaking with `!`. Use the highlights to explain changes that commit subjects alone won’t convey.

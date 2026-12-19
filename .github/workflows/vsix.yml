@@ -1,6 +1,10 @@
 name: Build VS Code extension
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - vscode/package.json
   workflow_dispatch:
     inputs:
       release:
@@ -16,8 +20,48 @@ permissions:
   contents: read
 
 jobs:
+  detect:
+    name: Check release trigger
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      release_mode: ${{ steps.check.outputs.release_mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          INPUT_RELEASE: ${{ inputs.release }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "release_mode=$INPUT_RELEASE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(jq -er .version vscode/package.json)
+          prev=""
+          if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            prev=$(git show "$BEFORE:vscode/package.json" 2>/dev/null | jq -r .version || true)
+          fi
+          if [[ "$version" != "$prev" ]] && ! git rev-parse -q --verify "refs/tags/vscode-v$version" >/dev/null; then
+            echo "Detected version bump ($prev -> $version); drafting release."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "release_mode=draft" >> "$GITHUB_OUTPUT"
+          else
+            echo "No untagged version bump ($prev -> $version); skipping release build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "release_mode=none" >> "$GITHUB_OUTPUT"
+          fi
+
   plugin:
     name: Build unsigned comment plugin
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
     outputs:
       sha256: ${{ steps.digest.outputs.sha256 }}
@@ -114,8 +158,8 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build, plugin]
-    if: inputs.release != 'none' && github.repository == 'orual/polytoken-integrations' && github.ref == 'refs/heads/main'
+    needs: [detect, build, plugin]
+    if: needs.detect.outputs.release_mode != 'none' && github.repository == 'orual/polytoken-integrations' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -140,7 +184,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT_PLUGIN_SHA256: ${{ needs.plugin.outputs.sha256 }}
-          RELEASE_MODE: ${{ inputs.release }}
+          RELEASE_MODE: ${{ needs.detect.outputs.release_mode }}
         shell: bash
         run: |
           version=$(unzip -p polytoken-linux-x64-*.vsix extension/package.json | jq -er .version)
