@@ -1,22 +1,70 @@
-use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::Daemon;
 
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Daemon(#[from] crate::Error),
+    #[error("Unsupported daemon protocol")]
+    UnsupportedProtocol,
+    #[error("Daemon catalog changed while reading session configuration")]
+    CatalogChanged,
+    #[error("Cannot preserve model request options: assignments unavailable")]
+    AssignmentsUnavailable,
+    #[error("Cannot preserve model request option: invalid key")]
+    InvalidRequestOptionKey,
+    #[error("Cannot preserve model request option {key}")]
+    InvalidRequestOption { key: String },
+    #[error("Unknown or unavailable configuration option")]
+    UnavailableOption,
+    #[error("Invalid configuration choice")]
+    InvalidChoice,
+    #[error("Missing active model")]
+    MissingActiveModel,
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Model,
+    Facet,
+    Reasoning,
+    Permission,
+}
+
+impl std::str::FromStr for Setting {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name {
+            "model" => Ok(Self::Model),
+            "facet" => Ok(Self::Facet),
+            "reasoning" => Ok(Self::Reasoning),
+            "permission" => Ok(Self::Permission),
+            _ => Err(Error::UnavailableOption),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "SettingChoice"))]
 pub struct Choice {
     value: String,
     label: String,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(rename = "SettingSelection"))]
 pub struct Selection {
     value: String,
     options: Vec<Choice>,
 }
 
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<Selection>,
@@ -38,10 +86,9 @@ impl Snapshot {
         for _ in 0..3 {
             let mut sync = daemon.get("/sync").await?;
             let catalog = daemon.get("/daemon-state").await?;
-            ensure!(
-                sync["version"] == 1 && catalog["version"] == 1,
-                "Unsupported daemon protocol"
-            );
+            if sync["version"] != 1 || catalog["version"] != 1 {
+                return Err(Error::UnsupportedProtocol);
+            }
             if sync["daemon_epoch"].is_string()
                 && sync["catalog_revision"].is_string()
                 && sync["daemon_epoch"] == catalog["daemon_epoch"]
@@ -66,13 +113,13 @@ impl Snapshot {
                 return Ok(Self { sync, catalog });
             }
         }
-        bail!("Daemon catalog changed while reading session configuration")
+        Err(Error::CatalogChanged)
     }
 
     pub fn qualified_model(sync: &Value, model: &str) -> Result<String> {
         let assignments = sync["selections"]["request_options"]["assignments"]
             .as_object()
-            .context("Cannot preserve model request options: assignments unavailable")?;
+            .ok_or(Error::AssignmentsUnavailable)?;
         if assignments.is_empty() {
             return Ok(model.to_owned());
         }
@@ -82,19 +129,21 @@ impl Snapshot {
                 && key
                     .bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+            if !valid_key {
+                return Err(Error::InvalidRequestOptionKey);
+            }
             let raw = match value {
                 Value::Bool(b) => b.to_string(),
                 Value::String(s) => s.clone(),
-                _ => bail!("Cannot preserve model request option {key}"),
+                _ => return Err(Error::InvalidRequestOption { key: key.clone() }),
             };
-            ensure!(
-                valid_key
-                    && !raw.is_empty()
-                    && raw.bytes().all(|c| c.is_ascii_lowercase()
-                        || c.is_ascii_digit()
-                        || b"_-".contains(&c)),
-                "Cannot preserve model request option {key}"
-            );
+            if raw.is_empty()
+                || !raw
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+            {
+                return Err(Error::InvalidRequestOption { key: key.clone() });
+            }
             pairs.push(format!("{key}={raw}"));
         }
         pairs.sort();
@@ -143,39 +192,38 @@ impl Snapshot {
                 options,
             });
         }
-        if let Some(model) = &settings.model {
-            if let Some(entry) = self.catalog["models"]
+        if let Some(model) = &settings.model
+            && let Some(entry) = self.catalog["models"]
                 .as_array()
                 .and_then(|entries| entries.iter().find(|entry| entry["name"] == model.value))
-            {
-                let capability = &entry["reasoning_capability"];
-                if capability["type"] == "effort" {
-                    let mut options = Vec::new();
-                    if let Some(levels) = capability["levels"].as_array() {
-                        for level in levels
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            if !options.iter().any(|choice: &Choice| choice.value == level) {
-                                options.push(Choice {
-                                    value: level.into(),
-                                    label: level.into(),
-                                });
-                            }
+        {
+            let capability = &entry["reasoning_capability"];
+            if capability["type"] == "effort" {
+                let mut options = Vec::new();
+                if let Some(levels) = capability["levels"].as_array() {
+                    for level in levels
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !options.iter().any(|choice: &Choice| choice.value == level) {
+                            options.push(Choice {
+                                value: level.into(),
+                                label: level.into(),
+                            });
                         }
                     }
-                    let current = self.sync["selections"]["effort"]
-                        .as_str()
-                        .or_else(|| capability["default_level"].as_str());
-                    if let Some(current) =
-                        current.filter(|c| options.iter().any(|choice| choice.value == *c))
-                    {
-                        settings.reasoning = Some(Selection {
-                            value: current.into(),
-                            options,
-                        });
-                    }
+                }
+                let current = self.sync["selections"]["effort"]
+                    .as_str()
+                    .or_else(|| capability["default_level"].as_str());
+                if let Some(current) =
+                    current.filter(|c| options.iter().any(|choice| choice.value == *c))
+                {
+                    settings.reasoning = Some(Selection {
+                        value: current.into(),
+                        options,
+                    });
                 }
             }
         }
@@ -205,45 +253,40 @@ impl Snapshot {
     fn mutation(
         &self,
         permission: &Value,
-        name: &str,
+        name: Setting,
         value: &str,
     ) -> Result<Option<(&'static str, Value)>> {
         let settings = self.selections(permission);
         let selection = match name {
-            "model" => settings.model,
-            "facet" => settings.facet,
-            "reasoning" => settings.reasoning,
-            "permission" => settings.permission,
-            _ => None,
+            Setting::Model => settings.model,
+            Setting::Facet => settings.facet,
+            Setting::Reasoning => settings.reasoning,
+            Setting::Permission => settings.permission,
         }
-        .context("Unknown or unavailable configuration option")?;
-        ensure!(
-            selection.options.iter().any(|choice| choice.value == value),
-            "Invalid configuration choice"
-        );
+        .ok_or(Error::UnavailableOption)?;
+        if !selection.options.iter().any(|choice| choice.value == value) {
+            return Err(Error::InvalidChoice);
+        }
         if selection.value == value {
             return Ok(None);
         }
         match name {
-            "facet" => Ok(Some(("/facet", json!({"facet": value})))),
-            "permission" => Ok(Some(("/permission-monitor", json!({"mode": value})))),
-            "model" | "reasoning" => {
-                let model = if name == "model" {
-                    value
-                } else {
-                    self.sync["selections"]["model"]
-                        .as_str()
-                        .context("Missing active model")?
-                };
-                let model = Self::qualified_model(&self.sync, model)?;
-                let body = if name == "reasoning" {
-                    json!({"model": model, "reasoning_effort": value})
-                } else {
-                    json!({"model": model})
-                };
-                Ok(Some(("/model", body)))
+            Setting::Facet => Ok(Some(("/facet", json!({"facet": value})))),
+            Setting::Permission => Ok(Some(("/permission-monitor", json!({"mode": value})))),
+            Setting::Model => {
+                let model = Self::qualified_model(&self.sync, value)?;
+                Ok(Some(("/model", json!({"model": model}))))
             }
-            _ => unreachable!(),
+            Setting::Reasoning => {
+                let current = self.sync["selections"]["model"]
+                    .as_str()
+                    .ok_or(Error::MissingActiveModel)?;
+                let model = Self::qualified_model(&self.sync, current)?;
+                Ok(Some((
+                    "/model",
+                    json!({"model": model, "reasoning_effort": value}),
+                )))
+            }
         }
     }
 }
@@ -254,9 +297,9 @@ pub async fn get(daemon: &Daemon) -> Result<Settings> {
     Ok(snapshot.selections(&permission))
 }
 
-pub async fn set(daemon: &Daemon, name: &str, value: &str) -> Result<()> {
+pub async fn set(daemon: &Daemon, name: Setting, value: &str) -> Result<()> {
     let snapshot = Snapshot::read(daemon).await?;
-    let permission = if name == "permission" {
+    let permission = if name == Setting::Permission {
         daemon.get("/permission-monitor").await?
     } else {
         Value::Null
@@ -304,13 +347,13 @@ mod tests {
         );
         assert_eq!(
             snapshot
-                .mutation(&permission, "model", "beta")
+                .mutation(&permission, Setting::Model, "beta")
                 .expect("model change"),
             Some(("/model", json!({"model":"beta[enabled=true]"})))
         );
         assert_eq!(
             snapshot
-                .mutation(&permission, "reasoning", "high")
+                .mutation(&permission, Setting::Reasoning, "high")
                 .expect("effort change"),
             Some((
                 "/model",
@@ -319,37 +362,36 @@ mod tests {
         );
         assert_eq!(
             snapshot
-                .mutation(&permission, "facet", "plan")
+                .mutation(&permission, Setting::Facet, "plan")
                 .expect("facet change"),
             Some(("/facet", json!({"facet":"plan"})))
         );
         assert_eq!(
             snapshot
-                .mutation(&permission, "permission", "bypass")
+                .mutation(&permission, Setting::Permission, "bypass")
                 .expect("permission change"),
             Some(("/permission-monitor", json!({"mode":"bypass"})))
         );
         assert!(
             snapshot
-                .mutation(&permission, "permission", "standard")
+                .mutation(&permission, Setting::Permission, "standard")
                 .expect("unchanged")
                 .is_none()
         );
         assert!(
             snapshot
-                .mutation(&permission, "permission", "invalid")
+                .mutation(&permission, Setting::Permission, "invalid")
                 .is_err()
         );
         assert!(
             snapshot
-                .mutation(&permission, "reasoning", "invalid")
+                .mutation(&permission, Setting::Reasoning, "invalid")
                 .is_err()
         );
-        assert!(
-            snapshot
-                .mutation(&permission, "unknown", "standard")
-                .is_err()
-        );
+        assert!(matches!(
+            "unknown".parse::<Setting>(),
+            Err(Error::UnavailableOption)
+        ));
     }
 
     #[test]
@@ -360,12 +402,38 @@ mod tests {
             serde_json::to_value(snapshot.selections(&json!({}))).expect("settings serialize");
         assert!(settings.get("reasoning").is_none());
         assert!(settings.get("permission").is_none());
-        assert!(snapshot.mutation(&json!({}), "reasoning", "high").is_err());
+        assert!(
+            snapshot
+                .mutation(&json!({}), Setting::Reasoning, "high")
+                .is_err()
+        );
         snapshot.sync["selections"]["request_options"] = Value::Null;
-        assert!(snapshot.mutation(&json!({}), "model", "alpha").is_err());
+        assert!(
+            snapshot
+                .mutation(&json!({}), Setting::Model, "alpha")
+                .is_err()
+        );
         snapshot.sync["selections"]["request_options"] =
             json!({"assignments":{"tier":"bad,value"}});
-        assert!(snapshot.mutation(&json!({}), "model", "alpha").is_err());
+        assert!(
+            snapshot
+                .mutation(&json!({}), Setting::Model, "alpha")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_request_options_do_not_disclose_values_or_invalid_keys() {
+        let sync =
+            json!({"selections":{"request_options":{"assignments":{"tier":"secret,value"}}}});
+        let err = Snapshot::qualified_model(&sync, "alpha").expect_err("invalid value");
+        assert!(matches!(err, Error::InvalidRequestOption { .. }));
+        assert!(!err.to_string().contains("secret"));
+
+        let sync = json!({"selections":{"request_options":{"assignments":{"secret/key":true}}}});
+        let err = Snapshot::qualified_model(&sync, "alpha").expect_err("invalid key");
+        assert!(matches!(err, Error::InvalidRequestOptionKey));
+        assert!(!err.to_string().contains("secret"));
     }
 
     #[tokio::test]
@@ -425,8 +493,10 @@ mod tests {
             serde_json::to_value(settings).expect("serialized settings")["permission"]["value"],
             "standard"
         );
-        set(&daemon, "model", "beta").await.expect("set model");
-        set(&daemon, "permission", "bypass")
+        set(&daemon, Setting::Model, "beta")
+            .await
+            .expect("set model");
+        set(&daemon, Setting::Permission, "bypass")
             .await
             .expect("set permission");
         let requests = server.join().expect("server thread");

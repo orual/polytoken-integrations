@@ -4,6 +4,7 @@ use arborium::Highlighter;
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct Span {
     pub start: u32,
     pub end: u32,

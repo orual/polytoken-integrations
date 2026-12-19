@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { maxAttachmentBytes, maxAttachments, maxFileImageBytes, type AttachmentInfo } from "./protocol";
 import { imageType } from "./imageType";
 import { attachmentHeading } from "./stagedFiles";
+import type { PromptImage } from "../native";
 
 interface FilePart {
   name: string;
@@ -52,7 +53,7 @@ export class Attachments {
     for (const part of parts) this.parts.set(++this.nextId, part);
   }
 
-  restoreImages(images: { media_type: string; data: string }[]) {
+  restoreImages(images: PromptImage[]) {
     for (const image of images) {
       const id = ++this.nextId;
       this.parts.set(id, {
@@ -68,7 +69,7 @@ export class Attachments {
   }
 
   async prepare(ids: number[], directory?: string, prompt = "", resized: { id: number; bytes: ArrayBuffer }[] = []) {
-    const images = [];
+    const images: PromptImage[] = [];
     const paths: string[] = [];
     const files = [];
     // /prompt has a 2 MiB JSON body limit. Reserve space for staged paths and framing.

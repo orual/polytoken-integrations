@@ -35,10 +35,9 @@
   $effect(() => {
     if (!visible) return;
     const text = query;
-    const root = viewport.querySelector<HTMLElement>(".messages");
-    if (!root) return;
     function refresh(scroll: boolean) {
-      matches = findRanges(root!, text);
+      const root = viewport.querySelector<HTMLElement>(".messages");
+      matches = root ? findRanges(root, text) : [];
       const marks = new Highlight();
       for (const match of matches) marks.add(match);
       CSS.highlights.set("hits", marks);
@@ -49,7 +48,7 @@
       clearTimeout(timer);
       timer = window.setTimeout(() => refresh(false), 120);
     });
-    if (text) observer.observe(root, { childList: true, characterData: true, subtree: true });
+    if (text) observer.observe(viewport, { childList: true, characterData: true, subtree: true });
     untrack(() => refresh(true));
     return () => {
       observer.disconnect();

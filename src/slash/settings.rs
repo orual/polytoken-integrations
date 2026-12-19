@@ -4,10 +4,79 @@
 //! against the live catalog and restricting it to unreserved URL characters.
 
 use agent_client_protocol::v1::schema::SetSessionConfigOptionRequest;
-use anyhow::{Context, Result, bail, ensure};
 pub(crate) use polytoken_core::commands::safe_segment;
 use reqwest::Method;
 use serde_json::{Value, json};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Core(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Commands(#[from] polytoken_core::commands::Error),
+    #[error(transparent)]
+    Config(#[from] crate::config::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("Expected at most one {0} selector")]
+    TooManySelectors(&'static str),
+    #[error("Missing configuration choices")]
+    MissingConfigurationChoices,
+    #[error("Configuration choice unavailable")]
+    ConfigurationChoiceUnavailable,
+    #[error("Invalid selector")]
+    InvalidSelector,
+    #[error("Model option change failed ({0})")]
+    ModelOptionChange(reqwest::StatusCode),
+    #[error("Usage: /permissions [standard|autonomous|bypass|bypass_plus]")]
+    PermissionsUsage,
+    #[error("Invalid permission mode")]
+    InvalidPermissionMode,
+    #[error("Missing permission monitor")]
+    MissingPermissionMonitor,
+    #[error("Unknown permission monitor")]
+    UnknownPermissionMonitor,
+    #[error("Usage: /mcp [server [enable|disable]]")]
+    McpUsage,
+    #[error("MCP server status unavailable")]
+    McpStatusUnavailable,
+    #[error("Expected enable or disable")]
+    InvalidMcpAction,
+    #[error("Unknown settings command")]
+    UnknownCommand,
+    #[error("Expected a single line")]
+    ExpectedSingleLine,
+    #[error("Unfinished escape")]
+    UnfinishedEscape,
+    #[error("Unexpected quote")]
+    UnexpectedQuote,
+    #[error("Invalid quoted argument")]
+    InvalidQuotedArgument,
+    #[error("Invalid model selector")]
+    InvalidModelSelector,
+    #[error("Invalid model effort")]
+    InvalidModelEffort,
+    #[error("Invalid model name")]
+    InvalidModelName,
+    #[error("Invalid model option")]
+    InvalidModelOption,
+    #[error("Usage: /model-option [status|<key> <value|unset|inherit>]")]
+    ModelOptionUsage,
+    #[error("Missing current selection")]
+    MissingCurrentSelection,
+    #[error("Missing choices")]
+    MissingChoices,
+    #[error("Model options unavailable")]
+    ModelOptionsUnavailable,
+    #[error("Model option assignments unavailable")]
+    ModelOptionAssignmentsUnavailable,
+    #[error("Effective model options unavailable")]
+    EffectiveModelOptionsUnavailable,
+    #[error("Unknown MCP server")]
+    UnknownMcpServer,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Result<String> {
     let args = arguments(args)?;
@@ -18,24 +87,26 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
             } else {
                 ("mode", "Facet")
             };
-            ensure!(args.len() <= 1, "Expected at most one {label} selector");
+            if args.len() > 1 {
+                return Err(Error::TooManySelectors(label));
+            }
             if args.is_empty() {
                 let options = serde_json::to_value(crate::config::options(daemon).await?)?;
                 let option = options
                     .as_array()
-                    .context("Missing configuration choices")?
+                    .ok_or(Error::MissingConfigurationChoices)?
                     .iter()
                     .find(|v| v["id"] == id)
-                    .context("Configuration choice unavailable")?;
+                    .ok_or(Error::ConfigurationChoiceUnavailable)?;
                 return render_choices(label, option);
             }
             let selection = &args[0];
-            ensure!(
-                !selection.is_empty()
-                    && selection.len() <= 1024
-                    && !selection.chars().any(char::is_control),
-                "Invalid selector"
-            );
+            if selection.is_empty()
+                || selection.len() > 1024
+                || selection.chars().any(char::is_control)
+            {
+                return Err(Error::InvalidSelector);
+            }
             if name == "/model" {
                 validate_model_selector(selection)?;
                 let options = serde_json::to_value(crate::config::options(daemon).await?)?;
@@ -71,49 +142,50 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
                 let (status, _) = daemon
                     .control(Method::POST, "/model/options", Some(body))
                     .await?;
-                ensure!(status.is_success(), "Model option change failed ({status})");
+                if !status.is_success() {
+                    return Err(Error::ModelOptionChange(status));
+                }
                 Ok("Model option updated.".into())
             }
         },
         "/permissions" => {
-            ensure!(
-                args.len() <= 1,
-                "Usage: /permissions [standard|autonomous|bypass|bypass_plus]"
-            );
+            if args.len() > 1 {
+                return Err(Error::PermissionsUsage);
+            }
             let response = if args.is_empty() {
                 daemon.get("/permission-monitor").await?
             } else {
-                let mode = permission_mode(&args[0]).context("Invalid permission mode")?;
+                let mode = permission_mode(&args[0]).ok_or(Error::InvalidPermissionMode)?;
                 daemon
                     .configure("/permission-monitor", json!({"mode":mode}))
                     .await?
             };
             let mode = response["monitor"]["type"]
                 .as_str()
-                .context("Missing permission monitor")?;
-            ensure!(
-                permission_mode(mode).is_some(),
-                "Unknown permission monitor"
-            );
+                .ok_or(Error::MissingPermissionMonitor)?;
+            if permission_mode(mode).is_none() {
+                return Err(Error::UnknownPermissionMonitor);
+            }
             Ok(format!(
                 "Permission monitor: {mode}\nChoices: standard, autonomous, bypass, bypass_plus"
             ))
         }
         "/mcp" => {
-            ensure!(args.len() <= 2, "Usage: /mcp [server [enable|disable]]");
+            if args.len() > 2 {
+                return Err(Error::McpUsage);
+            }
             if args.len() < 2 {
                 let state = daemon.get("/state").await?;
                 let servers = state["mcp_servers"]
                     .as_array()
-                    .context("MCP server status unavailable")?;
+                    .ok_or(Error::McpStatusUnavailable)?;
                 return render_mcp(servers, args.first().map(String::as_str));
             }
             let server = &args[0];
             let action = args[1].as_str();
-            ensure!(
-                matches!(action, "enable" | "disable"),
-                "Expected enable or disable"
-            );
+            if !matches!(action, "enable" | "disable") {
+                return Err(Error::InvalidMcpAction);
+            }
             polytoken_core::commands::change_mcp_server(daemon, server, action).await?;
             Ok(if action == "enable" {
                 format!("Enable requested for {server}; connection is asynchronous.")
@@ -121,16 +193,15 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
                 format!("Disabled MCP server {server}.")
             })
         }
-        _ => bail!("Unknown settings command"),
+        _ => Err(Error::UnknownCommand),
     }
 }
 
 // The TUI accepts double-quoted arguments and backslash escapes within quotes.
 fn arguments(input: &str) -> Result<Vec<String>> {
-    ensure!(
-        !input.chars().any(|c| c.is_control() && c != '\t'),
-        "Expected a single line"
-    );
+    if input.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(Error::ExpectedSingleLine);
+    }
     let mut chars = input.chars().peekable();
     let mut result = Vec::new();
     while chars.peek().is_some() {
@@ -148,21 +219,22 @@ fn arguments(input: &str) -> Result<Vec<String>> {
         let mut closed = !quoted;
         while let Some(c) = chars.next() {
             if quoted && c == '\\' {
-                value.push(chars.next().context("Unfinished escape")?);
+                value.push(chars.next().ok_or(Error::UnfinishedEscape)?);
             } else if quoted && c == '"' {
                 closed = true;
                 break;
             } else if !quoted && c.is_whitespace() {
                 break;
             } else {
-                ensure!(quoted || c != '"', "Unexpected quote");
+                if !quoted && c == '"' {
+                    return Err(Error::UnexpectedQuote);
+                }
                 value.push(c);
             }
         }
-        ensure!(
-            closed && (!quoted || chars.peek().is_none_or(|c| c.is_whitespace())),
-            "Invalid quoted argument"
-        );
+        if !closed || (quoted && chars.peek().is_some_and(|c| !c.is_whitespace())) {
+            return Err(Error::InvalidQuotedArgument);
+        }
         result.push(value);
     }
     Ok(result)
@@ -180,59 +252,59 @@ fn key_valid(key: &str) -> bool {
 }
 
 fn validate_model_selector(selector: &str) -> Result<()> {
-    ensure!(
-        !selector.chars().any(char::is_whitespace),
-        "Invalid model selector"
-    );
+    if selector.chars().any(char::is_whitespace) {
+        return Err(Error::InvalidModelSelector);
+    }
     let (prefix, options) = match selector.split_once('[') {
         Some((prefix, rest)) => {
-            ensure!(
-                rest.ends_with(']') && !rest[..rest.len() - 1].contains(['[', ']']),
-                "Invalid model selector"
-            );
+            if !rest.ends_with(']') || rest[..rest.len() - 1].contains(['[', ']']) {
+                return Err(Error::InvalidModelSelector);
+            }
             (prefix, Some(&rest[..rest.len() - 1]))
         }
         None => {
-            ensure!(!selector.contains(']'), "Invalid model selector");
+            if selector.contains(']') {
+                return Err(Error::InvalidModelSelector);
+            }
             (selector, None)
         }
     };
     let model = if let Some((model, effort)) = prefix.split_once('(') {
-        ensure!(
-            effort.ends_with(')')
-                && !effort[..effort.len() - 1].is_empty()
-                && effort[..effort.len() - 1]
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b == b'_'),
-            "Invalid model effort"
-        );
+        if !effort.ends_with(')')
+            || effort[..effort.len() - 1].is_empty()
+            || !effort[..effort.len() - 1]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            return Err(Error::InvalidModelEffort);
+        }
         model
     } else {
         prefix
     };
-    ensure!(
-        !model.is_empty()
-            && model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
-            && !model
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == ".."),
-        "Invalid model name"
-    );
+    if model.is_empty()
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
+        || model
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(Error::InvalidModelName);
+    }
     let mut seen = Vec::new();
     if let Some(options) = options.filter(|value| !value.is_empty()) {
         for pair in options.split(',') {
-            let (key, value) = pair.split_once('=').context("Invalid model option")?;
-            ensure!(
-                key_valid(key)
-                    && !seen.contains(&key)
-                    && !value.is_empty()
-                    && value.bytes().all(|b| b.is_ascii_lowercase()
-                        || b.is_ascii_digit()
-                        || b"_-".contains(&b)),
-                "Invalid model option"
-            );
+            let (key, value) = pair.split_once('=').ok_or(Error::InvalidModelOption)?;
+            if !key_valid(key)
+                || seen.contains(&key)
+                || value.is_empty()
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+            {
+                return Err(Error::InvalidModelOption);
+            }
             seen.push(key);
         }
     }
@@ -243,10 +315,9 @@ fn model_option(args: &[String]) -> Result<Option<Value>> {
     if args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("status")) {
         return Ok(None);
     }
-    ensure!(
-        args.len() == 2 && key_valid(&args[0]) && args[1].len() <= 512,
-        "Usage: /model-option [status|<key> <value|unset|inherit>]"
-    );
+    if args.len() != 2 || !key_valid(&args[0]) || args[1].len() > 512 {
+        return Err(Error::ModelOptionUsage);
+    }
     let value = &args[1];
     if value.eq_ignore_ascii_case("unset") || value.eq_ignore_ascii_case("inherit") {
         Ok(Some(json!({"type":"inherit","key":args[0]})))
@@ -275,8 +346,8 @@ fn permission_mode(value: &str) -> Option<&'static str> {
 fn render_choices(label: &str, option: &Value) -> Result<String> {
     let current = option["currentValue"]
         .as_str()
-        .context("Missing current selection")?;
-    let options = option["options"].as_array().context("Missing choices")?;
+        .ok_or(Error::MissingCurrentSelection)?;
+    let options = option["options"].as_array().ok_or(Error::MissingChoices)?;
     let mut lines = vec![format!("{label} (current: {current}):")];
     for entry in options {
         if let Some(value) = entry["value"].as_str() {
@@ -290,13 +361,13 @@ fn render_choices(label: &str, option: &Value) -> Result<String> {
 fn render_model_options(options: &Value) -> Result<String> {
     let declarations = options["declarations"]
         .as_array()
-        .context("Model options unavailable")?;
+        .ok_or(Error::ModelOptionsUnavailable)?;
     let assignments = options["assignments"]
         .as_object()
-        .context("Model option assignments unavailable")?;
+        .ok_or(Error::ModelOptionAssignmentsUnavailable)?;
     let effective = options["effective"]
         .as_object()
-        .context("Effective model options unavailable")?;
+        .ok_or(Error::EffectiveModelOptionsUnavailable)?;
     let mut lines = vec!["Model request options:".to_owned()];
     for declaration in declarations {
         let Some(key) = declaration["key"].as_str().filter(|k| key_valid(k)) else {
@@ -338,7 +409,9 @@ fn render_mcp(servers: &[Value], filter: Option<&str>) -> Result<String> {
             .unwrap_or("unknown");
         lines.push(format!("- {name}: {status}"));
     }
-    ensure!(filter.is_none() || lines.len() > 1, "Unknown MCP server");
+    if filter.is_some() && lines.len() <= 1 {
+        return Err(Error::UnknownMcpServer);
+    }
     if filter.is_some() {
         lines.push("Choose enable or disable.".into());
     }

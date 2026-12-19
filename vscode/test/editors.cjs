@@ -32,7 +32,7 @@ exports.run = async () => {
   await create();
   const [first] = await sessions();
   const session = await native.attachSession(root, first.id);
-  const { state } = JSON.parse(await session.snapshot());
+  const { state } = await session.snapshot();
   session.detach();
   await waitForTabs(1, state.session_title || first.id);
   await create();
@@ -118,7 +118,7 @@ exports.run = async () => {
       const receiver = await native.attachSession(root, second.id);
       try {
         assert.equal(await receiver.sendFeedback(feedback), false);
-        const history = JSON.parse(await receiver.snapshot()).history;
+        const history = (await receiver.snapshot()).history;
         assert.ok(history.some(item => item.type === 'user' && item.content === feedback));
       } finally {
         receiver.detach();

@@ -31,6 +31,7 @@ in
         ./src
         ./webview
         ./media
+        ./screenshots
         ./README.md
         ./CHANGELOG.md
       ];
@@ -45,7 +46,7 @@ in
         root = ./.;
         fileset = ./package-lock.json;
       };
-      hash = "sha256-0BtNmOq6p/fIfdQ5PUltZDOmuKtGI7poNq4VNZVQnLY=";
+      hash = "sha256-F3COTdKW4dbia16Ty3LiPJug4WuNNGG8l+bR1odGb4A=";
     };
     buildPhase = ''
       runHook preBuild
@@ -61,7 +62,7 @@ in
       runHook preInstall
       dest=$out/share/vscode/extensions/${id}
       mkdir -p "$dest/native"
-      cp -r LICENSE vscode/{package.json,README.md,CHANGELOG.md,media,dist} "$dest/"
+      cp -r LICENSE vscode/{package.json,README.md,CHANGELOG.md,media,screenshots,dist} "$dest/"
       cp vscode/native/polytoken.node "$dest/native/"
       runHook postInstall
     '';

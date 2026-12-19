@@ -10,8 +10,35 @@ use agent_client_protocol::v1::schema::{
     SessionConfigOptionValue, SessionConfigSelectOption, SessionConfigSelectOptions,
     SetSessionConfigOptionRequest,
 };
-use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Core(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Settings(#[from] polytoken_core::settings::Error),
+    #[error("Display options require a selected value")]
+    DisplayValueRequired,
+    #[error("Invalid display option value")]
+    InvalidDisplayValue,
+    #[error("Missing active {0}")]
+    MissingActive(String),
+    #[error("Configuration option requires a selected value")]
+    ValueRequired,
+    #[error("Unknown or unavailable configuration option")]
+    UnavailableOption,
+    #[error("Configuration option is not a selector")]
+    NotSelector,
+    #[error("Unexpected grouped configuration option")]
+    GroupedOption,
+    #[error("Invalid configuration choice")]
+    InvalidChoice,
+    #[error("Unknown configuration option")]
+    UnknownOption,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 const MODE: &str = "mode";
 const MODEL: &str = "model";
@@ -50,11 +77,11 @@ macro_rules! display_options {
                     return Ok(None);
                 }
                 let SessionConfigOptionValue::ValueId { value } = &request.value else {
-                    bail!("Display options require a selected value");
+                    return Err(Error::DisplayValueRequired);
                 };
                 let change: fn(&mut Self) = match (id, value.0.as_ref()) {
                     $($((stringify!($field), $id) => |prefs| prefs.$field = $ty::$variant,)+)+
-                    _ => bail!("Invalid display option value"),
+                    _ => return Err(Error::InvalidDisplayValue),
                 };
                 Ok(Some(change))
             }
@@ -145,7 +172,7 @@ impl Snapshot {
         self.sync["selections"][key]
             .as_str()
             .filter(|v| !v.is_empty())
-            .with_context(|| format!("Missing active {key}"))
+            .ok_or_else(|| Error::MissingActive(key.to_owned()))
     }
 
     fn choices(&self) -> Result<Vec<SessionConfigOption>> {
@@ -240,7 +267,7 @@ impl Snapshot {
         request: &SetSessionConfigOptionRequest,
     ) -> Result<Option<(&'static str, Value)>> {
         let SessionConfigOptionValue::ValueId { value } = &request.value else {
-            bail!("Configuration option requires a selected value");
+            return Err(Error::ValueRequired);
         };
         let id = request.config_id.0.as_ref();
         let value = value.0.as_ref();
@@ -248,19 +275,19 @@ impl Snapshot {
         let option = choices
             .iter()
             .find(|option| option.id.0.as_ref() == id)
-            .context("Unknown or unavailable configuration option")?;
+            .ok_or(Error::UnavailableOption)?;
         let SessionConfigKind::Select(select) = &option.kind else {
-            bail!("Configuration option is not a selector");
+            return Err(Error::NotSelector);
         };
         let SessionConfigSelectOptions::Ungrouped(options) = &select.options else {
-            bail!("Unexpected grouped configuration option");
+            return Err(Error::GroupedOption);
         };
-        ensure!(
-            options
-                .iter()
-                .any(|option| option.value.0.as_ref() == value),
-            "Invalid configuration choice"
-        );
+        if !options
+            .iter()
+            .any(|option| option.value.0.as_ref() == value)
+        {
+            return Err(Error::InvalidChoice);
+        }
         if select.current_value.0.as_ref() == value {
             return Ok(None);
         }
@@ -280,12 +307,14 @@ impl Snapshot {
                 };
                 Ok(Some(("/model", body)))
             }
-            _ => bail!("Unknown configuration option"),
+            _ => Err(Error::UnknownOption),
         }
     }
 
     fn qualified_model(&self, model: &str) -> Result<String> {
-        polytoken_core::settings::Snapshot::qualified_model(&self.sync, model)
+        Ok(polytoken_core::settings::Snapshot::qualified_model(
+            &self.sync, model,
+        )?)
     }
 }
 

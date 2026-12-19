@@ -55,10 +55,10 @@
 
   // IDs are allocated by the current host. Persist the file's position in
   // attachment order, plus its UTF-16 offset in the plain-text draft.
-  function rememberChips() {
+  function rememberChips(nodes = chips()) {
     const prefix = document.createRange();
     prefix.selectNodeContents(editor);
-    saveLayout(chips().map(node => {
+    saveLayout(nodes.map(node => {
       prefix.setEndBefore(node);
       return { index: files.findIndex(file => file.id === Number(node.dataset.attachment)), offset: prefix.toString().length };
     }));
@@ -128,6 +128,7 @@
       editor.replaceChildren(document.createTextNode(draft));
       insertion = undefined;
     }
+    if (!files.length && !editor.childElementCount) return;
     const pending = new Map(files.map(file => [file.id, file]));
     const existing = chips();
     for (const node of existing) {
@@ -156,9 +157,11 @@
   function input() {
     browsing = undefined;
     draft = editor.textContent ?? "";
-    const ids = fileIds();
-    if (ids.length) rememberChips();
-    for (const file of files) if (!ids.includes(file.id)) removeFile(file.id);
+    if (files.length) {
+      const nodes = chips();
+      rememberChips(nodes);
+      for (const file of files) if (!nodes.some(node => Number(node.dataset.attachment) === file.id)) removeFile(file.id);
+    }
     updateCaret();
   }
 

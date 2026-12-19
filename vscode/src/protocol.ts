@@ -1,11 +1,13 @@
 import type { Activity } from "./monitor";
 import type { Diagnostic } from "./diagnostics";
 import { agentShellEntry, localShellEntry, type ShellEntry } from "./shell";
-import { providerNotice, type ProviderNotice } from "./provider";
+import type { ProviderNotice } from "./provider";
+import type { InputQueue } from "./conversation/inputQueue";
+import type { HistoryRevision, PromptId, QueueItemId, QueueRevision, SessionId } from "./identity";
 import type { Pending } from "./permissions";
 import type { Excerpt } from "./selection";
 import type { Settings } from "./commands";
-import type { RewindPoint as NativeRewindPoint } from "../native";
+import type { CompletedTurn, RewindPoint as NativeRewindPoint, Span } from "../native";
 import { inputDiff, patchDiff, previewDiff, type DiffAnchor, type DiffView } from "./diff";
 
 export type SessionStatus = "connecting" | "idle" | "busy" | "disconnected";
@@ -16,13 +18,9 @@ export const maxAttachments = 16;
 export interface AttachmentInfo { id: number; name: string; size: number; preview?: string }
 export interface StagedPrompt { caption: string; files: { name: string; path: string; image: boolean }[] }
 export interface FileMatches { query: string; files: string[]; building: boolean; truncated: boolean; failed?: boolean }
-export interface InputQueue {
-  revision: string;
-  items: { id: string; preview: string; images: number }[];
-  canWithdraw: boolean;
-}
 
 export interface ToolLocation { path: string; line?: number }
+export type EditEntry = ToolEntry | ShellEntry;
 type RewindPoint = NativeRewindPoint & { batch?: string };
 export interface ToolEntry {
   rewind?: RewindPoint;
@@ -33,6 +31,7 @@ export interface ToolEntry {
   title: string;
   brief?: string;
   spawnModel?: string;
+  spawnHandles?: string[];
   reasoningEffort?: string;
   input: { label: string; value: string }[];
   text?: string;
@@ -61,7 +60,7 @@ export type TranscriptEntry =
   | ShellEntry
   | { id: string; kind: "failure"; text: string; timestamp?: string }
   | { id: string; kind: "thought"; text: string; durationMs?: number; timestamp?: string; model?: string }
-  | { id: string; kind: "user" | "assistant"; text: string; replyTo?: { id: string; quote: string; row: string }; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: string; rawIndex?: number; rewind?: RewindPoint }
+  | { id: string; kind: "user" | "assistant"; text: string; replyTo?: { id: string; quote: string; row: string }; staged?: StagedPrompt; timestamp?: string; model?: string; promptId?: PromptId; rawIndex?: number; rewind?: RewindPoint }
   | { id: string; kind: "compaction"; summary?: string; timestamp?: string; agent?: string; rewind?: RewindPoint }
   | ToolEntry
   | Notice;
@@ -73,17 +72,18 @@ export interface ReferenceModel {
 }
 
 export interface SessionSnapshot {
-  id: string;
+  id: SessionId;
   skills: string[];
   subagents: string[];
   referenceModels: ReferenceModel[];
   modelGroups: string[];
   queue?: InputQueue;
-  interruptedQueue?: { id: string; preview: string }[];
+  interruptedQueue?: { id: QueueItemId; preview: string }[];
   notificationCount?: number;
   autoHandoffActive: boolean;
   canQueue: boolean;
-  historyRevision?: string;
+  historyRevision?: HistoryRevision;
+  earlierHistory?: boolean;
   providerWait?: ProviderNotice;
   blocked?: string;
   projectPath?: string;
@@ -92,7 +92,7 @@ export interface SessionSnapshot {
   updates: { text: string; timestamp?: string }[];
   goal?: { summary: string; lifecycle: string; path?: string; reason?: string };
   status: SessionStatus;
-  promptId?: string;
+  promptId?: PromptId;
   usage?: { used: number; limit: number; estimated: boolean };
   sourceControl?: { kind: string; label: string; dirty?: boolean; ahead?: number; behind?: number };
   plan?: { text: string; path?: string; directory?: string };
@@ -101,9 +101,12 @@ export interface SessionSnapshot {
   messages: TranscriptEntry[];
   flags: { path: string; mode: "included" | "referenced" }[];
   todos: { id: number; title: string; description: string; status: "pending" | "in_progress" | "done" | "blocked" }[];
+  unavailable?: string[];
 }
 
 export interface StreamPart { kind: "thought" | "text"; text: string }
+export interface StreamPreview extends StreamPart { group: number }
+
 export type AutoHideThoughts = "always" | "whenDone" | "never";
 export interface TranscriptSettings {
   autoHideThoughts: AutoHideThoughts;
@@ -118,6 +121,7 @@ export type ReportAction = "copy" | "upstream";
 export interface SnapshotMessage {
   type: "snapshot";
   session: SessionSnapshot;
+  streamGroup: number;
   sequence?: number;
   /** Retain this many rows from the immediately preceding snapshot. */
   keep?: number;
@@ -150,6 +154,7 @@ export type DiscussionAction =
   | { type: "resolveDiscussion"; key: string; resolved: boolean };
 
 export type HostMessage =
+  | { type: "historyLoaded" }
   | { type: "revealMessage"; id: string; query: string; diffRow?: string }
   | { type: "draftRecovery"; key?: string }
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
@@ -172,11 +177,11 @@ export type HostMessage =
   | { type: "fileNotes"; count: number; submitting: boolean; comments: ReviewComment[] }
   | { type: "reviewPreview"; id: string; payload: string }
   | { type: "context"; excerpts: (Excerpt & { id: number })[] }
-  | { type: "highlightResult"; id: number; ranges: { start: number; end: number; kind: string }[] }
+  | { type: "highlightResult"; id: number; ranges: Span[] }
   | { type: "pending"; pending: Pending }
   | { type: "settings"; settings: Settings }
   | { type: "commandResult"; message: string }
-  | { type: "stream"; handle?: string; part: StreamPart | null }
+  | { type: "stream"; handle?: string; group: number; part: StreamPart | null }
   | { type: "activity"; activity: Activity }
   | SnapshotMessage
   | { type: "disconnected"; retrying: boolean }
@@ -194,7 +199,7 @@ export type WebviewMessage =
   | { type: "copyMessage"; text: string }
   | { type: "inspectSession" }
   | { type: "searchFiles"; query: string }
-  | { type: "rewind"; messageId: string; revision: string }
+  | { type: "rewind"; messageId: string; revision: HistoryRevision }
   | { type: "sendNotes" }
   | { type: "confirmReview"; id: string; send: boolean }
   | { type: "commentTranscript"; source: TranscriptQuote; comment: string }
@@ -202,16 +207,18 @@ export type WebviewMessage =
   | DiscussionAction
   | { type: "highlight"; id: number; language: string; source: string }
   | { type: "setting"; name: string; value: string }
-  | { type: "ready" }
-  | { type: "send"; content: string; context: number[]; files: number[]; interruptPromptId?: string; resized?: { id: number; bytes: ArrayBuffer }[] }
-  | { type: "withdraw"; revision: string; newest: string }
-  | { type: "restoreQueued" | "dismissQueued"; id: string }
+  | { type: "ready"; restoreReading?: boolean }
+  | { type: "loadHistory" }
+  | { type: "loadFullHistory" }
+  | { type: "send"; content: string; context: number[]; files: number[]; interruptPromptId?: PromptId; resized?: { id: number; bytes: ArrayBuffer }[] }
+  | { type: "withdraw"; revision: QueueRevision; newest: QueueItemId }
+  | { type: "restoreQueued" | "dismissQueued"; id: QueueItemId }
   | { type: "pickFiles" }
   | { type: "previewAttachment" | "openAttachment"; path: string }
   | { type: "attachFiles"; files: { name: string; bytes: ArrayBuffer }[] }
   | { type: "removeFile"; id: number }
   | { type: "removeContext"; id: number }
-  | { type: "cancel"; promptId: string }
+  | { type: "cancel"; promptId: PromptId }
   | { type: "openTui" }
   | { type: "openPlan"; requestId?: string }
   | { type: "revealAgent"; handle: string | null }
@@ -222,144 +229,26 @@ export type WebviewMessage =
   | { type: "permission"; id: string; granted: boolean }
   | { type: "openFile"; path: string; line?: number };
 
-const record = (value: unknown): value is Record<string, unknown> =>
+export const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const optionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
 
-function entry(value: unknown): value is TranscriptEntry {
-  if (!record(value) || typeof value.id !== "string" || !optionalString(value.timestamp)) return false;
-  if (value.kind === "shell") return typeof value.command === "string" && typeof value.stdout === "string" &&
-    typeof value.stderr === "string" && ["Agent", "Private", "Shared"].includes(String(value.source));
-  if (value.kind === "diagnostic") return typeof value.text === "string" && ["info", "warning", "error"].includes(String(value.level));
-  if (value.kind === "thought") return typeof value.text === "string" &&
-    (value.durationMs === undefined || Number.isSafeInteger(value.durationMs));
-  if (value.kind === "compaction") return optionalString(value.summary) && optionalString(value.agent);
-  if (value.kind === "tool") {
-    return typeof value.title === "string" && optionalString(value.brief) && optionalString(value.text) &&
-      Array.isArray(value.input) && Array.isArray(value.locations) && typeof value.status === "string";
-  }
-  return (value.kind === "user" || value.kind === "assistant" || value.kind === "notice" || value.kind === "failure") &&
-    typeof value.text === "string";
+// Do not dump unrecognised payloads: they can contain private prompts, provider
+// signatures, credentials or shell output. Use only a bounded protocol tag.
+function fallback(location: string, value: unknown): Notice {
+  const tag = record(value) && typeof value.type === "string" && /^[\w.-]{1,64}$/.test(value.type)
+    ? value.type : "unknown";
+  console.warn(`Polytoken: cannot display ${location} (${tag})`);
+  return { kind: "notice", id: `fallback:${location}`, text: `Unsupported ${tag} item`,
+    detail: `Polytoken returned an unfamiliar or incomplete record at ${location}.` };
 }
 
-export function parseHostMessage(value: unknown): Exclude<HostMessage, { type: "highlightResult" }> | null {
-  if (!record(value)) return null;
-  if (value.type === "revealMessage" && typeof value.id === "string" && typeof value.query === "string") {
-    return { type: "revealMessage", id: value.id, query: value.query,
-      ...(typeof value.diffRow === "string" && { diffRow: value.diffRow }) };
-  }
-  if (value.type === "draftRecovery" && optionalString(value.key)) {
-    return { type: "draftRecovery", key: value.key as string | undefined };
-  }
-  if (value.type === "report" && typeof value.diagnostics === "string" && typeof value.draft === "string") {
-    return { type: "report", diagnostics: value.diagnostics, draft: value.draft, diagnosticsOnly: value.diagnosticsOnly === true };
-  }
-  if (value.type === "reportResult" && typeof value.message === "string") {
-    return { type: "reportResult", message: value.message };
-  }
-  if (value.type === "shellFinished") return { type: "shellFinished" };
-  if (value.type === "fileMatches" && record(value.matches)) {
-    const { query, files, building, truncated, failed } = value.matches;
-    if (typeof query !== "string" || !Array.isArray(files) || !files.every(file => typeof file === "string")) return null;
-    return { type: "fileMatches", matches: { query, files, building: building === true, truncated: truncated === true, failed: failed === true } };
-  }
-  if (value.type === "attachmentPreview" && typeof value.path === "string" && optionalString(value.preview)) {
-    return { type: "attachmentPreview", path: value.path, preview: value.preview as string | undefined };
-  }
-  if (value.type === "promptImages" && record(value.images)) {
-    return { type: "promptImages", images: value.images as Record<string, string[]> };
-  }
-  if (value.type === "sent" && typeof value.queued === "boolean") return { type: "sent", queued: value.queued };
-  if (value.type === "withdrawn" && typeof value.content === "string") return { type: "withdrawn", content: value.content };
-  if (value.type === "recalled" && optionalString(value.text)) return { type: "recalled", text: value.text as string | undefined };
-  if (value.type === "attachments" && Array.isArray(value.files)) return { type: "attachments", files: value.files };
-  if (value.type === "provider") {
-    const notice = value.notice;
-    if (!notice) return { type: "provider" };
-    if (!record(notice) || typeof notice.text !== "string" || (notice.level !== "error" && notice.level !== "warning")) return null;
-    return { type: "provider", notice: { level: notice.level, text: notice.text } };
-  }
-  if (value.type === "transcriptSettings" && record(value.settings)) {
-    const { autoHideThoughts, autoCollapseShell, autoCollapseEdits } = value.settings;
-    if ((autoHideThoughts === "always" || autoHideThoughts === "whenDone" || autoHideThoughts === "never") &&
-        typeof autoCollapseShell === "boolean" && typeof autoCollapseEdits === "boolean") {
-      return { type: "transcriptSettings", settings: { autoHideThoughts, autoCollapseShell, autoCollapseEdits } };
-    }
-    return null;
-  }
-  if (value.type === "showActivity") return { type: "showActivity" };
-  if (value.type === "compaction" && typeof value.text === "string" && typeof value.active === "boolean" && optionalString(value.id)) {
-    return { type: "compaction", text: value.text, active: value.active, id: value.id as string | undefined };
-  }
-  if (value.type === "rewound" && optionalString(value.text)) return { type: "rewound", text: value.text as string | undefined };
-  if (value.type === "avatar") {
-    const githubId = typeof value.githubId === "string" && /^\d+$/.test(value.githubId) ? value.githubId : undefined;
-    return { type: "avatar", githubId };
-  }
-  if (value.type === "diffTotals" && typeof value.base === "string") {
-    const totals = value.totals;
-    if (totals === undefined) return { type: "diffTotals", base: value.base };
-    if (!record(totals) || typeof totals.added !== "number" || typeof totals.removed !== "number") return null;
-    return { type: "diffTotals", base: value.base, totals: { added: totals.added, removed: totals.removed } };
-  }
-  if (value.type === "reviewPreview" && typeof value.id === "string" && typeof value.payload === "string") {
-    return { type: "reviewPreview", id: value.id, payload: value.payload };
-  }
-  if (value.type === "fileNotes" && typeof value.count === "number" && typeof value.submitting === "boolean" &&
-      Array.isArray(value.comments) && value.comments.every(note => record(note) && typeof note.key === "string" &&
-        typeof note.comment === "string" && record(note.source) && typeof note.source.id === "string" &&
-        typeof note.source.quote === "string")) {
-    return { type: "fileNotes", count: value.count, submitting: value.submitting, comments: value.comments };
-  }
-  if (value.type === "context" && Array.isArray(value.excerpts)) return { type: "context", excerpts: value.excerpts };
-  if (value.type === "pending" && record(value.pending) && typeof value.pending.needsTui === "boolean" &&
-      Array.isArray(value.pending.permissions) && Array.isArray(value.pending.decisions)) {
-    const annotations = record(value.pending.annotations)
-      ? Object.fromEntries(Object.entries(value.pending.annotations).filter(([, text]) => typeof text === "string")) as Record<string, string>
-      : undefined;
-    const edited = Array.isArray(value.pending.edited) ? value.pending.edited.filter(id => typeof id === "string") : [];
-    return { type: "pending", pending: { permissions: value.pending.permissions, decisions: value.pending.decisions, needsTui: value.pending.needsTui, annotations, edited } };
-  }
-  if (value.type === "settings" && record(value.settings)) return { type: "settings", settings: value.settings };
-  if (value.type === "commandResult" && typeof value.message === "string") return { type: "commandResult", message: value.message };
-  if (value.type === "stream" && optionalString(value.handle)) {
-    const part = value.part;
-    const handle = value.handle as string | undefined;
-    if (part === null) return { type: "stream", handle, part };
-    if (!record(part) || (part.kind !== "text" && part.kind !== "thought") || typeof part.text !== "string") return null;
-    return { type: "stream", handle, part: { kind: part.kind, text: part.text } };
-  }
-  if (value.type === "activity" && record(value.activity) && Array.isArray(value.activity.jobs) &&
-      record(value.activity.focus)) return { type: "activity", activity: value.activity as unknown as Activity };
-  if (value.type === "disconnected") return { type: "disconnected", retrying: value.retrying === true };
-  if (value.type === "error") return typeof value.message === "string" ?
-    { type: "error", message: value.message,
-      action: typeof value.action === "string" ? value.action : undefined } : null;
-  if (value.type !== "snapshot" || !record(value.session)) return null;
-  const s = value.session;
-  if (
-    typeof s.id !== "string" || typeof s.title !== "string" ||
-    (s.plan !== undefined && (!record(s.plan) || typeof s.plan.text !== "string" || !optionalString(s.plan.path))) ||
-    !["connecting", "idle", "busy", "disconnected"].includes(String(s.status)) ||
-    !optionalString(s.projectPath) || !optionalString(s.cwd) || !optionalString(s.model) || !optionalString(s.facet) ||
-    (s.interruptedQueue !== undefined && (!Array.isArray(s.interruptedQueue) ||
-      !s.interruptedQueue.every(item => record(item) && typeof item.id === "string" && typeof item.preview === "string"))) ||
-    !Array.isArray(s.updates) || !s.updates.every(update =>
-      record(update) && typeof update.text === "string" && optionalString(update.timestamp)) || !optionalString(s.promptId) ||
-    !Array.isArray(s.messages) || !s.messages.every(entry) ||
-    !Array.isArray(s.flags) || !s.flags.every((f: unknown) =>
-      record(f) && typeof f.path === "string" && (f.mode === "included" || f.mode === "referenced")) ||
-    !Array.isArray(s.todos) || !s.todos.every((t: unknown) =>
-      record(t) && Number.isSafeInteger(t.id) && typeof t.title === "string" &&
-      typeof t.description === "string" &&
-      (t.status === "pending" || t.status === "in_progress" || t.status === "done" || t.status === "blocked"))
-  ) return null;
-  if (value.sequence !== undefined && !Number.isSafeInteger(value.sequence)) return null;
-  if (value.keep !== undefined && (typeof value.keep !== "number" || !Number.isSafeInteger(value.keep) ||
-      value.keep < 0 || value.sequence === undefined)) return null;
-  return { type: "snapshot", session: s as unknown as SessionSnapshot,
-    sequence: value.sequence as number | undefined, keep: value.keep };
-}
+// These records describe the session, not visible messages. Never display
+// private commands, synthetic prompts or internal model state as a fallback.
+const metadata = new Set(["session_lifecycle", "state_update", "system_reminder", "classifier_decision",
+  "classifier_decision_v1", "notification", "tool_exposure_reminder", "permission_mode_switch_v1",
+  "model_options_changed_v1", "model_routing_v1", "inference_outcome_v1", "image_reference",
+  "mcp_server_switch", "turn_outcome_v1", "local_command"]);
+
 
 function readable(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -442,7 +331,7 @@ export function streamPart(delta: unknown): StreamPart | undefined {
 }
 
 export function isSpawn(type: unknown) {
-  return ["subagent_spawn", "subagent_spawn_v0", "subagent_spawn_v1", "subagent_spawn_v2"].includes(String(type));
+  return typeof type === "string" && ["subagent_spawn", "subagent_spawn_v0", "subagent_spawn_v1", "subagent_spawn_v2"].includes(type);
 }
 
 export function isCompletion(type: unknown) {
@@ -478,19 +367,51 @@ export function queuedNotice(event: Record<string, unknown>): Notice | undefined
   };
 }
 
-// /sync.active_blocks accumulates a whole turn, including messages already
-// committed to history. Only the event stream supplies provisional text.
-export function transcript(history: unknown[], failures?: ReadonlyMap<string, string>): TranscriptEntry[] {
-  const messages: TranscriptEntry[] = [];
+export function transcript(history: unknown[], failures?: ReadonlyMap<PromptId, string>): TranscriptEntry[] {
+  return projectTranscript(history, failures).messages;
+}
+
+// Retain rendered rows and the small amount of state needed across turns,
+// not a second copy of raw tool inputs, outputs and diff payloads.
+export interface TranscriptPrefix {
+  turn: CompletedTurn;
+  messages: TranscriptEntry[];
+  directories: string[];
+  model?: string;
+  sawSwitch: boolean;
+  references: Record<string, unknown>[];
+  comments: Map<string, { id: string; quote: string; row: string }>;
+  compactions: Set<string>;
+}
+
+export function projectTranscript(history: unknown[], failures?: ReadonlyMap<PromptId, string>, prefix?: TranscriptPrefix,
+  offset = prefix?.turn.offset ?? 0) {
+  const messages = prefix?.messages.slice() ?? [];
+  const retained = messages.length;
+  const references = prefix?.references.slice() ?? [];
+  const compactions = new Set(prefix?.compactions);
   const tools = new Map<string, ToolEntry>();
+  const directories = prefix?.directories.slice() ?? [];
+  const shellDirectories = new Map<ToolEntry, string>();
   let batch: RewindPoint | undefined;
   const spawns = new Map<string, NonNullable<ReturnType<typeof spawnSelection>>>();
-  for (const item of history) {
+  for (const item of references) {
     const spawn = spawnSelection(item);
     if (spawn) spawns.set(spawn.handle, spawn);
   }
-  let model: string | undefined;
-  let sawSwitch = false;
+  let completed: CompletedTurn | undefined;
+  for (const [index, item] of history.entries()) {
+    const spawn = spawnSelection(item);
+    if (spawn) spawns.set(spawn.handle, spawn);
+    if (record(item) && item.type === "turn_outcome_v1" && item.outcome === "completed" &&
+        item.superseded_by == null && typeof item.prompt_id === "string" && item.prompt_id &&
+        typeof item.ended_at === "string" && item.ended_at) {
+      completed = { offset: offset + index, promptId: item.prompt_id as PromptId, endedAt: item.ended_at };
+    }
+  }
+  let model = prefix?.model;
+  let sawSwitch = prefix?.sawSwitch ?? false;
+  let checkpoint = prefix;
   function text(value: unknown): string {
     if (typeof value === "string") return value;
     if (record(value) && typeof value.text === "string") return value.text;
@@ -498,13 +419,17 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
     if (Array.isArray(value)) return value.map(text).filter(Boolean).join("\n");
     return "";
   }
-  function blocks(items: unknown[], prefix: string, durations: unknown, origin: { rawIndex?: number; promptId?: string },
+  function blocks(items: unknown[], prefix: string, durations: unknown, origin: { rawIndex?: number; promptId?: PromptId },
     timestamp?: string, point?: RewindPoint) {
     let run = 0;
     let thought: Extract<TranscriptEntry, { kind: "thought" }> | undefined;
     items.forEach((block, i) => {
-      if (!record(block)) return;
-      if (["thinking", "redacted_thinking", "open_ai_reasoning_opaque", "copilot_reasoning_v1"].includes(String(block.type))) {
+      const location = `${prefix}:${i}`;
+      if (!record(block)) {
+        messages.push(fallback(location, block));
+        return;
+      }
+      if (typeof block.type === "string" && ["thinking", "redacted_thinking", "open_ai_reasoning_opaque", "copilot_reasoning_v1"].includes(block.type)) {
         if (!thought) {
           const duration = Array.isArray(durations) ? durations[run++]?.duration_ms : undefined;
           thought = { id: `${prefix}:${i}`, kind: "thought", text: "", timestamp, model,
@@ -521,20 +446,36 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       if (block.type === "text") {
         const content = text(block.text);
         if (content) messages.push({ id: `${prefix}:${i}`, kind: "assistant", text: content, timestamp, model, ...origin });
+        else if (typeof block.text !== "string") messages.push(fallback(location, block));
       } else if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         const tool = toolEntry(`${prefix}:${i}`, block.name, block.input, timestamp);
         tool.model = model;
+        if (tool.title === "shell_exec" && record(block.input) && block.input.background !== true &&
+            typeof block.input.command === "string" && /[<>]|^\s*(?:nix flake|python3?|sed)\s/.test(block.input.command)) {
+          tool.editCallId = block.id;
+          const cwd = directories.at(-1);
+          if (cwd) shellDirectories.set(tool, cwd);
+        }
         if (point && block.name === "ask_user_question") tool.rewind = { ...point, callId: block.id, batch: batch?.batch };
         tools.set(block.id, tool);
         messages.push(tool);
       } else if (block.type === "tool_result") {
-        result(block);
+        result(block, location);
+      } else {
+        messages.push(fallback(location, block));
       }
     });
   }
-  function result(item: Record<string, unknown>) {
+  function result(item: unknown, location: string) {
+    if (!record(item)) {
+      messages.push(fallback(location, item));
+      return;
+    }
     const id = typeof item.call_id === "string" ? item.call_id : item.tool_use_id;
-    if (typeof id !== "string") return;
+    if (typeof id !== "string") {
+      messages.push(fallback(location, item));
+      return;
+    }
     const tool = tools.get(id);
     if (tool) {
       tool.status = item.is_error === true ? "Failed" : "Completed";
@@ -544,11 +485,14 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       }
       const content = item.content_full ?? item.live_display ?? item.content;
       tool.text = text(content) || (record(content) && content.image ? "Image result" : readable(content ?? ""));
-      if (tool.title === "subagent" && !item.is_error && spawns.size) {
+      if (tool.title === "subagent" && !item.is_error) {
         let payload: unknown;
         try { payload = JSON.parse(tool.text); } catch { /* Older results can be plain text. */ }
         if (record(payload)) {
-          const spawn = spawns.get(names(payload.handles)[0] ?? String(payload.handle));
+          const handles = names(payload.handles);
+          if (!handles.length && typeof payload.handle === "string") handles.push(payload.handle);
+          tool.spawnHandles = handles;
+          const spawn = spawns.get(handles[0]);
           if (spawn) {
             tool.spawnModel = spawn.model;
             tool.reasoningEffort = spawn.effort;
@@ -566,8 +510,12 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
         const live = record(item.live_display) ? item.live_display.diff_preview : undefined;
         const target = typeof item.write_target === "string" ? item.write_target : undefined;
         const saved = record(item.content) ? item.content.diff_preview : undefined;
-        tool.diff = previewDiff(full ?? live ?? saved, tool.title, target);
-        if (tool.diff && target && !tool.title.startsWith("scratch_")) tool.editCallId = id;
+        const written = editName === "file_write" ? tool.input.find(field => field.label === "content")?.value : undefined;
+        tool.diff = previewDiff(full ?? live ?? saved, tool.title, target, written);
+        const requested = tool.input.find(field => field.label === "path")?.value;
+        if (tool.diff && !tool.title.startsWith("scratch_") &&
+            (target || (target === undefined && requested && requested === tool.diff.files[0].path &&
+              !requested.split("/").includes("..")))) tool.editCallId = id;
         if (!tool.diff && editName === "patch_edit") {
           tool.diff = patchDiff(tool.input.find(field => field.label === "patch")?.value);
         }
@@ -581,17 +529,43 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       if (record(item.search) && typeof item.search.count === "number" && item.is_error !== true) {
         const unit = tool.title === "glob" ? "file" : "result line";
         tool.summary = `${item.search.count} ${unit}${item.search.count === 1 ? "" : "s"}${item.search.partial ? " · partial" : ""}`;
-        if (Array.isArray(item.search.locations)) tool.locations = item.search.locations;
+        if (Array.isArray(item.search.locations)) {
+          tool.locations = item.search.locations.flatMap((entry: unknown, index) => {
+            if (!record(entry) || typeof entry.path !== "string") {
+              console.warn(`Polytoken: invalid search location at ${location}:${index}`);
+              return [];
+            }
+            return [{ path: entry.path, ...(typeof entry.line === "number" && { line: entry.line }) }];
+          });
+        }
       }
       tools.delete(id);
     }
   }
-  history.forEach((item, i) => {
-    if (!record(item)) return;
+  history.forEach((item, index) => {
+    const i = index + offset;
+    const location = `history:${i}`;
+    if (!record(item)) {
+      messages.push(fallback(location, item));
+      return;
+    }
+    if (i === completed?.offset && !tools.size && i > offset) {
+      checkpoint = {
+        turn: completed,
+        messages: messages.slice(), model, sawSwitch, directories: directories.slice(),
+        references: references.slice(), compactions: new Set(compactions), comments: new Map(),
+      };
+    }
+    if (item.type === "image_reference" || isSpawn(item.type) || isCompletion(item.type)) references.push(item);
+    if (item.type === "context_cleared") directories.length = 0;
+    if (item.type === "state_update" && record(item.delta)) {
+      if (item.delta.type === "pushd" && typeof item.delta.path === "string") directories.push(item.delta.path);
+      if (item.delta.type === "popd") directories.pop();
+    }
     const point = typeof item.item_id === "string" ? { itemId: item.item_id } : undefined;
     const origin = {
       rawIndex: typeof item.raw_history_index === "number" ? item.raw_history_index : undefined,
-      promptId: typeof item.prompt_id === "string" ? item.prompt_id : undefined,
+      promptId: typeof item.prompt_id === "string" ? item.prompt_id as PromptId : undefined,
     };
     // A marker inside a tool batch (e.g. handoff_plan) cannot split the call from its result.
     const boundary = tools.size ? batch : point;
@@ -602,14 +576,18 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       const text = `${label}: ${change}`;
       const previous = messages.at(-1);
       if (previous?.kind === "notice" && previous.text === text) {
-        previous.rewind ??= rewind;
+        if (!previous.rewind && rewind) messages[messages.length - 1] = { ...previous, rewind };
         return;
       }
       messages.push({ kind: "notice", id: `history:${i}:${label}`, text, timestamp, rewind });
     }
     if (item.type === "compaction_fencepost" || item.type === "native_compaction_boundary_v1" || item.type === "subagent_compaction_notice") {
       const data = item.type === "native_compaction_boundary_v1" && record(item.boundary) ? item.boundary : item;
-      if (typeof data.compaction_id !== "string") return;
+      if (typeof data.compaction_id !== "string" || !data.compaction_id || compactions.has(data.compaction_id)) {
+        messages.push(fallback(location, item));
+        return;
+      }
+      compactions.add(data.compaction_id);
       messages.push({
         id: `compaction:${data.compaction_id}`, kind: "compaction",
         rewind: item.type === "subagent_compaction_notice" ? undefined : boundary,
@@ -638,11 +616,16 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       messages.push({ kind: "notice", id: `history:${i}`, text: "Context cleared", timestamp, rewind: boundary });
     } else if (item.type === "model_switch" || item.type === "model_switch_v1" || item.type === "model_switch_v2") {
       const selection = item.type === "model_switch" ? item : item.selection;
-      if (!record(selection)) return;
+      if (!record(selection)) {
+        messages.push(fallback(location, item));
+        return;
+      }
       if (!sawSwitch && typeof selection.from_model === "string") {
-        for (const message of messages) {
-          if (message.kind === "assistant" || message.kind === "thought" || message.kind === "tool") {
-            message.model = selection.from_model;
+        for (const [position, message] of messages.entries()) {
+          if (message.kind === "assistant" || message.kind === "thought" || message.kind === "tool" ||
+              (message.kind === "shell" && message.source === "Agent")) {
+            if (position < retained) messages[position] = { ...message, model: selection.from_model };
+            else message.model = selection.from_model;
           }
         }
       }
@@ -654,31 +637,36 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       transition("Facet", item.facet_from, item.facet_to, boundary);
     } else if (item.type === "user" && (item.kind === undefined || item.kind === null || item.kind === "human") && typeof item.content === "string") {
       // The daemon records its re-ask directive as a human turn immediately after the disclosure.
-      const previous = history[i - 1];
+      const previous = history[index - 1];
       if (record(previous) && previous.type === "rewind_reask_disclosure_v1" &&
           item.content.startsWith("The user rewound the session to your earlier ask_user_question call,")) return;
       messages.push({ id: `history:${i}`, kind: "user", text: item.content, timestamp,
         rewind: item.prompt_id ? point : undefined, ...origin });
     } else if (item.type === "assistant" && item.harness_generated !== true && Array.isArray(item.blocks)) {
-      const calls = item.blocks.filter(block => block?.type === "tool_use").map(block => block.name);
+      const calls = item.blocks.flatMap((block: unknown) =>
+        record(block) && block.type === "tool_use" && typeof block.name === "string" ? [block.name] : []);
       batch = point && calls.length ? { ...point, batch: calls.join(", ") } : undefined;
       blocks(item.blocks, `history:${i}`, item.thinking_run_durations, origin, timestamp, point);
     } else if (item.type === "turn_outcome_v1" && item.outcome !== "completed") {
       for (const tool of tools.values()) tool.status = "Interrupted";
       tools.clear();
       if (item.outcome === "errored") {
-        const detail = typeof item.prompt_id === "string" ? failures?.get(item.prompt_id) : undefined;
+        const detail = origin.promptId ? failures?.get(origin.promptId) : undefined;
         messages.push({ id: `history:${i}:failed`, kind: "failure",
           text: detail ?? "Turn failed. Check the Polytoken session log for details.",
           timestamp: typeof item.ended_at === "string" ? item.ended_at : timestamp });
       }
     } else if (item.type === "tool_result") {
-      if (Array.isArray(item.results)) item.results.forEach((r) => { if (record(r)) result(r); });
-      else result(item);
+      if (Array.isArray(item.results)) item.results.forEach((r, index) => result(r, `${location}:${index}`));
+      else result(item, location);
+    } else if (!(item.type === "user" && item.kind != null && item.kind !== "human") &&
+        !(item.type === "assistant" && item.harness_generated === true) &&
+        !(typeof item.type === "string" && metadata.has(item.type))) {
+      messages.push(fallback(location, item));
     }
   });
-  const comments = new Map<string, { id: string; quote: string; row: string }>();
-  return messages.map(message => {
+  let comments = new Map(prefix?.comments);
+  function display(message: TranscriptEntry): TranscriptEntry {
     if (message.kind === "user") {
       const prefix = [commentPreamble, reviewPreamble].find(value => message.text.startsWith(value));
       if (!prefix) return message;
@@ -695,7 +683,7 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       }
     }
     if (message.kind !== "tool") return message;
-    if (message.title === "shell_exec") return agentShellEntry(message);
+    if (message.title === "shell_exec") return agentShellEntry(message, shellDirectories.get(message));
     if (message.title === commentTool && message.status === "Completed") {
       const id = message.input.find(field => field.label === "comment id")?.value;
       const body = message.input.find(field => field.label === "message")?.value;
@@ -710,138 +698,19 @@ export function transcript(history: unknown[], failures?: ReadonlyMap<string, st
       }
     }
     return message;
-  });
-}
-
-// Polytoken 0.10.3 can retain drained IDs in /sync across later turns. Live
-// events take precedence. On attach only infer ordering from UUIDv7 timestamps,
-// never from prompt text or the random bits within the same millisecond.
-function uuidTime(id: unknown) {
-  if (typeof id !== "string" || !/^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)) return;
-  return parseInt(id.slice(0, 13).replace("-", ""), 16);
-}
-
-export class QueueEvents {
-  private readonly items = new Map<string, boolean>();
-
-  observe(event: Record<string, unknown>) {
-    if (event.subagent_handle) return;
-    switch (event.type) {
-      case "pending_turn_input_queued":
-      case "pending_turn_input_dequeued":
-        if (typeof event.item_id === "string") this.items.set(event.item_id, event.type === "pending_turn_input_queued");
-        break;
-      case "pending_turn_input_drained":
-      case "pending_turn_input_discarded":
-        if (Array.isArray(event.item_ids)) {
-          for (const id of event.item_ids) if (typeof id === "string") this.items.set(id, false);
-        }
-        break;
-      case "session_idle":
-        this.items.clear();
-        break;
+  }
+  for (let index = retained; index < messages.length; index++) {
+    if (checkpoint && checkpoint !== prefix && index === checkpoint.messages.length) {
+      checkpoint.comments = comments;
+      comments = new Map(comments);
     }
+    messages[index] = display(messages[index]);
+    if (checkpoint && index < checkpoint.messages.length) checkpoint.messages[index] = messages[index];
   }
-
-  pending(id: string) { return this.items.get(id); }
+  if (checkpoint && checkpoint !== prefix && checkpoint.messages.length === messages.length) checkpoint.comments = comments;
+  return { messages, checkpoint, references, retained };
 }
 
-function inputQueue(sync: Record<string, unknown>, events?: QueueEvents): InputQueue | undefined {
-  const queue = sync.queue;
-  if (!record(queue) || typeof queue.revision !== "string" || !Array.isArray(queue.items) || !queue.items.length) return;
-  if (!record(sync.turn) || sync.turn.phase === "idle") return;
-  const started = uuidTime(sync.turn.prompt_id);
-  const items = [];
-  for (const item of queue.items) {
-    if (!record(item) || typeof item.queue_item_id !== "string" || typeof item.content_preview !== "string" ||
-        typeof item.image_count !== "number") return;
-    const queued = uuidTime(item.queue_item_id);
-    const admittedThisTurn = started !== undefined && queued !== undefined && queued > started;
-    if (!(events?.pending(item.queue_item_id) ?? admittedThisTurn)) continue;
-    items.push({ id: item.queue_item_id, preview: item.content_preview, images: item.image_count });
-  }
-  if (!items.length) return;
-  const canWithdraw = items.at(-1)?.id === queue.items.at(-1).queue_item_id &&
-    record(sync.actions) && sync.actions.can_dequeue_newest === true;
-  return { revision: queue.revision, items, canWithdraw };
-}
-
-function names(value: unknown): string[] {
+export function names(value: unknown): string[] {
   return Array.isArray(value) ? value.filter(name => typeof name === "string") : [];
-}
-
-function referenceModels(value: unknown): ReferenceModel[] {
-  if (!Array.isArray(value)) return [];
-  const models: ReferenceModel[] = [];
-  for (const entry of value) {
-    if (!record(entry) || typeof entry.label !== "string") continue;
-    const capability = record(entry.reasoning) ? entry.reasoning : {};
-    const levels = capability.type === "thinking" ? ["t"] :
-      capability.type === "effort" ? names(capability.levels).filter(level => level && level !== "none") : [];
-    if (levels.length && capability.can_disable === true) levels.unshift("none");
-    const initial = capability.type === "thinking" ? "t" : capability.default_level;
-    models.push({ label: entry.label, levels,
-      defaultLevel: typeof initial === "string" && levels.includes(initial) ? initial : undefined });
-  }
-  return models;
-}
-
-export function sessionFromNative(value: unknown, identity: { id: string; projectPath: string },
-  failures?: ReadonlyMap<string, string>, queueEvents?: QueueEvents): SessionSnapshot {
-  if (!record(value) || !record(value.state) || !record(value.sync) || !Array.isArray(value.history) ||
-      typeof value.turnInFlight !== "boolean") throw new Error("Invalid native session snapshot");
-  const state = value.state;
-  if (!Array.isArray(state.flags) || !Array.isArray(state.todos))
-    throw new Error("Invalid native session state");
-  const updates = Array.isArray(state.conversation_updates) ? state.conversation_updates
-    .filter(update => typeof update?.text === "string" && update.text.trim())
-    .map(update => ({ text: update.text, timestamp: typeof update.emitted_at === "string" ? update.emitted_at : undefined })) : [];
-  const turn = value.sync.turn;
-  const usage = state.context_usage;
-  const scm = state.source_control;
-  const goal = state.current_goal;
-  const blocked = record(state.systemic_failure) ? state.systemic_failure.reason : undefined;
-  const candidate = {
-    id: identity.id, projectPath: identity.projectPath,
-    skills: names(state.available_skills),
-    subagents: names(state.available_subagents),
-    referenceModels: referenceModels(state.available_models),
-    modelGroups: names(state.model_groups),
-    queue: inputQueue(value.sync, queueEvents),
-    autoHandoffActive: state.adventurous_handoff_active === true,
-    canQueue: record(value.sync.actions) && value.sync.actions.can_queue_input === true,
-    providerWait: record(state.active_backoff) ? providerNotice({ ...state.active_backoff, type: "retry_wait" }) :
-      record(state.active_cooldown) ? providerNotice({ ...state.active_cooldown, type: "provider_cooldown_wait" }) : undefined,
-    blocked: typeof blocked === "string" ? `Session blocked: ${blocked.replaceAll("_", " ")}` : undefined,
-    historyRevision: typeof value.historyRevision === "string" ? value.historyRevision : undefined,
-    goal: record(goal) && typeof goal.summary === "string" && typeof goal.lifecycle === "string"
-      ? { summary: goal.summary, lifecycle: goal.lifecycle,
-        path: record(goal.file) && typeof goal.file.path === "string" ? goal.file.path : undefined,
-        reason: record(goal.terminal_reason) && typeof goal.terminal_reason.detail === "string" ? goal.terminal_reason.detail : undefined }
-      : undefined,
-    sourceControl: record(scm) && typeof scm.kind === "string" && typeof scm.label === "string"
-      ? { kind: scm.kind, label: scm.label, dirty: typeof scm.dirty === "boolean" ? scm.dirty : undefined,
-        ahead: typeof scm.ahead === "number" ? scm.ahead : undefined,
-        behind: typeof scm.behind === "number" ? scm.behind : undefined }
-      : undefined,
-    usage: record(usage) && typeof usage.used_tokens === "number" && usage.used_tokens >= 0 &&
-      typeof usage.limit_tokens === "number" && usage.limit_tokens > 0
-      ? { used: usage.used_tokens, limit: usage.limit_tokens, estimated: usage.source === "estimated" }
-      : undefined,
-    cwd: typeof state.cwd === "string" ? state.cwd : undefined,
-    plan: typeof state.active_plan === "string" && state.active_plan.trim()
-      ? { text: state.active_plan, path: typeof state.plan_path === "string" ? state.plan_path : undefined,
-        directory: typeof state.session_dir === "string" ? state.session_dir : undefined }
-      : undefined,
-    title: typeof state.session_title === "string" ? state.session_title : "",
-    updates,
-    status: value.turnInFlight ? "busy" : "idle",
-    promptId: record(turn) && typeof turn.prompt_id === "string" ? turn.prompt_id : undefined,
-    model: typeof state.active_model === "string" ? state.active_model : undefined,
-    facet: typeof state.active_facet === "string" ? state.active_facet : undefined,
-    messages: transcript(value.history, failures), flags: state.flags, todos: state.todos,
-  };
-  const parsed = parseHostMessage({ type: "snapshot", session: candidate });
-  if (!parsed || parsed.type !== "snapshot") throw new Error("Invalid native session data");
-  return parsed.session;
 }

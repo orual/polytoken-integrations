@@ -31,7 +31,7 @@
     previews?: Record<string, string>;
     previewAttachment?: (path: string) => void;
     openAttachment?: (path: string) => void;
-    copy?: (text: string) => void;
+    copy: (text: string) => void;
     promptImages?: Record<string, string[]>;
     transcriptSettings: TranscriptSettings;
     rewind?: (messageId: string) => void;
@@ -234,9 +234,10 @@
   {/if}
 {/snippet}
 
-{#snippet copyButton(text: string)}
-  {#if copy && text}
-    <button class="copy" title="Copy message" aria-label="Copy message" onclick={() => copy?.(text)}>
+{#snippet copyButton(text: string, kind: "user" | "assistant")}
+  {#if text}
+    {@const label = kind === "assistant" ? "Copy as Markdown" : "Copy message"}
+    <button class="copy" title={label} aria-label={label} onclick={() => copy(text)}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
         <rect x="5.5" y="5.5" width="9" height="9" rx="1" /><path d="M10.5 4V2.5q0-1-1-1h-7q-1 0-1 1v7q0 1 1 1H4" />
       </svg>
@@ -245,7 +246,7 @@
 {/snippet}
 
 {#snippet replyActions(reply: Extract<TranscriptEntry, { kind: "user" | "assistant" }>)}
-  {@render copyButton(reply.text)}
+  {@render copyButton(reply.text, reply.kind)}
   {@render rewindButton(reply)}
 {/snippet}
 
@@ -257,7 +258,7 @@
     {:else if message.kind === "shell"}
       <div class="shell-row" data-message-id={message.id} class:opening={avatarRows.has(index)}>
         {#if avatarRows.has(index)}{@render agentAvatar(message.model ?? model)}{/if}
-        <Terminal run={message} {folds} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
+        <Terminal run={message} {copy} {folds} {searching} collapsed={transcriptSettings.autoCollapseShell && index < recentFrom &&
           message.source === "Agent" && message.status !== "Running"} />
       </div>
     {:else if message.kind === "tool"}
@@ -377,7 +378,7 @@
             <Markdown text={message.text} notes={comment ? blockNotes : undefined} />
           {/if}
         {/if}
-        {@render copyButton(text)}
+        {@render copyButton(text, message.kind)}
         {#if comment && message.kind === "assistant" && text}
           <button class="comment" title="Comment on response" aria-label="Comment on response"
             onmousedown={event => event.preventDefault()} onclick={() => review?.open({ id: message.id, quote: text })}>

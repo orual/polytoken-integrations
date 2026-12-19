@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path
 import type { ToolLocation } from "./protocol";
 import { excerpt } from "./selection";
 import type { ReviewQueue } from "./review";
+import type { SessionRef } from "./sessions";
 
 interface Review {
   sessionId: string;
@@ -72,20 +73,19 @@ export class Plans implements vscode.Disposable {
     return this.comments.createCommentThread(uri, range, []);
   }
 
-  async annotate() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) return;
-    const selection = editor.selection;
-    const { document } = editor;
+  async annotate(source?: { document: vscode.TextDocument; range: vscode.Range; target: SessionRef }) {
+    const document = source?.document ?? vscode.window.activeTextEditor?.document;
+    const selection = source?.range ?? vscode.window.activeTextEditor?.selection;
+    if (!document || !selection) return;
     const capture = excerpt(document, selection, vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath);
     const context = selectionContext(document, capture);
     const text = await vscode.window.showInputBox({
       placeHolder: `Review note for line ${selection.start.line + 1} · Enter to add`,
     });
-    if (!text?.trim() || editor.document.isClosed) return;
+    if (!text?.trim() || document.isClosed) return;
     const thread = this.createThread(document.uri, selection);
     if (this.documents.has(document.uri.toString())) this.add({ thread, text });
-    else this.queue.add(thread, capture, text, context);
+    else this.queue.add(thread, capture, text, context, source?.target);
   }
 
   add({ thread, text }: vscode.CommentReply) {

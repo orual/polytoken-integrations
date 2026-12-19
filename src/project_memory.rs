@@ -1,6 +1,5 @@
 //! Opt-in MCP tools. Project identity comes from the ACP client, never tool arguments.
-use crate::petal_journal;
-use anyhow::{Result, ensure};
+use crate::petal::journal;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -14,21 +13,39 @@ use std::path::PathBuf;
 
 const NAME: &str = "petal_history";
 
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Project memory needs an absolute project directory")]
+    InvalidProjectDirectory,
+    #[error("Invalid mcpServers")]
+    InvalidMcpServers,
+    #[error("petal_history is reserved for --project-memory")]
+    ReservedServer,
+    #[error("Expected absolute project root")]
+    InvalidProjectRoot,
+    #[error(transparent)]
+    CurrentExecutable(#[from] std::io::Error),
+    #[error("Could not initialize project memory server")]
+    Initialize(#[from] Box<rmcp::service::ServerInitializeError>),
+    #[error(transparent)]
+    ServerTask(#[from] tokio::task::JoinError),
+}
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
 pub fn inject(params: &mut Value, root: &std::path::Path) -> Result<()> {
-    ensure!(
-        root.is_absolute(),
-        "Project memory needs an absolute project directory"
-    );
+    if !root.is_absolute() {
+        return Err(Error::InvalidProjectDirectory);
+    }
     if params["mcpServers"].is_null() {
         params["mcpServers"] = json!([]);
     }
     let Some(servers) = params["mcpServers"].as_array_mut() else {
-        anyhow::bail!("Invalid mcpServers")
+        return Err(Error::InvalidMcpServers);
     };
-    ensure!(
-        !servers.iter().any(|s| s["name"] == NAME),
-        "petal_history is reserved for --project-memory"
-    );
+    if servers.iter().any(|s| s["name"] == NAME) {
+        return Err(Error::ReservedServer);
+    }
     let env: Vec<_> = ["HOME", "XDG_STATE_HOME"]
         .into_iter()
         .filter_map(|key| {
@@ -43,10 +60,13 @@ pub fn inject(params: &mut Value, root: &std::path::Path) -> Result<()> {
 }
 
 pub async fn serve(root: PathBuf) -> Result<()> {
-    ensure!(root.is_absolute(), "Expected absolute project root");
+    if !root.is_absolute() {
+        return Err(Error::InvalidProjectRoot);
+    }
     Memory(root)
         .serve(rmcp::transport::stdio())
-        .await?
+        .await
+        .map_err(Box::new)?
         .waiting()
         .await?;
     Ok(())
@@ -104,7 +124,7 @@ impl ServerHandler for Memory {
                     .ok_or_else(invalid)?
                     .to_owned();
                 tokio::task::spawn_blocking(move || {
-                    petal_journal::search(&root, &query)
+                    journal::search(&root, &query)
                         .map(|text| CallToolResult::success(vec![Content::text(text)]))
                 })
                 .await
@@ -116,7 +136,7 @@ impl ServerHandler for Memory {
                     .filter(|i| *i > 0)
                     .ok_or_else(invalid)?;
                 tokio::task::spawn_blocking(move || {
-                    petal_journal::passage(&root, id).map(CallToolResult::structured)
+                    journal::passage(&root, id).map(CallToolResult::structured)
                 })
                 .await
             }

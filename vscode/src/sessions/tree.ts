@@ -1,9 +1,9 @@
 import * as vscode from "vscode";
 import { readdir, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { fileDecorations, linkedRoots, sessionRoot } from "./changes";
-import { native, type Entry, type Sessions, type SessionRef } from "./sessions";
-import type { Note, ReviewQueue } from "./review";
+import { fileDecorations, linkedRoots, sessionRoot } from "../changes";
+import { native, type Entry, type Sessions, type SessionRef } from "../sessions";
+import type { Note, ReviewQueue } from "../review";
 import { indicators, SidebarActivity } from "./sidebarActivity";
 
 type Project = { kind: "project"; folder: Pick<vscode.WorkspaceFolder, "name" | "uri">; sessions: Row[]; explorers: Explorer[] };
@@ -141,16 +141,22 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       }
       const entries = await this.sessions.getChildren();
       this.grouped = vscode.workspace.getConfiguration("polytoken").get<boolean>("groupSessionsByProject", false);
-      const projects = (vscode.workspace.workspaceFolders ?? []).map<Project>(folder => ({ kind: "project", folder, sessions: [], explorers: [] }));
+      const projects: Project[] = [];
+      const byPath = new Map<string, Project>();
+      if (this.grouped) for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        const project: Project = { kind: "project", folder, sessions: [], explorers: [] };
+        byPath.set(folder.uri.fsPath, project);
+        projects.push(project);
+      }
       const starred: Section = { kind: "starred", sessions: [] };
       const ungrouped: Row[] = [];
       this.rows.clear();
       for (const entry of entries) {
-        let parent: Project | Section | undefined = entry.starred ? starred :
-          this.grouped ? projects.find(p => p.folder.uri.fsPath === entry.projectPath) : undefined;
+        let parent: Project | Section | undefined = entry.starred ? starred : byPath.get(entry.projectPath);
         if (!parent && this.grouped) {
           parent = { kind: "project", folder: { name: basename(entry.projectPath), uri: vscode.Uri.file(entry.projectPath) }, sessions: [], explorers: [] };
           projects.push(parent);
+          byPath.set(entry.projectPath, parent);
         }
         const row: Row = { ...entry, kind: "session", parent };
         (parent?.sessions ?? ungrouped).push(row);
@@ -236,7 +242,8 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
     }
     if (node.kind === "session") {
       const active = node.live && node.sessionId === this.active;
-      const item = new vscode.TreeItem(node.label, !this.sessions.canBrowse(node) ? None : active ? Expanded : Collapsed);
+      const browsable = this.sessions.canBrowse(node);
+      const item = new vscode.TreeItem(node.label, !browsable ? None : active ? Expanded : Collapsed);
       // Give automatic expansion a separate identity so it doesn't leave every
       // previously visited session expanded when the active tab changes.
       item.id = `${active ? "active" : "session"}:${node.sessionId}`;
@@ -247,12 +254,19 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       const { state, unread } = this.activity.get(node.sessionId);
       const label = state && indicators[state][0];
       const status = state === "idle" ? undefined : label;
-      item.description = [unread ? `● ${status ?? "Unread"}` : status, project, age(node.updatedAt)].filter(Boolean).join(" · ");
-      item.tooltip = [unread ? "Unread" : "", label, node.description].filter(Boolean).join(" · ") +
+      // Unassigned file notes can go to any session. Don't flag every row.
+      const notes = browsable ? this.review.getChildren(node).filter(note => note.session).length : 0;
+      const review = notes ? `${notes} pending review note${notes === 1 ? "" : "s"}` : undefined;
+      item.description = [unread ? `● ${status ?? "Unread"}` : status, review, project, age(node.updatedAt)].filter(Boolean).join(" · ");
+      item.tooltip = [unread ? "Unread" : "", label, review, node.description].filter(Boolean).join(" · ") +
         `\n${this.directories.get(node.sessionId) ?? node.projectPath}`;
-      item.iconPath = state && state !== "idle"
-        ? new vscode.ThemeIcon(indicators[state][1], new vscode.ThemeColor(indicators[state][2]))
-        : new vscode.ThemeIcon(active ? "comment-discussion" : node.live ? "vm-running" : "history");
+      if (notes && (!state || state === "idle" || state === "working" || state === "completed")) {
+        item.iconPath = new vscode.ThemeIcon("comment-discussion", new vscode.ThemeColor("notificationsWarningIcon.foreground"));
+      } else if (state && state !== "idle") {
+        item.iconPath = new vscode.ThemeIcon(indicators[state][1], new vscode.ThemeColor(indicators[state][2]));
+      } else {
+        item.iconPath = new vscode.ThemeIcon(active ? "comment-discussion" : node.live ? "vm-running" : "history");
+      }
       item.command = { command: "polytoken.openSession", title: "Open", arguments: [
         { projectPath: node.projectPath, sessionId: node.sessionId },
       ] };

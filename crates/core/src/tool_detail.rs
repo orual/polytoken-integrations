@@ -1,61 +1,98 @@
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
-const MAX_DETAIL: usize = 256 * 1024;
+pub const MAX_DETAIL: usize = 256 * 1024;
 const SEARCH_LOCATION_LIMIT: usize = 10;
 
 pub fn detail(value: &Value) -> Value {
-    let clean = redact(value);
-    let text = clean
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| clean.to_string());
+    detail_owned(value.clone())
+}
+
+pub fn detail_owned(mut value: Value) -> Value {
+    scrub(&mut value);
+    let serialized;
+    let text = if let Value::String(text) = &value {
+        text.as_str()
+    } else {
+        serialized = value.to_string();
+        &serialized
+    };
     if text.len() > MAX_DETAIL {
-        return json!(format!(
+        return Value::String(format!(
             "{}\n[truncated]",
             &text[..text.floor_char_boundary(MAX_DETAIL)]
         ));
     }
-    clean
+    value
 }
 
 pub fn redact(value: &Value) -> Value {
-    fn scrub(value: &mut Value) {
-        match value {
-            Value::Object(fields) => {
-                for (key, item) in fields {
-                    let key = key.to_ascii_lowercase().replace('-', "_");
-                    if matches!(
-                        key.as_str(),
-                        "private" | "authorization" | "cookie" | "env" | "apikey"
-                    ) || ["password", "token", "secret", "api_key", "private_key"]
-                        .iter()
-                        .any(|suffix| key.ends_with(suffix))
-                    {
-                        *item = json!("[redacted]");
-                    } else {
-                        scrub(item);
-                    }
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(scrub),
-            Value::String(text) => {
-                if let Ok(nested @ (Value::Object(_) | Value::Array(_))) =
-                    serde_json::from_str::<Value>(text)
-                {
-                    let mut clean = nested.clone();
-                    scrub(&mut clean);
-                    if clean != nested {
-                        *text = clean.to_string();
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
     let mut clean = value.clone();
     scrub(&mut clean);
     clean
+}
+
+pub fn redact_text(text: &str) -> Cow<'_, str> {
+    if text.trim_start().starts_with(['{', '['])
+        && let Ok(mut nested @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text)
+        && scrub(&mut nested)
+    {
+        return Cow::Owned(nested.to_string());
+    }
+    Cow::Borrowed(text)
+}
+
+fn scrub(value: &mut Value) -> bool {
+    fn matches_key(key: &str, pattern: &str) -> bool {
+        key.len() == pattern.len()
+            && key.bytes().zip(pattern.bytes()).all(|(actual, expected)| {
+                let actual = if actual == b'-' { b'_' } else { actual };
+                actual.to_ascii_lowercase() == expected
+            })
+    }
+
+    match value {
+        Value::Object(fields) => {
+            let mut changed = false;
+            for (key, item) in fields {
+                if ["private", "authorization", "cookie", "env", "apikey"]
+                    .iter()
+                    .any(|pattern| matches_key(key, pattern))
+                    || ["password", "token", "secret", "api_key", "private_key"]
+                        .iter()
+                        .any(|suffix| {
+                            key.get(key.len().saturating_sub(suffix.len())..)
+                                .is_some_and(|end| matches_key(end, suffix))
+                        })
+                {
+                    if *item != "[redacted]" {
+                        *item = json!("[redacted]");
+                        changed = true;
+                    }
+                } else {
+                    changed |= scrub(item);
+                }
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= scrub(item);
+            }
+            changed
+        }
+        Value::String(text) => {
+            if let Cow::Owned(clean) = redact_text(text) {
+                *text = clean;
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
 }
 
 pub fn search_output(text: &str) -> (&str, &str) {
@@ -131,4 +168,42 @@ pub fn search<'a>(name: &str, text: &'a str) -> Option<Search<'a>> {
         partial,
         locations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_detail_redacts_nested_json_and_preserves_unchanged_formatting() {
+        let unchanged = r#"{ "public": [1, 2] }"#;
+        let input = json!({
+            "nested": format!(r#"{{ "inside": "{}" }}"#, unchanged.replace('"', "\\\"")),
+            "safe": unchanged,
+            "API-Key": "secret",
+            "inner": r#"{ "data": [{"access_token":"secret"}] }"#,
+            "encoded": r#"{ "payload": "{\"password\":\"secret\"}" }"#
+        });
+        let clean = detail_owned(input.clone());
+        assert_eq!(clean, detail(&input));
+        assert_eq!(clean["safe"], unchanged);
+        assert_eq!(clean["nested"], input["nested"]);
+        assert_eq!(clean["API-Key"], "[redacted]");
+        assert_eq!(
+            clean["inner"],
+            r#"{"data":[{"access_token":"[redacted]"}]}"#
+        );
+        assert_eq!(
+            clean["encoded"],
+            r#"{"payload":"{\"password\":\"[redacted]\"}"}"#
+        );
+    }
+
+    #[test]
+    fn owned_detail_truncates_on_utf8_boundaries() {
+        let result = detail_owned(json!("界".repeat(MAX_DETAIL)));
+        let text = result.as_str().expect("truncated detail is text");
+        assert!(text.ends_with("\n[truncated]"));
+        assert!(text.len() <= MAX_DETAIL + "\n[truncated]".len());
+    }
 }

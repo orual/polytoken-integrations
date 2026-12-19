@@ -4,7 +4,7 @@
   "icon": "media/polytoken.png",
   "description": "Work with Polytoken sessions directly in VS Code.",
   "publisher": "orual",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "repository": "https://github.com/orual/polytoken-integrations",
   "bugs": { "url": "https://github.com/orual/polytoken-integrations/issues" },
@@ -18,6 +18,12 @@
   "main": "./dist/extension.js",
   "activationEvents": ["onWebviewPanel:polytoken.session", "onStartupFinished"],
   "contributes": {
+    "icons": {
+      "polytoken-mark": {
+        "description": "Polytoken logo",
+        "default": { "fontPath": "media/polytoken.woff", "fontCharacter": "\\E001" }
+      }
+    },
     "configuration": {
       "title": "Polytoken",
       "properties": {
@@ -25,7 +31,7 @@
           "type": "boolean",
           "scope": "application",
           "default": true,
-          "description": "Highlight lines edited by Polytoken sessions and show matching sessions for the current line or selection."
+          "description": "Index workspace session edits automatically and show attribution in the gutter and on the current line or selection."
         },
         "polytoken.completionNotifications": {
           "type": "string",
@@ -135,8 +141,15 @@
     "commands": [
       { "command": "polytoken.setup", "title": "Install and Set Up", "category": "Polytoken" },
       { "command": "polytoken.installCommentPlugin", "title": "Install Comment Plugin…", "category": "Polytoken" },
-      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(symbol-color)", "toggled": "polytoken.fileAttributionVisible" },
+      { "command": "polytoken.toggleAttribution", "title": "Toggle File Attribution", "category": "Polytoken", "icon": "$(polytoken-mark)", "toggled": "polytoken.fileAttributionVisible" },
       { "command": "polytoken.showAttribution", "title": "Show Agent Attribution", "category": "Polytoken" },
+      { "command": "polytoken.possibleShellEdits", "title": "Show Possible Shell Edits for This File", "category": "Polytoken" },
+      { "command": "polytoken.nextAttribution", "title": "Next Agent Edit", "category": "Polytoken", "icon": "$(arrow-down)" },
+      { "command": "polytoken.previousAttribution", "title": "Previous Agent Edit", "category": "Polytoken", "icon": "$(arrow-up)" },
+      { "command": "polytoken.filterAttribution", "title": "Filter Agent Edits", "category": "Polytoken", "icon": "$(filter)" },
+      { "command": "polytoken.manageAttribution", "title": "Manage Attribution Index", "category": "Polytoken" },
+      { "command": "polytoken.viewChange", "title": "View Polytoken Edit", "category": "Polytoken", "icon": "media/polytoken.svg" },
+      { "command": "polytoken.commentChange", "title": "Comment on Polytoken Edit", "category": "Polytoken", "icon": "$(comment-add)" },
       { "command": "polytoken.discussAttribution", "title": "Discuss Selection in Source Session", "category": "Polytoken" },
       { "command": "polytoken.toggleSessionScope", "title": "Show All Sessions on This Host", "category": "Polytoken", "icon": "$(globe)", "toggled": { "condition": "polytoken.showAllSessions", "title": "Show Workspace Sessions Only", "icon": "$(folder)" } },
       { "command": "polytoken.removeAttachment", "title": "Remove Attachment", "category": "Polytoken" },
@@ -195,6 +208,9 @@
         { "command": "polytoken.commentSelection", "group": "selection@3", "when": "!polytoken.reviewingPlan" }
       ],
       "editor/title": [
+        { "command": "polytoken.previousAttribution", "when": "polytoken.fileAttributionVisible", "group": "navigation@3.1" },
+        { "command": "polytoken.nextAttribution", "when": "polytoken.fileAttributionVisible", "group": "navigation@3.2" },
+        { "command": "polytoken.filterAttribution", "when": "polytoken.fileAttributionVisible", "group": "navigation@3.3" },
         { "command": "polytoken.toggleAttribution", "when": "config.polytoken.agentAttribution && (resourceScheme == file || resourceScheme == vscode-remote) && !polytoken.reviewingPlan", "group": "navigation@3" },
         { "command": "polytoken.sendSelection", "when": "editorHasSelection", "group": "navigation@2" },
         { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan", "group": "navigation@0" },
@@ -206,7 +222,13 @@
         { "command": "polytoken.annotate", "when": "polytoken.reviewingPlan", "group": "navigation" },
         { "command": "polytoken.submitReview", "when": "polytoken.reviewingPlan", "group": "navigation" }
       ],
+      "scm/change/title": [
+        { "command": "polytoken.viewChange", "when": "originalResourceScheme == polytoken-before" },
+        { "command": "polytoken.commentChange", "when": "originalResourceScheme == polytoken-before" }
+      ],
       "commandPalette": [
+        { "command": "polytoken.viewChange", "when": "false" },
+        { "command": "polytoken.commentChange", "when": "false" },
         { "command": "polytoken.removeAttachment", "when": "false" },
         { "command": "polytoken.addContext", "when": "editorHasSelection" },
         { "command": "polytoken.commentSelection", "when": "editorTextFocus && !polytoken.reviewingPlan" },
@@ -255,13 +277,15 @@
       "isSticky": true
     }]
   },
-  "napi": { "binaryName": "polytoken" },
+  "napi": { "binaryName": "polytoken", "dtsHeaderFile": "native/domain.d.ts" },
   "scripts": {
+    "bump": "node bump-version.mjs",
     "release-notes": "node release-notes.mjs",
-    "native": "napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
+    "native": "cargo run --locked --release --manifest-path ../crates/native/Cargo.toml --example bindings && napi build --manifest-path ../crates/native/Cargo.toml --output-dir native --release -- --locked",
     "check": "tsc --noEmit && svelte-check --tsconfig ./webview.tsconfig.json",
     "build": "npm run native && npm run check && tsc && vite build && cp ../plugins/comment/install.cjs ../plugins/comment/publisher.json dist/",
     "test": "node --experimental-strip-types --test test/*.mjs webview/*.test.mjs",
+    "test:webview": "node test/browser/session.mjs",
     "test:compat": "node compat.mjs",
     "test:ci": "node --experimental-strip-types --test test/attachments.mjs test/attribution.mjs test/diff.mjs test/feedback.mjs test/focus.mjs test/plugin.mjs test/protocol.mjs test/reconnect.mjs test/release-notes.mjs test/review.mjs test/setup.mjs test/transport.mjs webview/*.test.mjs",
     "package": "npm run build && node package.mjs"

@@ -79,12 +79,12 @@ if (process.argv[2] === '--host') {
       const activity = async () => (await native.sessionActivity({ [other.id]: process.argv[4] }))[other.id];
       assert.equal((await activity()).busy, false);
       assert.deepEqual(await native.sessionActivity({ [other.id]: path.join(process.argv[4], 'nested') }), {});
-      const diagnostics = async () => JSON.parse(await other.diagnostics());
+      const diagnostics = async () => other.diagnostics();
       const catalogStatus = await diagnostics();
       assert.equal(catalogStatus.providers.mock, 2);
       const { inspectionReport } = createRequire(import.meta.url)('../dist/diagnostics.js');
       const report = async section => inspectionReport(section, await other.inspect(section));
-      assert.ok(JSON.parse(await other.inspect('version')).version);
+      assert.ok((await other.inspect('version')).version);
       await assert.rejects(other.reportFeedback('  '), /empty/);
       assert.match(await report('plugins'), /plugins/i);
       assert.match(await report('lsp'), /Language servers/);
@@ -111,16 +111,16 @@ if (process.argv[2] === '--host') {
           }
         })(), `MCP ${action}`);
       }
-      const before = JSON.parse(await other.snapshot());
-      const refresh = async () => JSON.parse(await other.snapshot(before.historyRevision, before.history.length));
+      const before = await other.snapshot();
+      const refresh = async () => other.snapshot(before.historyRevision, before.history.length);
       assert.equal((await refresh()).history, null);
-      assert.deepEqual(JSON.parse(await other.snapshot(before.historyRevision, before.history.length + 1)).history, before.history);
+      assert.deepEqual((await other.snapshot(before.historyRevision, before.history.length + 1)).history, before.history);
       assert.equal(before.turnInFlight, false);
-      const local = JSON.parse(await other.localShell('printf private-marker', false));
+      const local = await other.localShell('printf private-marker', false);
       assert.equal(local.stdout, 'private-marker');
       assert.equal(local.shared_with_agent, false);
       await assert.rejects(other.localShell('  ', false));
-      const shared = JSON.parse(await other.localShell('printf shared-marker; printf failure >&2; false', true));
+      const shared = await other.localShell('printf shared-marker; printf failure >&2; false', true);
       assert.equal(shared.exit_code, 1);
       const shellSnapshot = await refresh();
       assert.equal(shellSnapshot.turnInFlight, false);
@@ -136,7 +136,7 @@ if (process.argv[2] === '--host') {
       assert.ok(before.state.available_models.some(model => model.label.includes('mocktest')));
       const catalog = await deadline((async () => {
         for (;;) {
-          const page = JSON.parse(await other.searchFiles('reference & notes'));
+          const page = await other.searchFiles('reference & notes');
           if (!page.building) return page;
           await wait(100);
         }
@@ -147,7 +147,7 @@ if (process.argv[2] === '--host') {
       const active = await native.listSessions(process.argv[4]);
       assert.equal(active.filter(row => row.isLive).length, 2);
       assert.notEqual(other.id, process.argv[5]);
-      const settings = JSON.parse(await other.settings());
+      const settings = await other.settings();
       assert.equal(settings.model.value, 'mocktest');
       const { modelOptions } = createRequire(import.meta.url)('../dist/modelOptions.js');
       const options = async () => modelOptions(await other.modelOptions());
@@ -160,29 +160,29 @@ if (process.argv[2] === '--host') {
       assert.ok(settings.facet.options.some(facet => facet.value === settings.facet.value));
       assert.ok(settings.permission.options.some(mode => mode.value === 'standard'));
       await other.setSetting('model', 'second');
-      assert.equal(JSON.parse(await other.settings()).model.value, 'second');
+      assert.equal((await other.settings()).model.value, 'second');
       await other.setSetting('model', 'mocktest');
       await assert.rejects(other.setSetting('permission', 'invalid'));
-      assert.equal(JSON.parse(await other.settings()).permission.value, settings.permission.value);
+      assert.equal((await other.settings()).permission.value, settings.permission.value);
       await other.command('title', 'Monitor fixture');
-      assert.equal(JSON.parse(await other.snapshot()).state.session_title, 'Monitor fixture');
+      assert.equal((await other.snapshot()).state.session_title, 'Monitor fixture');
       await assert.rejects(other.command('quit', ''));
       const { Approvals } = createRequire(import.meta.url)('../dist/permissions.js');
       let pending;
       const approvals = new Approvals(other, state => { pending = state; });
-      const notifications = JSON.parse(await other.notificationAutodrain());
+      const notifications = await other.notificationAutodrain();
       await other.notificationAutodrain(!notifications.enabled);
-      assert.deepEqual(JSON.parse(await other.notificationAutodrain()), {
+      assert.deepEqual(await other.notificationAutodrain(), {
         enabled: !notifications.enabled, config_default: notifications.config_default,
       });
       await other.notificationAutodrain(notifications.enabled);
       assert.equal(await other.planHandoff(), false);
       await other.planHandoff(true);
-      assert.equal(JSON.parse(await other.snapshot()).state.adventurous_handoff_active, false);
+      assert.equal((await other.snapshot()).state.adventurous_handoff_active, false);
       await other.setSetting('facet', 'plan');
       await other.planHandoff(true);
       assert.equal(await other.planHandoff(), true, 'repeated requests must not invert the flag');
-      assert.equal(JSON.parse(await other.snapshot()).state.adventurous_handoff_active, true);
+      assert.equal((await other.snapshot()).state.adventurous_handoff_active, true);
       await other.planHandoff(false);
       assert.equal(await other.planHandoff(), false);
       // Let the provider hold the active turn before exercising its queue.
@@ -190,13 +190,13 @@ if (process.argv[2] === '--host') {
       assert.equal(await other.submitReview('Please reconsider the outline.'), false);
       await deadline(reviewStarted, 'review provider request');
       assert.equal(await other.sendFeedback('Add an integration test.'), true);
-      const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
+      const { sessionFromNative } = createRequire(import.meta.url)('../dist/conversation/snapshot.js');
       const models = sessionFromNative(before, { id: other.id, projectPath: process.argv[4] }).referenceModels;
       const second = models.find(model => model.label.includes('second'));
       assert.deepEqual(second.levels, ['none', 'low', 'high', 'max']);
       assert.equal(second.defaultLevel, 'high');
       const queue = async () => {
-        const snapshot = JSON.parse(await other.snapshot());
+        const snapshot = await other.snapshot();
         const view = sessionFromNative(snapshot, { id: other.id, projectPath: process.argv[4] });
         assert.equal(view.canQueue, true);
         assert.equal(view.queue?.canWithdraw, true);
@@ -213,7 +213,7 @@ if (process.argv[2] === '--host') {
       assert.equal(pendingQueue.items.length, 2);
       assert.equal(draftId, pendingQueue.items[1].queue_item_id);
       await assert.rejects(other.withdrawNewest(initial.revision), /409/);
-      const restored = JSON.parse(await other.withdrawNewest(pendingQueue.revision));
+      const restored = await other.withdrawNewest(pendingQueue.revision);
       assert.equal(restored.id, pendingQueue.items[1].queue_item_id);
       assert.equal(restored.content, draft);
       assert.deepEqual((await queue()).items, initial.items);
@@ -222,19 +222,19 @@ if (process.argv[2] === '--host') {
       const revised = await queue();
       assert.notEqual(editedId, draftId);
       assert.deepEqual(revised.items.map(item => item.queue_item_id), [initial.items[0].queue_item_id, editedId]);
-      assert.equal(JSON.parse(await other.withdrawNewest(revised.revision)).content, edited);
+      assert.equal((await other.withdrawNewest(revised.revision)).content, edited);
       const images = [{ media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }];
-      const imageId = await other.sendMessage('', JSON.stringify(images));
+      const imageId = await other.sendMessage('', images);
       const withImage = await queue();
       assert.equal(imageId, withImage.items.at(-1).queue_item_id);
       assert.equal(withImage.items.at(-1).image_count, 1);
-      const withdrawn = JSON.parse(await other.withdrawNewest(withImage.revision));
+      const withdrawn = await other.withdrawNewest(withImage.revision);
       assert.deepEqual(withdrawn.images, images);
       assert.deepEqual((await queue()).items, initial.items);
       process.send({ kind: 'queued' });
       while (true) {
-        const { event } = JSON.parse(await other.nextEvent());
-        if (event.type === 'session_idle' && JSON.parse(await other.snapshot()).history.some(item =>
+        const { event } = await other.nextEvent();
+        if (event.type === 'session_idle' && (await other.snapshot()).history.some(item =>
             item.type === 'user' && item.content.includes('Add an integration test.'))) break;
       }
       const { Attachments } = createRequire(import.meta.url)('../dist/attachments.js');
@@ -252,9 +252,9 @@ if (process.argv[2] === '--host') {
       assert.deepEqual(await readFile(prepared.paths[1]), Buffer.from(large));
       const caption = prepared.content;
       for (const file of prepared.paths) assert.ok(caption.includes(JSON.stringify(file)));
-      assert.equal(await other.sendMessage(caption, JSON.stringify(prepared.images)), null);
-      while (JSON.parse(await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
-      const imageSnapshot = JSON.parse(await other.snapshot());
+      assert.equal(await other.sendMessage(caption, prepared.images), null);
+      while ((await other.snapshot()).turnInFlight) assert.ok(await other.nextEvent());
+      const imageSnapshot = await other.snapshot();
       const completed = await activity();
       assert.equal(completed.outcome, 'completed');
       const cached = await native.sessionActivity({ [other.id]: process.argv[4] }, { [other.id]: completed });
@@ -270,7 +270,7 @@ if (process.argv[2] === '--host') {
       assert.equal(rendered.staged.caption, 'Inspect this image.');
       assert.deepEqual(rendered.staged.files.map(file => file.path), prepared.paths);
       assert.equal(await attachmentPreview(prepared.paths[1], staged), `data:image/png;base64,${Buffer.from(large).toString('base64')}`);
-      const recovered = JSON.parse(await other.promptImages());
+      const recovered = await other.promptImages();
       assert.equal(recovered[imagePrompt.prompt_id][0].data, images[0].data);
       const planning = await other.prompt('exercise interactive planning');
       const planningResults = [];
@@ -278,7 +278,7 @@ if (process.argv[2] === '--host') {
       let reviewed = false;
       let answered = false;
       while (true) {
-        const { event } = JSON.parse(await other.nextEvent());
+        const { event } = await other.nextEvent();
         if (event.type === 'tool_result' && !event.subagent_handle) planningResults.push(event.content);
         if (event.type === 'turn_outcome_v1' && event.prompt_id === planning) {
           assert.equal(event.outcome, 'completed');
@@ -295,18 +295,18 @@ if (process.argv[2] === '--host') {
           assert.ok(await other.sendMessage('Add an integration test.'));
           const peer = await native.reconnectSession(identity.projectPath, identity.id);
           try {
-            const view = sessionFromNative(JSON.parse(await peer.snapshot()), identity);
+            const view = sessionFromNative(await peer.snapshot(), identity);
             assert.equal(view.queue.items.length, 1);
             assert.notEqual(view.queue.items[0].id, initial.items[0].queue_item_id);
-            const item = JSON.parse(await peer.withdrawNewest(view.queue.revision));
+            const item = await peer.withdrawNewest(view.queue.revision);
             assert.equal(item.id, view.queue.items[0].id);
-            assert.equal(sessionFromNative(JSON.parse(await peer.snapshot()), identity).queue, undefined);
+            assert.equal(sessionFromNative(await peer.snapshot(), identity).queue, undefined);
           } finally {
             peer.detach();
           }
           const questions = request.payload.questions;
           assert.equal(questions.length, 2);
-          await assert.rejects(other.answerRequest(requestId, JSON.stringify({ kind: 'permission_answer', granted: true })));
+          await assert.rejects(other.answerRequest(requestId, { kind: 'permission_answer', granted: true }));
           await approvals.respond(requestId, { kind: 'ask_user_question_answers', answers: [
             { question_id: questions[0].id, selected_option_ids: [questions[0].options[0].id] },
             { question_id: questions[1].id, free_text: 'Test the change' },
@@ -316,7 +316,7 @@ if (process.argv[2] === '--host') {
           assert.equal(request.interrogative_type, 'plan_handoff');
           const plan = approvals.plan(requestId);
           assert.equal(plan, requestedChanges ? '# Revised fixture' : '# Original fixture');
-          const { state } = JSON.parse(await other.snapshot());
+          const { state } = await other.snapshot();
           assert.equal(state.active_plan, plan);
           assert.equal(state.plan_path, request.plan_handoff.plan_path);
           assert.ok(path.relative(process.argv[4], state.plan_path).startsWith('..'));
@@ -332,7 +332,7 @@ if (process.argv[2] === '--host') {
         }
       }
       assert.ok(answered && reviewed, `Expected questions and a plan handoff: ${JSON.stringify(planningResults)}`);
-      assert.equal(JSON.parse(await other.settings()).facet.value, 'execute');
+      assert.equal((await other.settings()).facet.value, 'execute');
       const id = await other.prompt('exercise activity monitor');
       const { queuedNotice } = createRequire(import.meta.url)('../dist/protocol.js');
       const notices = [];
@@ -341,7 +341,7 @@ if (process.argv[2] === '--host') {
       let parentDone = false;
       let allowedWrite = false;
       while (!childDone || !commandDone || !parentDone) {
-        const { event } = JSON.parse(await other.nextEvent());
+        const { event } = await other.nextEvent();
         if (event.type === 'notification_queued') {
           const notice = queuedNotice(event);
           if (notice) notices.push(notice);
@@ -360,11 +360,11 @@ if (process.argv[2] === '--host') {
           parentDone = true;
         }
         if (event.type === 'job_completed' || parentDone) {
-          commandDone = JSON.parse(await other.jobs()).some(job => job.kind === 'shell' && job.status.status === 'completed');
+          commandDone = (await other.jobs()).some(job => job.kind === 'shell' && job.status.status === 'completed');
         }
       }
       const { ActivityMonitor } = createRequire(import.meta.url)('../dist/activity.js');
-      const snapshot = JSON.parse(await other.snapshot());
+      const snapshot = await other.snapshot();
       assert.ok(allowedWrite, 'expected a permission request for the out-of-project fixture');
       assert.equal(await readFile(path.resolve(process.argv[4], '../approval.txt'), 'utf8'), 'approved\n');
       const view = sessionFromNative(snapshot, { id: other.id, projectPath: process.argv[4] });
@@ -400,6 +400,7 @@ if (process.argv[2] === '--host') {
         monitor.refresh(snapshot.history);
         const { job, calls: workerCalls } = await deadline(indexed.promise, 'background worker edits');
         assert.equal(job.subagentHandle, 'critic:review');
+        assert.ok(tool('subagent').spawnHandles?.includes(job.subagentHandle));
         assert.equal(workerCalls[0].editCallId, 'worker_edit');
         assert.equal(workerCalls[0].diff.files[0].path, path.join(process.argv[4], 'nested', 'worker.txt'));
         assert.equal(workerCalls[0].diff.files[0].lines[0].text, 'worker line');
@@ -414,7 +415,7 @@ if (process.argv[2] === '--host') {
         await monitor.stop(background.handle);
         await deadline((async () => {
           for (;;) {
-            const job = JSON.parse(await other.jobs()).find(row => row.handle === background.handle);
+            const job = (await other.jobs()).find(row => row.handle === background.handle);
             if (job.status.status === 'cancelled') break;
             assert.equal(job.status.status, 'running');
             await wait(100);
@@ -433,24 +434,49 @@ if (process.argv[2] === '--host') {
       }
       const target = view.messages.find(message => message.kind === 'user' && message.promptId === id);
       assert.equal(target?.text, 'exercise activity monitor');
-      while (JSON.parse(await other.snapshot()).turnInFlight) {
+      while ((await other.snapshot()).turnInFlight) {
         const next = await other.nextEvent();
         assert.ok(next);
       }
       const point = target.rewind;
-      const todo = JSON.parse(await other.snapshot()).state.todos.find(item => item.title === 'Temporary task');
+      const todo = (await other.snapshot()).state.todos.find(item => item.title === 'Temporary task');
       assert.ok(todo);
-      await assert.rejects(other.deleteTodo(-1));
-      await other.deleteTodo(todo.id);
-      assert.ok(!JSON.parse(await other.snapshot()).state.todos.some(item => item.id === todo.id));
+      await assert.rejects(other.deleteTodo(-1n));
+      await assert.rejects(other.deleteTodo(2n ** 64n + BigInt(todo.id)));
+      await other.deleteTodo(BigInt(todo.id));
+      assert.ok(!(await other.snapshot()).state.todos.some(item => item.id === todo.id));
       await assert.rejects(other.rewind(point, before.historyRevision), /history changed/);
       await other.setSetting('model', 'second');
-      assert.equal(JSON.parse(await other.settings()).model.value, 'second');
-      const current = JSON.parse(await other.snapshot());
+      assert.equal((await other.settings()).model.value, 'second');
+      const current = await other.snapshot();
       assert.ok(current.history.some(item => item.type === 'user' && item.prompt_id === id));
+      const indexPath = path.join(process.argv[4], 'attribution.sqlite');
+      const indexSaved = () => native.indexSavedEdits(indexPath, path.dirname(before.state.session_dir),
+        process.argv[4], other.id, 'Saved fixture');
+      const { matchEdits } = createRequire(import.meta.url)('../dist/attribution/matches.js');
+      const matches = async file => {
+        const batch = await native.attributionCandidates(indexPath, [file]);
+        return matchEdits(batch, file, await readFile(file, 'utf8'));
+      };
+      const parentFile = path.resolve(process.argv[4], '../approval.txt');
+      const workerFile = path.join(process.argv[4], 'nested', 'worker.txt');
+      assert.equal(await indexSaved(), true);
+      assert.equal((await matches(parentFile))[0]?.callId, 'call_file_write');
+      assert.equal((await matches(workerFile))[0]?.worker, 'critic:review');
+      const savedPreviews = async (pathName, handle) => native.savedEditPreviews(
+        path.dirname(before.state.session_dir), process.argv[4], other.id, pathName, handle);
+      const [workerPreview] = await savedPreviews(workerFile, 'critic:review');
+      assert.equal(workerPreview.callId, 'worker_edit');
+      assert.equal(workerPreview.preview.lines[0].added, 'worker line');
+      assert.equal((await savedPreviews(parentFile))[0].callId, 'call_file_write');
+      assert.deepEqual(await savedPreviews(workerFile), []);
+      assert.equal(await indexSaved(), false);
       await other.rewind(point, current.historyRevision);
-      const rewound = JSON.parse(await other.snapshot());
-      const restoredSettings = JSON.parse(await other.settings());
+      assert.equal(await indexSaved(), true);
+      assert.deepEqual(await matches(parentFile), []);
+      assert.deepEqual(await matches(workerFile), []);
+      const rewound = await other.snapshot();
+      const restoredSettings = await other.settings();
       assert.equal(restoredSettings.model.value, 'mocktest');
       assert.equal(restoredSettings.reasoning, undefined);
       assert.ok(!rewound.history.some(item => item.prompt_id === id));
@@ -459,7 +485,7 @@ if (process.argv[2] === '--host') {
       await other.command('compact', 'hold-for-cancellation');
       let cancellingId;
       for (;;) {
-        const { event } = JSON.parse(await other.nextEvent());
+        const { event } = await other.nextEvent();
         if (event.subagent_handle || !event.type.startsWith('compaction_')) continue;
         if (event.type === 'compaction_started') {
           cancellingId = event.compaction_id;
@@ -473,7 +499,7 @@ if (process.argv[2] === '--host') {
       await other.command('compact', '');
       let compactId;
       for (;;) {
-        const { event } = JSON.parse(await other.nextEvent());
+        const { event } = await other.nextEvent();
         if (event.subagent_handle || !event.type.startsWith('compaction_')) continue;
         if (event.type === 'compaction_started') compactId = event.compaction_id;
         if (event.type === 'compaction_complete') {
@@ -484,11 +510,11 @@ if (process.argv[2] === '--host') {
         assert.ok(['compaction_started', 'compaction_retry', 'compaction_queued'].includes(event.type),
           `${event.type}: ${event.reason?.type ?? event.reason}`);
       }
-      const compacted = sessionFromNative(JSON.parse(await other.snapshot()), { id: other.id, projectPath: process.argv[4] });
+      const compacted = sessionFromNative(await other.snapshot(), { id: other.id, projectPath: process.argv[4] });
       const marker = compacted.messages.find(message => message.id === `compaction:${compactId}`);
       assert.equal(marker?.kind, 'compaction');
       assert.ok(marker.summary?.includes(answer));
-      const historySnapshot = async () => JSON.parse(await other.snapshot());
+      const historySnapshot = async () => other.snapshot();
       async function rewindBoundary(type) {
         const prior = await historySnapshot();
         const boundary = prior.history.findLast(item => item.type === type);
@@ -510,16 +536,16 @@ if (process.argv[2] === '--host') {
       await rewindBoundary('context_cleared');
       await other.setSetting('facet', 'plan');
       await rewindBoundary('facet_switch');
-      assert.equal(JSON.parse(await other.settings()).facet.value, 'execute');
+      assert.equal((await other.settings()).facet.value, 'execute');
       assert.deepEqual((await historySnapshot()).history.map(item => item.type), rewound.history.map(item => item.type));
       await rewindBoundary('facet_switch');
-      assert.equal(JSON.parse(await other.settings()).facet.value, 'plan');
+      assert.equal((await other.settings()).facet.value, 'plan');
       const { providerNotice } = createRequire(import.meta.url)('../dist/provider.js');
       const rejected = await other.prompt('exercise provider rejection');
       const failures = new Map();
       let ended = false;
       while (!ended || !failures.has(rejected)) {
-        const { event } = JSON.parse(await other.nextEvent());
+        const { event } = await other.nextEvent();
         if (event.prompt_id !== rejected || event.subagent_handle) continue;
         const notice = providerNotice(event);
         if (notice?.level === 'error') failures.set(rejected, notice.text);
@@ -528,7 +554,7 @@ if (process.argv[2] === '--host') {
           ended = true;
         }
       }
-      const failed = sessionFromNative(JSON.parse(await other.snapshot()), { id: other.id, projectPath: process.argv[4] }, failures);
+      const failed = sessionFromNative(await other.snapshot(), { id: other.id, projectPath: process.argv[4] }, failures);
       assert.equal((await activity()).outcome, 'errored');
       const failure = failed.messages.findLast(message => message.kind === 'failure');
       assert.match(failure?.text, /authentication|401/i);
@@ -542,7 +568,7 @@ if (process.argv[2] === '--host') {
       await other.rewind(askTool.rewind, prior.historyRevision);
       const question = await deadline((async () => {
         for (;;) {
-          const { event } = JSON.parse(await other.nextEvent());
+          const { event } = await other.nextEvent();
           if (event.type === 'ask_user_question') return event;
           assert.notEqual(event.type, 'session_idle', 'model did not re-ask the question');
         }
@@ -608,13 +634,14 @@ if (process.argv[2] === '--host') {
       const closed = [];
       await sessions.stop(ref, id => closed.push(id));
       assert.deepEqual(closed, [other.id]);
+      await indexSaved();
       await assert.rejects(native.reconnectSession(ref.projectPath, other.id), /not running/);
       assert.equal(await activity(), undefined);
       confirm = false;
       await sessions.edit('star', ref);
       assert.equal((await listed()).isLive, false, 'cancelling must leave the session stopped');
       assert.equal((await listed()).starred, false);
-      const { searchSessions, matchingRow } = createRequire(import.meta.url)('../dist/sessionSearch.js');
+      const { searchSessions, matchingRow } = createRequire(import.meta.url)('../dist/sessions/search.js');
       const row = { ...ref, label: 'Sidebar title' };
       for (const query of ['private-marker', 'the user rewound the session', 'staged for the agent']) {
         assert.deepEqual((await searchSessions([row], query, new AbortController().signal)).hits, []);
@@ -634,25 +661,25 @@ if (process.argv[2] === '--host') {
       assert.equal((await listed()).isLive, false);
       const resumed = await native.attachSession(ref.projectPath, other.id);
       assert.equal(resumed.id, other.id);
-      assert.equal(JSON.parse(await resumed.snapshot()).state.session_title, 'Sidebar title');
+      assert.equal((await resumed.snapshot()).state.session_title, 'Sidebar title');
       resumed.detach();
       sessions.dispose();
       process.send({ kind: 'independent' });
     } else {
       const session = await native.reconnectSession(process.argv[4], process.argv[5]);
-      const snapshot = JSON.parse(await session.snapshot());
+      const snapshot = await session.snapshot();
       process.send({ kind: 'attached', id: session.id, snapshot });
       await once(process, 'message');
       let text = '';
       while (true) {
         const raw = await session.nextEvent();
         if (raw === null) throw new Error('Event stream ended before turn completion');
-        const { event } = JSON.parse(raw);
+        const { event } = raw;
         if (event.type === 'content_block_delta' && event.delta?.type === 'text') {
           text += event.delta.text;
         }
         if (event.type === 'turn_outcome_v1' && event.prompt_id === process.argv[6]) {
-          const snapshot = JSON.parse(await session.snapshot());
+          const snapshot = await session.snapshot();
           process.send({ kind: 'completed', event, text, snapshot });
           break;
         }
@@ -902,7 +929,7 @@ models:
     const result = await completed;
     assert.equal(result.event.outcome, 'completed');
     assert.equal(result.text, answer);
-    const { sessionFromNative } = createRequire(import.meta.url)('../dist/protocol.js');
+    const { sessionFromNative } = createRequire(import.meta.url)('../dist/conversation/snapshot.js');
     const identity = { id: started.id, projectPath: project };
     const busy = sessionFromNative(attached.snapshot, identity);
     assert.equal(busy.status, 'busy');

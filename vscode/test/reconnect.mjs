@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Draft } from '../dist/draft.js';
-import { parseHostMessage, restoreSnapshot } from '../dist/protocol.js';
+import { restoreSnapshot } from '../dist/protocol.js';
+import { previewStream } from '../webview/stream.ts';
 
 const noop = () => {};
 let focusChanged;
@@ -18,13 +19,17 @@ const vscode = {
     onDidChangeWindowState: listener => { focusChanged = listener; return { dispose: noop }; },
   },
   Disposable: { from: () => ({ dispose: noop }) },
+  TreeItem: class { constructor(label, collapsibleState) { Object.assign(this, { label, collapsibleState }); } },
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+  ThemeIcon: class { constructor(id, color) { Object.assign(this, { id, color }); } },
+  ThemeColor: class { constructor(id) { this.id = id; } },
   workspace: { onDidSaveTextDocument: noop, onDidChangeConfiguration: noop, getConfiguration: () => ({ get: noop }) },
   authentication: { onDidChangeSessions: noop },
   Uri: { joinPath: () => '' }, env: {}, UIKind: { Web: 2 },
 };
 const native = {};
 const load = Module._load;
-let Conversation, SidebarActivity, resumeSession;
+let Conversation, SidebarActivity, SessionTree, resumeSession;
 try {
   Module._load = function (id, ...args) {
     if (id === 'vscode') return vscode;
@@ -33,7 +38,8 @@ try {
   };
   ({ Conversation } = createRequire(import.meta.url)('../dist/conversation.js'));
   ({ resumeSession } = createRequire(import.meta.url)('../dist/sessions.js'));
-  ({ SidebarActivity } = createRequire(import.meta.url)('../dist/sidebarActivity.js'));
+  ({ SidebarActivity } = createRequire(import.meta.url)('../dist/sessions/sidebarActivity.js'));
+  ({ SessionTree } = createRequire(import.meta.url)('../dist/sessions/tree.js'));
 } finally {
   Module._load = load;
 }
@@ -44,33 +50,34 @@ function source(title) {
     id: 'example', stream,
     nextEvent: () => stream.promise,
     detach() { this.detached = true; stream.resolve(null); },
-    snapshot: async () => JSON.stringify({
+    snapshot: async () => ({
       sync: {}, state: { session_title: title, flags: [], todos: [] },
       history: [{ type: 'user', content: title }], turnInFlight: false,
     }),
-    diagnostics: async () => '{"providers":{},"servers":[],"notices":[]}',
-    settings: async () => '{}',
-    pendingPermissions: async () => '[]',
+    diagnostics: async () => ({ providers: {}, servers: [], notices: [] }),
+    settings: async () => ({}),
+    pendingPermissions: async () => [],
   };
 }
 
-function panel(t, session, review = {}) {
+function panel(t, session, review = {}, attribution) {
   const messages = [];
   const dir = mkdtempSync(join(tmpdir(), 'polytoken-tab-'));
   const draft = new Draft(dir, '/project', typeof session === 'string' ? session : session.id);
   const webview = { asWebviewUri: noop, postMessage: async message => { messages.push(message); return true; },
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const tab = { webview, visible: false, active: false, onDidChangeViewState: noop, reveal: noop };
+  const indicators = [];
   const conversation = new Conversation({}, tab,
     '/project', session, noop, { clear: noop, focus: async () => {} }, { onDidChangeNotes: noop },
     { onDidChangeTreeData: noop, syncReplies: async () => {}, statusFor: () => ({ count: 0, submitting: false }), ...review },
-    { directory: noop, activity: { update: noop } }, draft);
+    { directory: noop, activity: { update: (_, state) => indicators.push(state) } }, draft, attribution);
   t.after(async () => {
     conversation.dispose();
     await draft.clear();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { messages, webview, conversation, draft, dir, tab };
+  return { messages, webview, conversation, draft, dir, tab, indicators };
 }
 
 test('only the current in-tab preview can approve a review; reloading cancels it', async t => {
@@ -81,13 +88,13 @@ test('only the current in-tab preview can approve a review; reloading cancels it
   webview.receive({ type: 'ready' });
   await tick();
   webview.receive({ type: 'sendNotes' });
-  const first = parseHostMessage(messages.at(-1));
+  const first = messages.at(-1);
   assert.equal(first.payload, 'quoted text');
   webview.receive({ type: 'ready' });
   await tick();
   assert.deepEqual(decisions, [false]);
   webview.receive({ type: 'sendNotes' });
-  const second = parseHostMessage(messages.at(-1));
+  const second = messages.at(-1);
   webview.receive({ type: 'confirmReview', id: first.id, send: true });
   await tick();
   assert.deepEqual(decisions, [false]);
@@ -98,7 +105,7 @@ test('only the current in-tab preview can approve a review; reloading cancels it
 
 test('response comments can only target an assistant message in the receiving tab', async t => {
   const session = source('test');
-  session.snapshot = async () => JSON.stringify({
+  session.snapshot = async () => ({
     sync: {}, state: { flags: [], todos: [] }, turnInFlight: false,
     history: [{ type: 'user', content: 'hello' },
       { type: 'assistant', blocks: [{ type: 'text', text: 'Try **this** example' },
@@ -133,33 +140,38 @@ test('input notifications follow new pending requests, not refreshes or reconnec
   const session = source('Review');
   const current = source('Review');
   const pending = [{ interrogative_type: 'permission', interrogative_id: 'a', question: 'private command' }];
-  session.pendingPermissions = current.pendingPermissions = async () => JSON.stringify(pending);
+  session.pendingPermissions = current.pendingPermissions = async () => pending;
   native.reconnectSession = async () => current;
   const info = t.mock.method(vscode.window, 'showInformationMessage', async (_, action) => action);
-  const { tab, webview } = panel(t, session);
+  const { tab, webview, indicators } = panel(t, session);
   const reveal = t.mock.method(tab, 'reveal');
   webview.receive({ type: 'ready' });
   await tick();
   assert.equal(info.mock.callCount(), 1);
   assert.doesNotMatch(info.mock.calls[0].arguments[0], /private command/);
+  assert.equal(indicators.at(-1), 'permission');
   assert.equal(reveal.mock.callCount(), 1);
   session.stream.resolve(null);
   await tick();
   assert.equal(info.mock.callCount(), 1);
+  pending.length = 0;
   pending.push({ type: 'ask_user_question', interrogative_id: 'b',
     payload: { questions: [{ id: 'q', mode: 'text', question: 'Which project?' }] } });
   const next = Promise.withResolvers();
   current.nextEvent = () => next.promise;
   current.detach = () => next.resolve(null);
-  current.stream.resolve(JSON.stringify({ session_id: current.id, event: { type: 'ask_user_question' } }));
+  current.stream.resolve({ session_id: current.id, event: { type: 'ask_user_question' } });
   await tick();
+  assert.equal(indicators.at(-1), 'waiting');
   assert.equal(info.mock.callCount(), 2);
   webview.receive({ type: 'ready' });
   await tick();
   assert.equal(info.mock.callCount(), 2);
+  pending.length = 0;
   pending.push({ interrogative_type: 'unknown', interrogative_id: 'tui-1' });
   webview.receive({ type: 'ready' });
   await tick();
+  assert.equal(indicators.at(-1), 'tui');
   pending.push({ interrogative_type: 'unknown', interrogative_id: 'tui-2' });
   webview.receive({ type: 'ready' });
   await tick();
@@ -174,12 +186,12 @@ test('input, failure and completion notifications respect independent settings a
   t.after(() => { vscode.window.state.focused = true; });
   const session = source('Test');
   let pending = [];
-  session.pendingPermissions = async () => JSON.stringify(pending);
+  session.pendingPermissions = async () => pending;
   let next = session.stream;
   session.nextEvent = () => next.promise;
   session.detach = () => next.resolve(null);
   const emit = async event => {
-    next.resolve(JSON.stringify({ session_id: session.id, event }));
+    next.resolve({ session_id: session.id, event });
     next = Promise.withResolvers();
     await tick();
   };
@@ -288,6 +300,32 @@ test('sidebar checks only visible, unopened sessions and ignores late summaries 
   assert.equal(requests.length, 2);
 });
 
+test('session rows surface pending review without hiding actionable activity', () => {
+  const row = { kind: 'session', sessionId: 'one', projectPath: '/work', label: 'Session',
+    live: true, updatedAt: 'invalid' };
+  let state = 'working';
+  let notes = [{ session: row }, { session: row }, {}];
+  const tree = {
+    active: undefined, grouped: false, directories: new Map(),
+    sessions: { canBrowse: () => true, showAll: false },
+    activity: { get: () => ({ state, unread: false }) },
+    review: { getChildren: () => notes },
+  };
+  const item = () => SessionTree.prototype.getTreeItem.call(tree, row);
+  assert.match(item().description, /Working.*2 pending review notes/);
+  assert.equal(item().iconPath.id, 'comment-discussion');
+  state = 'permission';
+  assert.match(item().description, /Permission needed.*2 pending review notes/);
+  assert.equal(item().iconPath.id, 'shield');
+  notes = [{}];
+  state = 'working';
+  assert.equal(item().iconPath.id, 'loading~spin');
+  assert.doesNotMatch(item().description, /review/);
+  tree.sessions.canBrowse = () => false;
+  notes = [{ session: row }];
+  assert.doesNotMatch(item().description, /review/);
+});
+
 test('selection recovery survives a rejected prompt and clears after delivery', async t => {
   const session = source('test');
   const { conversation, webview, messages, draft, dir } = panel(t, session);
@@ -319,8 +357,7 @@ test('selection recovery survives a rejected prompt and clears after delivery', 
 function replay(packets) {
   let session = null;
   let sequence;
-  for (const packet of packets) {
-    const message = parseHostMessage(packet);
+  for (const message of packets) {
     assert.equal(message.type, 'snapshot');
     session = restoreSnapshot(message, session, sequence);
     assert.ok(session);
@@ -332,7 +369,7 @@ function replay(packets) {
 test('interrupt sends first, targets only the old prompt and never retries a delivered draft', async t => {
   const session = source('interrupt');
   let current = 'first';
-  session.snapshot = async () => JSON.stringify({ sync: { turn: { prompt_id: current } },
+  session.snapshot = async () => ({ sync: { turn: { prompt_id: current } },
     state: { flags: [], todos: [] }, history: [], turnInFlight: true });
   const { webview, messages } = panel(t, session);
   const stops = [];
@@ -378,7 +415,7 @@ test('the footer follows the saved notification queue even when sync and history
   mkdirSync(folder);
   const file = join(folder, 'log.jsonl.notifications');
   let title;
-  session.snapshot = async revision => JSON.stringify({
+  session.snapshot = async revision => ({
     sync: { notification_count: 1 }, state: { session_title: title, session_dir: folder, flags: [], todos: [] },
     history: revision ? null : [], historyRevision: '1', turnInFlight: false,
   });
@@ -402,6 +439,87 @@ test('the footer follows the saved notification queue even when sync and history
   await check('invalid', undefined);
 });
 
+test('cold opens publish the tail with stable IDs and defer destructive reconciliation until expansion', async t => {
+  const session = source('tail');
+  const history = Array.from({ length: 300 }, (_, index) => ({ type: 'user', content: `row ${index}` }));
+  const requests = [];
+  session.snapshot = async (revision, total, _turn, recent) => {
+    requests.push({ revision, total, recent });
+    const historyOffset = recent ? 172 : 0;
+    return { state: {}, sync: {}, historyOffset, historyRevision: '300', turnInFlight: false,
+      history: revision === '300' ? null : history.slice(historyOffset) };
+  };
+  session.historyBefore = async (before, revision) => {
+    requests.push({ before, revision });
+    const historyOffset = Math.max(0, before - 128);
+    return { historyOffset, historyTotal: history.length,
+      history: history.slice(historyOffset, before) };
+  };
+  const indexed = [], synced = [];
+  const { webview, messages } = panel(t, session, { syncReplies: async (_, rows) => synced.push(rows.length) },
+    { enabled: true, index: (_, view) => indexed.push(view.messages.length) });
+  const view = () => replay(messages.filter(m => m.type === 'snapshot'));
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.equal(view().earlierHistory, true);
+  assert.equal(view().messages.length, 128);
+  assert.equal(view().messages[0].id, 'history:172');
+  assert.equal(view().messages.at(-1).text, 'row 299');
+  webview.receive({ type: 'cancel' });
+  await tick();
+  assert.equal(requests.at(-1).total, 300);
+  assert.equal(view().earlierHistory, true);
+  assert.deepEqual([indexed, synced], [[], []]);
+  requests.length = 0;
+  webview.receive({ type: 'loadHistory' });
+  await tick();
+  assert.equal(view().earlierHistory, true);
+  assert.equal(view().messages.length, 256);
+  assert.equal(view().messages[0].id, 'history:44');
+  assert.equal(view().messages[128].id, 'history:172');
+  assert.deepEqual(requests, [{ before: 172, revision: '300' }]);
+  assert.deepEqual([indexed, synced], [[], []]);
+  webview.receive({ type: 'loadHistory' });
+  await tick();
+  assert.equal(view().earlierHistory, false);
+  assert.equal(view().messages.length, 300);
+  assert.equal(view().messages[172].id, 'history:172');
+  assert.deepEqual([indexed, synced], [[300], [300]]);
+});
+
+test('saved reading positions bypass the cold-open tail', async t => {
+  const session = source('restored');
+  const requests = [];
+  const original = session.snapshot;
+  session.snapshot = async (...args) => { requests.push(args); return original(); };
+  const { webview } = panel(t, session);
+  webview.receive({ type: 'ready', restoreReading: true });
+  await tick();
+  assert.equal(requests[0][3], false);
+});
+
+test('an invalidated earlier page refreshes history instead of joining different revisions', async t => {
+  const session = source('rewind');
+  let history = Array.from({ length: 200 }, (_, index) => ({ type: 'user', content: `old ${index}` }));
+  session.snapshot = async (revision, _total, _turn, recent) => {
+    const historyOffset = recent ? 72 : 0;
+    return { state: {}, sync: {}, historyOffset, historyRevision: String(history.length), turnInFlight: false,
+      history: revision === String(history.length) ? null : history.slice(historyOffset) };
+  };
+  session.historyBefore = async () => {
+    history = [{ type: 'user', content: 'replacement' }];
+    return null;
+  };
+  const { webview, messages } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  webview.receive({ type: 'loadHistory' });
+  await tick();
+  const view = replay(messages.filter(m => m.type === 'snapshot'));
+  assert.equal(view.earlierHistory, false);
+  assert.deepEqual(view.messages.map(row => row.text), ['replacement']);
+});
+
 test('attribution opens the matching edit after a new panel has replayed its history', async t => {
   const session = source('edits');
   const { webview, messages, conversation } = panel(t, session);
@@ -410,7 +528,7 @@ test('attribution opens the matching edit after a new panel has replayed its his
     { type: 'tool_result', call_id: id, write_target: '/project/a.ts', is_error: false,
       content: { diff_preview: { new_path: 'a.ts', lines: [{ added: id }], omitted_line_count: 0 } } },
   ]);
-  session.snapshot = async () => JSON.stringify({ history, sync: {}, state: { flags: [], todos: [] }, turnInFlight: false });
+  session.snapshot = async () => ({ history, sync: {}, state: { flags: [], todos: [] }, turnInFlight: false });
   conversation.revealEdit('second');
   webview.receive({ type: 'ready' });
   await tick();
@@ -420,19 +538,146 @@ test('attribution opens the matching edit after a new panel has replayed its his
   assert.equal(messages[reveal].id, messages[snapshot].session.messages[1].id);
   conversation.revealEdit('removed');
   assert.equal(messages.filter(message => message.type === 'revealMessage').length, 1);
+  conversation.revealEdit('second', undefined, true);
+  assert.equal(messages.at(-1).id, messages[snapshot].session.messages[0].id);
+});
+
+test('attribution links the preceding agent context and the exact worker assignment, never a prior turn', async t => {
+  const session = source('context');
+  const { webview, messages, conversation } = panel(t, session);
+  const history = [
+    { type: 'assistant', blocks: [{ type: 'text', text: 'Previous turn' }] },
+    { type: 'user', content: 'Original user prompt' },
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'first', name: 'file_write', input: {} }] },
+    { type: 'tool_result', call_id: 'first', write_target: '/project/a.ts',
+      content: { diff_preview: { new_path: 'a.ts', lines: [{ added: 'one' }], omitted_line_count: 0 } } },
+    { type: 'assistant', blocks: [{ type: 'text', text: 'Next step' },
+      { type: 'thinking', text: 'not context' }, { type: 'tool_use', id: 'next', name: 'file_write', input: {} }] },
+    { type: 'tool_result', call_id: 'next', write_target: '/project/a.ts',
+      content: { diff_preview: { new_path: 'a.ts', lines: [{ added: 'two' }], omitted_line_count: 0 } } },
+    ...['a', 'b'].flatMap(id => [
+      { type: 'assistant', blocks: [{ type: 'tool_use', id, name: 'subagent', input: { prompt: `Task ${id}` } }] },
+      { type: 'tool_result', call_id: id, content: { text: JSON.stringify({ handles: [`worker:${id}`] }) } },
+    ]),
+  ];
+  session.snapshot = async () => ({ history, sync: {}, state: { flags: [], todos: [], active_plan: 'Plan' }, turnInFlight: false });
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.equal(conversation.editContext('first').row, undefined);
+  assert.equal(conversation.editContext('next').row.text, 'Next step');
+  const info = conversation.editContext('edit', 'worker:b');
+  assert.equal(info.prompt, 'Task b');
+  assert.equal(info.plan, true);
+  assert.equal(conversation.editContext('edit', 'other').prompt, undefined);
+  conversation.revealEdit('edit', 'worker:b', true);
+  assert.equal(messages.at(-1).id, info.row.id);
+});
+
+function preview(messages) {
+  let parts = [];
+  const stream = previewStream(next => { parts = next; });
+  for (const message of messages) {
+    if (message.type === 'stream' && !message.handle) stream.append(message.group, message.part);
+    if (message.type === 'snapshot') stream.retire(message.streamGroup);
+  }
+  paint();
+  return parts.map(({ kind, text }) => ({ kind, text }));
+}
+
+const frames = new Map();
+let frameId = 0;
+function paint() {
+  for (const callback of frames.values()) callback();
+  frames.clear();
+}
+function mockFrames(t) {
+  globalThis.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
+  globalThis.cancelAnimationFrame = id => frames.delete(id);
+  t.after(() => {
+    frames.clear();
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+}
+
+test('stream bursts render once per frame and committed previews never reappear', t => {
+  mockFrames(t);
+  const published = [];
+  const stream = previewStream(parts => published.push(parts));
+  for (const text of ['One', ' two', ' three']) stream.append(1, { kind: 'text', text });
+  paint();
+  assert.deepEqual(published, [[{ group: 1, kind: 'text', text: 'One two three' }]]);
+  stream.append(1, { kind: 'text', text: ' four' });
+  stream.append(2, { kind: 'thought', text: 'Next' });
+  stream.retire(2);
+  paint();
+  assert.equal(published[0][0].text, 'One two three');
+  assert.deepEqual(published.slice(1), [[{ group: 2, kind: 'thought', text: 'Next' }]]);
+  stream.append(2, { kind: 'text', text: 'pending' });
+  stream.clear();
+  paint();
+  assert.deepEqual(published.at(-1), []);
+});
+
+test('a slow tool handoff keeps the previous text until history replaces it, without losing the next response', async t => {
+  mockFrames(t);
+  const session = source('slow');
+  let next = session.stream;
+  session.nextEvent = () => next.promise;
+  session.detach = () => next.resolve(null);
+  const emit = async event => {
+    next.resolve({ session_id: session.id, event: { prompt_id: 'turn', ...event } });
+    next = Promise.withResolvers();
+    await tick();
+  };
+  const snapshot = history => ({ history, sync: {}, state: {}, turnInFlight: true });
+  session.snapshot = async () => snapshot([]);
+  const { webview, messages } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  const first = { kind: 'text', text: 'Checking files.' };
+  const second = { kind: 'text', text: 'Next step.' };
+  const delta = text => emit({ type: 'content_block_delta', delta: { type: 'text', text } });
+  await delta('Checking ');
+  await delta('files.');
+  const slow = Promise.withResolvers();
+  session.snapshot = () => slow.promise;
+  await emit({ type: 'tool_call', call_id: 'a', name: 'glob' });
+  assert.deepEqual(preview(messages), [first]);
+  await delta(second.text);
+  assert.deepEqual(preview(messages), [first, second]);
+  slow.resolve(snapshot([]));
+  await tick();
+  assert.deepEqual(preview(messages), [first, second]);
+  const committed = { type: 'assistant', blocks: [
+    { type: 'text', text: first.text }, { type: 'tool_use', id: 'a', name: 'glob' },
+  ] };
+  session.snapshot = async () => snapshot([committed]);
+  await emit({ type: 'tool_result', call_id: 'a' });
+  assert.deepEqual(preview(messages), [second]);
+  assert.equal(replay(messages.filter(m => m.type === 'snapshot')).messages[0].text, first.text);
+  const final = Promise.withResolvers();
+  session.snapshot = () => final.promise;
+  await emit({ type: 'message_complete' });
+  assert.deepEqual(preview(messages), [second]);
+  final.resolve(snapshot([committed, { type: 'assistant', blocks: [{ type: 'text', text: second.text }] }]));
+  await tick();
+  assert.deepEqual(preview(messages), []);
+  assert.equal(replay(messages.filter(m => m.type === 'snapshot')).messages.at(-1).text, second.text);
 });
 
 test('one turn with multiple text/tool cycles leaves only the current thought streaming', async t => {
+  mockFrames(t);
   const session = source('multi-step');
   const events = [];
   session.nextEvent = async () => events.shift() ?? session.stream.promise;
   const history = [];
-  session.snapshot = async () => JSON.stringify({
+  session.snapshot = async () => ({
     history, sync: {}, state: { flags: [], todos: [] }, turnInFlight: true,
   });
-  const emit = (type, fields = {}) => events.push(JSON.stringify({
+  const emit = (type, fields = {}) => events.push({
     session_id: session.id, event: { type, prompt_id: 'turn', ...fields },
-  }));
+  });
   emit('message_start');
   for (const [id, text] of [['a', 'Checking files.'], ['b', 'Running tests.']]) {
     emit('content_block_delta', { block_index: 0, delta: { type: 'text', text } });
@@ -450,8 +695,7 @@ test('one turn with multiple text/tool cycles leaves only the current thought st
   const packets = messages.filter(m => m.type === 'snapshot');
   const rows = replay(packets).messages;
   assert.deepEqual(rows.filter(m => m.kind === 'assistant').map(m => m.text), ['Checking files.', 'Running tests.']);
-  const stream = messages.filter(m => m.type === 'stream' && !m.handle).map(m => m.part);
-  assert.deepEqual(stream.slice(stream.lastIndexOf(null) + 1), [{ kind: 'thought', text: 'Next step' }]);
+  assert.deepEqual(preview(messages), [{ kind: 'thought', text: 'Next step' }]);
 });
 
 test('long transcripts reuse stable rows, replace completed calls and resync after dropped updates', async t => {
@@ -459,12 +703,15 @@ test('long transcripts reuse stable rows, replace completed calls and resync aft
   const { webview, messages } = panel(t, session);
   const history = Array.from({ length: 500 }, (_, i) => ({ type: 'user', content: `prompt ${i}` }));
   history.push({ type: 'assistant', blocks: [{ type: 'tool_use', id: 'call', name: 'file_read', input: {} }] });
+  history[499] = { type: 'turn_outcome_v1', outcome: 'completed', prompt_id: 'previous', ended_at: 'then' };
   const requests = [];
-  session.snapshot = async (revision, total) => {
+  session.snapshot = async (revision, total, completed) => {
     requests.push([revision, total]);
-    return JSON.stringify({ historyRevision: String(history.length),
-      history: revision === String(history.length) && total === history.length ? null : history,
-      sync: {}, state: { flags: [], todos: [] }, turnInFlight: true });
+    if (revision) assert.deepEqual(completed, { offset: 499, promptId: 'previous', endedAt: 'then' });
+    const historyOffset = completed && history.length > total ? completed.offset : 0;
+    return { historyRevision: String(history.length),
+      historyOffset, history: revision === String(history.length) && total === history.length ? null : history.slice(historyOffset),
+      sync: {}, state: { flags: [], todos: [] }, turnInFlight: true };
   };
   const packets = () => messages.filter(m => m.type === 'snapshot');
   webview.receive({ type: 'ready' });
@@ -479,11 +726,14 @@ test('long transcripts reuse stable rows, replace completed calls and resync aft
   webview.receive({ type: 'cancel' });
   await tick();
   const update = packets().at(-1);
-  assert.equal(update.keep, 500);
+  assert.equal(update.keep, 499);
   assert.equal(update.session.messages.length, 1);
   const updated = replay(packets());
   assert.equal(updated.messages[0], first.session.messages[0]);
   assert.equal(updated.messages.at(-1).status, 'Completed');
+  webview.receive({ type: 'cancel' });
+  await tick();
+  assert.deepEqual(requests.at(-1), ['502', 502]);
   assert.equal(restoreSnapshot(update, first.session, first.sequence), undefined);
   webview.receive({ type: 'resync' });
   assert.deepEqual(replay([packets().at(-1)]), updated);
@@ -491,6 +741,23 @@ test('long transcripts reuse stable rows, replace completed calls and resync aft
   webview.receive({ type: 'cancel' });
   await tick();
   assert.equal(replay(packets()).messages.length, 4);
+});
+
+test('unreadable events do not disconnect a healthy session or hide later output', async t => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+  const session = source('partial');
+  const events = [null, { type: 'tool_call', subagent_handle: {}, name: 'private' },
+    { type: 'content_block_delta', delta: { type: 'text', text: 'still streaming' } }];
+  session.nextEvent = async () => events.length
+    ? { session_id: session.id, event: events.shift() } : session.stream.promise;
+  const { webview, messages } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  assert.ok(messages.some(m => m.type === 'stream' && m.part?.text === 'still streaming'));
+  assert.ok(!messages.some(m => m.type === 'disconnected'));
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(JSON.stringify(warnings), /private/);
 });
 
 test('a stream gap replaces stale history, refreshes approvals and keeps draft files', async t => {
@@ -503,7 +770,7 @@ test('a stream gap replaces stale history, refreshes approvals and keeps draft f
   native.reconnectSession = async (...args) => { attempts.push(args); return current; };
   webview.receive({ type: 'ready' });
   webview.receive({ type: 'attachFiles', files: [{ name: 'draft.txt', bytes: new ArrayBuffer(1) }] });
-  old.stream.resolve(JSON.stringify({ session_id: old.id, event: { type: 'stream_discontinuity' } }));
+  old.stream.resolve({ session_id: old.id, event: { type: 'stream_discontinuity' } });
   await tick();
   assert.deepEqual(attempts, [['/project', old.id]]);
   assert.ok(old.detached);
@@ -518,7 +785,7 @@ test('a stream gap replaces stale history, refreshes approvals and keeps draft f
   webview.receive({ type: 'ready' });
   await tick();
   assert.equal(messages.filter(m => m.type === 'attachments').at(-1).files[0].name, 'draft.txt');
-  current.stream.resolve(JSON.stringify({ session_id: current.id, event: { type: 'stream_discontinuity' } }));
+  current.stream.resolve({ session_id: current.id, event: { type: 'stream_discontinuity' } });
   await tick();
   assert.ok(current.detached);
 });
@@ -528,7 +795,7 @@ test('withdraw & edit restores the original parts even if dequeue arrives before
   const id = '01a28231-7ce6-7823-bd30-3522517f916e';
   const turn = { prompt_id: '01a28231-7cd1-7912-b568-fd8931a59588' };
   const queue = { revision: '7', items: [{ queue_item_id: id, content_preview: 'short', image_count: 1 }] };
-  session.snapshot = async () => JSON.stringify({
+  session.snapshot = async () => ({
     sync: { turn, queue, daemon_epoch: 'epoch', actions: { can_dequeue_newest: true } },
     state: { flags: [], todos: [] }, history: [], turnInFlight: true,
   });
@@ -548,17 +815,18 @@ test('withdraw & edit restores the original parts even if dequeue arrives before
   }
   const sends = [];
   session.sendMessage = async (text, images) => {
-    sends.push({ text, images: JSON.parse(images) });
+    sends.push({ text, images });
     return sends.length === 1 ? id : undefined;
   };
   draft.attachments.add([{ name: 'photo.png', bytes: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer }]);
   draft.attach({ path: '/project/file', text: 'unsaved selection', dirty: true,
     startLine: 1, startColumn: 1, endLine: 1, endColumn: 12, language: 'text' });
   await request({ type: 'send', content: '//original', files: [1], context: [1] }, 'sent');
+  assert.deepEqual(sends[0].images, [{ media_type: 'image/png', data: 'iVBORw0KGgo=' }]);
   session.withdrawNewest = async revision => {
     assert.equal(revision, '7');
     assert.ok(draft.queued.delete(id));
-    return JSON.stringify({ id, content: sends[0].text, images: sends[0].images });
+    return { id, content: sends[0].text, images: sends[0].images };
   };
   const withdraw = { type: 'withdraw', newest: id, revision: '7' };
   await request({ ...withdraw, revision: '6' }, 'error');
@@ -578,7 +846,7 @@ test('a daemon restart offers only undrained drafts from this tab, including att
   const old = source('old');
   const current = source('new');
   for (const [session, epoch] of [[old, 'before'], [current, 'after']]) {
-    session.snapshot = async () => JSON.stringify({
+    session.snapshot = async () => ({
       sync: { daemon_epoch: epoch }, state: { flags: [], todos: [] }, history: [], turnInFlight: true,
     });
   }
@@ -620,8 +888,8 @@ test('a daemon restart offers only undrained drafts from this tab, including att
   assert.equal(persisted.queued.get('item-2').text, '//literal');
   assert.equal(persisted.attachments.size, 0);
   assert.equal(persisted.excerpts.size, 0);
-  old.stream.resolve(JSON.stringify({ session_id: old.id,
-    event: { type: 'pending_turn_input_drained', item_ids: ['item-1'] } }));
+  old.stream.resolve({ session_id: old.id,
+    event: { type: 'pending_turn_input_drained', item_ids: ['item-1'] } });
   await tick();
   const view = () => replay(messages.filter(m => m.type === 'snapshot'));
   assert.deepEqual(view().interruptedQueue, []);
@@ -653,10 +921,10 @@ test('explicit resume honours the daemon shutdown guard once and closing cancels
   const attempts = [];
   native.attachSession = async (project, id) => {
     attempts.push([project, id]);
-    throw Error('daemon shutting down (retry_hint=recent_daemon_exit)');
+    return { retryAfterMs: 5000 };
   };
   const closed = assert.rejects(resumeSession('/project', 'closed', controller.signal), { name: 'AbortError' });
-  const open = assert.rejects(resumeSession('/project', 'open'), /recent_daemon_exit/);
+  const open = assert.rejects(resumeSession('/project', 'open'), /shutting down/);
   await tick();
   controller.abort();
   await closed;

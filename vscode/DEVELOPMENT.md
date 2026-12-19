@@ -17,11 +17,47 @@ You can also build the extension with Nix from the repository root:
 nix build .#vscode
 ```
 
+## Native bindings
+
+After changing a Rust export, run `npm run native` from `vscode/` to regenerate
+`native/polytoken.node` and `native/index.d.ts` together. Run `npm run check`
+to check the extension and webview against the new declarations.
+
+For shared Serde records, derive `ts_rs::TS` behind the `ts-rs` feature and
+include the declaration in `crates/native/examples/bindings.rs`. Pass those
+records through `Shared<T>` in the native API. For records specific to the
+adapter, use `#[napi(object)]`. Both appear in `native/index.d.ts`.
+`src/identity.ts` distinguishes opaque IDs and revisions that travel as strings.
+
+The daemon can introduce new history blocks and job formats. Keep those
+records `unknown` until the code that displays them can interpret them.
+If an item is unfamiliar, show a non-interactive fallback and warn with its
+location. Keep raw payloads out of warnings and fallback views.
+
 ## Tests
+
+[CI](../.github/workflows/ci.yml) checks pull requests and pushes to `main` on Linux x64. It runs Rust formatting, Clippy, and workspace tests alongside the extension build, `npm run test:ci`, Git and Jujutsu workspace tests, and the Chrome regression test against the packaged VSIX. These checks don’t require a Polytoken account or CLI.
+
+Run `node --test test/changes.mjs` with Git and `jj` on `PATH` to exercise both colocated and non-colocated workspaces. CI installs a checksum-verified `jj` 0.48.0 for this step. Local runs skip the Jujutsu cases if `jj` is missing.
 
 After building, run `npm test` from `vscode/` on Linux with `polytoken` on `PATH`. The suite runs against a temporary home and a local model fixture, including killing the Node host mid-turn and verifying reconnection to the same daemon.
 
 Set `POLYTOKEN_TEST_VSCODE` to the absolute path of `code` to also run multi-tab editor tests in a disposable VS Code window.
+
+### Session webview and screenshots
+
+Run `npm run test:webview` after building. Set `CHROMIUM` to your Chrome or Chromium executable if it isn't called `chromium`. The test opens the built webview in a disposable browser profile and supplies a fictional session through the VS Code message API. It checks questions, model and facet switches, inline review, subagent inspection, drafting, streaming, and scroll position. The release workflow repeats this check on the Linux x64 package.
+
+With FFmpeg on `PATH`, run `npm run test:webview -- --record` to regenerate the scripted café scenes in `screenshots/`. Chromium serves the manager’s avatar from `test/browser/manager.svg` locally. The `attribution` and `theseus` captures come from live sessions in a VS Code Extension Development Host and require separate recording. Check the images for private details before committing them. The Marketplace README loads these files from GitHub, so they don’t add to the VSIX download.
+
+Keep lossless captures locally in `target/recordings/` at the repository root. Encode from those originals, not a previous GIF. Ordered dithering creates a checkerboard when the README scales the editor down. To re-encode a live recording from `vscode/`:
+
+```sh
+clip=attribution # or theseus
+ffmpeg -i "../target/recordings/$clip.mkv" \
+  -filter_complex 'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none' \
+  -loop 0 -final_delay 300 "screenshots/$clip.gif"
+```
 
 ### CLI compatibility
 
@@ -63,8 +99,8 @@ The Linux build uses Rocky Linux 8 (glibc 2.28). The Alpine build links against 
 
 Before cutting a new release:
 
-1. Bump the version in `vscode/package.json` and `vscode/package-lock.json`.
-2. Update the `fetchNpmDeps` hash in `vscode/default.nix` with `prefetch-npm-deps vscode/package-lock.json`.
+1. From the repository root, run `nix develop -c npm --prefix vscode run bump -- patch` to increment the patch version, or replace `patch` with an exact version such as `0.2.0`. The script updates the extension, comment plugin, Cargo workspace, both lockfiles, and the Nix dependency hash.
+2. Review the changes with `git diff`. The script doesn’t commit or tag anything.
 3. Add highlights at the top of [CHANGELOG.md](CHANGELOG.md) under an exact version heading such as `## 0.1.5`. Write freeform Markdown, including `###` subheadings for migration instructions or examples. VS Code displays this file on the extension’s Changelog tab.
 4. Fetch the release tags with `git fetch origin --tags`. From `vscode/`, preview the GitHub draft with `npm run --silent release-notes`. The preview reads the local changelog and committed Git history.
 5. Run the workflow on `main` and check **Create a draft GitHub Release** to bundle all five VSIXs, the unsigned `comment.pt-plugin`, and `SHA256SUMS` under tag `vscode-v<version>`.

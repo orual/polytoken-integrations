@@ -1,7 +1,6 @@
 //! Optional, read-only view of Petal's private journal format. Never run
 //! migrations, recover leases or acknowledge delivery. Child monitoring requires
 //! a parent binding; explicit archive searches are project-scoped instead.
-use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, ErrorCode, OpenFlags, limits::Limit};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -13,6 +12,56 @@ use std::{
 
 const PAGE: usize = 64;
 const MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("No Petal state")]
+    NoState,
+    #[error("Empty Petal binding")]
+    EmptyBinding,
+    #[error("Unknown journal schema")]
+    UnknownSchema,
+    #[error("Wrong project")]
+    WrongProject,
+    #[error("Use /project-search TEXT (up to 512 bytes)")]
+    InvalidSearch,
+    #[error("Wrong parent")]
+    WrongParent,
+    #[error("Unexpected journal sequence")]
+    InvalidSequence,
+    #[error("Invalid message")]
+    InvalidMessage,
+    #[error("Invalid tool event")]
+    InvalidToolEvent,
+    #[error("Unknown tool status")]
+    UnknownToolStatus,
+    #[error("Unexpected state data")]
+    UnexpectedStateData,
+    #[error("Unknown activity")]
+    UnknownActivity,
+    #[error("Unknown result")]
+    UnknownResult,
+    #[error("Missing result")]
+    MissingResult,
+    #[error("Invalid result")]
+    InvalidResult,
+    #[error("Unrecognized answer")]
+    InvalidAnswer,
+    #[error("Unexpected result")]
+    UnexpectedResult,
+    #[error("Petal journal I/O failed")]
+    Io(#[from] std::io::Error),
+    #[error("Petal journal database operation failed")]
+    Database(#[from] rusqlite::Error),
+    #[error("Invalid Petal journal database value")]
+    DatabaseValue(#[from] rusqlite::types::FromSqlError),
+    #[error("Invalid Petal journal JSON")]
+    Json(#[from] serde_json::Error),
+    #[error("Petal journal sequence is out of range")]
+    SequenceRange(#[from] std::num::TryFromIntError),
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 pub enum Read {
     Page(Value),
@@ -51,7 +100,7 @@ pub fn route(cwd: &Path, editor: &str) -> Result<String> {
     let meta = cwd.metadata()?;
     let key = format!("dir:{}:{}\0{editor}", meta.dev(), meta.ino());
     let file = state_dir()
-        .context("No Petal state")?
+        .ok_or(Error::NoState)?
         .join("editor-sessions")
         .join(format!("{:x}", Sha256::digest(key.as_bytes())));
     let mut data = String::new();
@@ -61,7 +110,7 @@ pub fn route(cwd: &Path, editor: &str) -> Result<String> {
         .open(file)?
         .take(8192)
         .read_to_string(&mut data)?;
-    let id = data.lines().next().context("Empty Petal binding")?;
+    let id = data.lines().next().ok_or(Error::EmptyBinding)?;
     serde_json::from_str::<[String; 3]>(id)?;
     Ok(id.to_owned())
 }
@@ -86,7 +135,9 @@ fn verify(tx: &Connection, cwd: &Path) -> Result<()> {
         [],
         |row| row.get(0),
     )?;
-    ensure!(tables == 3, "Unknown journal schema");
+    if tables != 3 {
+        return Err(Error::UnknownSchema);
+    }
     verify_project(tx, cwd)
 }
 
@@ -95,12 +146,14 @@ fn verify_project(tx: &Connection, cwd: &Path) -> Result<()> {
         tx.query_row("SELECT cwd FROM project_directory WHERE id=1", [], |row| {
             row.get(0)
         })?;
-    ensure!(Path::new(&project) == cwd, "Wrong project");
+    if Path::new(&project) != cwd {
+        return Err(Error::WrongProject);
+    }
     Ok(())
 }
 
 fn archive<T>(cwd: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    let mut db = open(&path(cwd).context("No Petal state")?)?;
+    let mut db = open(&path(cwd).ok_or(Error::NoState)?)?;
     // Unlike the periodic monitor, interactive reads don't retry on the next tick.
     db.busy_timeout(Duration::from_millis(250))?;
     let tx = db.transaction()?;
@@ -114,10 +167,9 @@ pub fn search(cwd: &Path, query: &str) -> Result<String> {
 }
 
 fn search_messages(db: &Connection, query: &str) -> Result<String> {
-    ensure!(
-        !query.is_empty() && query.len() <= 512,
-        "Use /project-search TEXT (up to 512 bytes)"
-    );
+    if query.is_empty() || query.len() > 512 {
+        return Err(Error::InvalidSearch);
+    }
     let mut stmt = db.prepare(
         "SELECT m.rowid, s.title, s.model, m.role, snippet(message_search,0,'','','…',24)
          FROM message_search JOIN messages m ON m.rowid=message_search.rowid
@@ -179,7 +231,7 @@ pub fn discover(
     parent: &str,
     known: &HashSet<String>,
 ) -> Result<Vec<(String, String)>> {
-    let mut db = open(&path(cwd).context("No Petal state")?)?;
+    let mut db = open(&path(cwd).ok_or(Error::NoState)?)?;
     let tx = db.transaction()?;
     verify(&tx, cwd)?;
     let mut query =
@@ -218,13 +270,13 @@ fn read_for(file: &Path, cwd: &Path, parent: Parent<'_>, child: &str, after: u64
         |row| row.get(0),
     )?;
     match parent {
-        Parent::Route(id) => ensure!(owner == id, "Wrong parent"),
+        Parent::Route(id) if owner != id => return Err(Error::WrongParent),
+        Parent::Route(_) => {}
         Parent::Native(id) => {
             let [account, model, native] = serde_json::from_str::<[String; 3]>(&owner)?;
-            ensure!(
-                !account.is_empty() && !model.is_empty() && native == id,
-                "Wrong parent"
-            );
+            if account.is_empty() || model.is_empty() || native != id {
+                return Err(Error::WrongParent);
+            }
         }
     }
 
@@ -238,7 +290,9 @@ fn read_for(file: &Path, cwd: &Path, parent: Parent<'_>, child: &str, after: u64
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
         let sequence = u64::try_from(row.get::<_, i64>(0)?)?;
-        ensure!(sequence == cursor + 1, "Unexpected journal sequence");
+        if sequence != cursor + 1 {
+            return Err(Error::InvalidSequence);
+        }
         let kind: String = row.get(1)?;
         let raw = row.get_ref(2)?.as_blob_or_null()?;
         bytes += raw.map_or(0, <[u8]>::len);
@@ -250,23 +304,26 @@ fn read_for(file: &Path, cwd: &Path, parent: Parent<'_>, child: &str, after: u64
             _ => Value::Null,
         };
         match kind.as_str() {
-            "agent_message" => ensure!(data["text"].is_string(), "Invalid message"),
+            "agent_message" if !data["text"].is_string() => return Err(Error::InvalidMessage),
+            "agent_message" => {}
             "tool_call" | "tool_call_update" | "tool_call_content_chunk" => {
-                ensure!(
-                    data["toolCallId"].as_str().is_some_and(|s| !s.is_empty())
-                        && data["sessionUpdate"] == kind,
-                    "Invalid tool event"
-                );
-                ensure!(
-                    data.get("status").is_none_or(|v| matches!(
+                if !data["toolCallId"].as_str().is_some_and(|s| !s.is_empty())
+                    || data["sessionUpdate"] != kind
+                {
+                    return Err(Error::InvalidToolEvent);
+                }
+                if !data.get("status").is_none_or(|v| {
+                    matches!(
                         v.as_str(),
                         Some("pending" | "in_progress" | "completed" | "failed")
-                    )),
-                    "Unknown tool status"
-                );
+                    )
+                }) {
+                    return Err(Error::UnknownToolStatus);
+                }
             }
-            "running" | "needs_input" => ensure!(data.is_null(), "Unexpected state data"),
-            _ => bail!("Unknown activity"),
+            "running" | "needs_input" if !data.is_null() => return Err(Error::UnexpectedStateData),
+            "running" | "needs_input" => {}
+            _ => return Err(Error::UnknownActivity),
         }
         cursor = sequence;
         activities.push(json!({"sequence":sequence,"kind":kind,"data":data}));
@@ -282,24 +339,25 @@ fn read_for(file: &Path, cwd: &Path, parent: Parent<'_>, child: &str, after: u64
     )?;
     let mut page = json!({"activities":activities,"nextAfter":cursor});
     if let Some(status) = status {
-        ensure!(
-            matches!(status.as_str(), "completed" | "failed" | "cancelled"),
-            "Unknown result"
-        );
-        let data: Value = serde_json::from_slice(raw.as_deref().context("Missing result")?)?;
-        ensure!(
-            data.is_object()
-                && ["answer", "error"]
-                    .iter()
-                    .all(|key| data.get(key).is_none_or(Value::is_string)),
-            "Invalid result"
-        );
-        if status == "completed" {
-            ensure!(data["answer"].is_string(), "Unrecognized answer");
+        if !matches!(status.as_str(), "completed" | "failed" | "cancelled") {
+            return Err(Error::UnknownResult);
+        }
+        let data: Value = serde_json::from_slice(raw.as_deref().ok_or(Error::MissingResult)?)?;
+        if !data.is_object()
+            || !["answer", "error"]
+                .iter()
+                .all(|key| data.get(key).is_none_or(Value::is_string))
+        {
+            return Err(Error::InvalidResult);
+        }
+        if status == "completed" && !data["answer"].is_string() {
+            return Err(Error::InvalidAnswer);
         }
         page["result"] = json!({"status":status,"data":data});
     } else {
-        ensure!(raw.is_none(), "Unexpected result");
+        if raw.is_some() {
+            return Err(Error::UnexpectedResult);
+        }
         let status: String = tx.query_row(
             "SELECT coalesce((SELECT kind FROM child_activities WHERE child_id=?1
              AND kind IN ('running','needs_input') ORDER BY sequence DESC LIMIT 1),'running')",
@@ -318,14 +376,13 @@ pub fn poll(cwd: &Path, parent: Parent<'_>, pending: Vec<(String, u64)>) -> Vec<
         .map(|(child, after)| {
             let result = file
                 .as_deref()
-                .context("No state home")
+                .ok_or(Error::NoState)
                 .and_then(|file| read_for(file, cwd, parent, &child, after));
             let outcome = match result {
                 Ok(page) => Read::Page(page),
-                Err(e)
+                Err(Error::Database(e))
                     if matches!(
-                        e.downcast_ref::<rusqlite::Error>()
-                            .and_then(|e| e.sqlite_error_code()),
+                        e.sqlite_error_code(),
                         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
                     ) =>
                 {
@@ -428,13 +485,11 @@ mod tests {
         assert!(read(&file, Path::new("/project"), "parent", "other", 0).is_err());
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let error = check().unwrap_err();
-        assert_eq!(
-            error
-                .downcast_ref::<rusqlite::Error>()
-                .unwrap()
-                .sqlite_error_code(),
-            Some(ErrorCode::DatabaseBusy)
-        );
+        assert!(matches!(
+            error,
+            Error::Database(ref source)
+                if source.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+        ));
         db.execute_batch("ROLLBACK").unwrap();
         for mutation in [
             "UPDATE child_activities SET sequence=3",

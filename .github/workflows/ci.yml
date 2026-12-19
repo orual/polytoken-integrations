@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust workspace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
+
+  vscode:
+    name: VS Code extension and webview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      - run: rustup default stable
+      - run: npm ci
+      - name: Build native bindings, check TypeScript and Svelte, and package VSIX
+        run: npm run package
+      - run: npm run test:ci
+      - name: Test workspace changes and subagent activity
+        env:
+          JJ_USER: Polytoken CI
+          JJ_EMAIL: ci@example.org
+        run: |
+          tools=$(mktemp -d)
+          curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL \
+            https://github.com/jj-vcs/jj/releases/download/v0.48.0/jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz \
+            -o "$tools/jj.tar.gz"
+          echo "8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e  $tools/jj.tar.gz" | sha256sum --check
+          tar -xzf "$tools/jj.tar.gz" -C "$tools" ./jj
+          export PATH="$tools:$PATH"
+          git --version
+          jj --version
+          node --test test/changes.mjs
+      - name: Exercise the packaged webview in Chrome
+        run: |
+          unzip -q "polytoken-linux-x64-$(node -p 'require("./package.json").version').vsix" -d "$RUNNER_TEMP/package"
+          CHROMIUM=google-chrome POLYTOKEN_EXTENSION="$RUNNER_TEMP/package/extension" npm run test:webview

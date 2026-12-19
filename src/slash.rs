@@ -1,13 +1,61 @@
 //! Local ACP commands. Only explicit, standalone user text is eligible.
-use crate::{daemon::Daemon, history, inspect_commands, lifecycle, settings_commands};
+pub(crate) mod inspect;
+pub(crate) mod settings;
+
+use crate::{daemon::Daemon, history, lifecycle};
 use agent_client_protocol::{
     Client,
     v1::{ConnectionTo, schema as acp},
 };
-use anyhow::{Context, Result, bail, ensure};
 use polytoken_core::commands::{self, RewindTarget};
 use reqwest::Method;
 use serde_json::{Value, json};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    History(#[from] history::Error),
+    #[error(transparent)]
+    Inspect(#[from] inspect::Error),
+    #[error(transparent)]
+    Lifecycle(#[from] lifecycle::Error),
+    #[error(transparent)]
+    Settings(#[from] settings::Error),
+    #[error(transparent)]
+    Commands(#[from] commands::Error),
+    #[error(transparent)]
+    Daemon(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Client(#[from] agent_client_protocol::Error),
+    #[error(transparent)]
+    ExportIo(#[from] std::io::Error),
+    #[error("Unknown Polytoken command")]
+    UnknownCommand,
+    #[error(
+        "This command needs confirmation. Use the Polytoken TUI or a client supporting ACP forms."
+    )]
+    ConfirmationUnavailable,
+    #[error("No user prompts to rewind to")]
+    NoPrompts,
+    #[error("Unknown prompt ID")]
+    UnknownPrompt,
+    #[error("No local session directory")]
+    MissingSessionDirectory,
+    #[error("Unknown session directory")]
+    UnknownSessionDirectory,
+    #[error("Missing sessions root")]
+    MissingSessionsRoot,
+    #[error("Polytoken could not export this session")]
+    ExportFailed,
+    #[error("{name} does not accept arguments")]
+    UnexpectedArguments { name: String },
+    #[error("Missing handoff state")]
+    MissingHandoffState,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 pub enum Outcome {
     Subagents(Value),
@@ -208,7 +256,7 @@ pub fn advertisement(state: &Value) -> acp::SessionUpdate {
         .into_iter()
         .flatten()
         .filter_map(|server| server["server_name"].as_str())
-        .filter(|name| settings_commands::safe_segment(name))
+        .filter(|name| settings::safe_segment(name))
         .collect::<std::collections::BTreeSet<_>>();
     let mcp_hint = if servers.is_empty() || servers.iter().map(|s| s.len() + 3).sum::<usize>() > 90
     {
@@ -373,7 +421,7 @@ fn help(args: &str) -> Result<String> {
         COMMANDS
     } else {
         let name = format!("/{}", args.trim_start_matches('/'));
-        std::slice::from_ref(find(&name).context("Unknown Polytoken command")?)
+        std::slice::from_ref(find(&name).ok_or(Error::UnknownCommand)?)
     };
     for spec in entries {
         text.push_str(&format!("\n- `{}", spec.name));
@@ -412,14 +460,14 @@ async fn form(
     properties: Value,
     key: &str,
 ) -> Result<Option<String>> {
-    ensure!(
-        session
-            .capabilities
-            .elicitation
-            .as_ref()
-            .is_some_and(|e| e.form.is_some()),
-        "This command needs confirmation. Use the Polytoken TUI or a client supporting ACP forms."
-    );
+    if !session
+        .capabilities
+        .elicitation
+        .as_ref()
+        .is_some_and(|e| e.form.is_some())
+    {
+        return Err(Error::ConfirmationUnavailable);
+    }
     let request: acp::CreateElicitationRequest = serde_json::from_value(json!({
         "sessionId":session.id, "mode":"form", "message":message,
         "requestedSchema":{"type":"object","properties":properties,"required":[key]}
@@ -463,7 +511,9 @@ async fn rewind(session: &crate::Session<'_>, args: &str) -> Result<String> {
             Some(json!({"const":id,"title":format!("{text} · {id}")}))
         })
         .collect();
-    ensure!(!choices.is_empty(), "No user prompts to rewind to");
+    if choices.is_empty() {
+        return Err(Error::NoPrompts);
+    }
     let target = if args.is_empty() {
         let Some(target) = form(
             session,
@@ -482,7 +532,7 @@ async fn rewind(session: &crate::Session<'_>, args: &str) -> Result<String> {
     let row = choices
         .iter()
         .find(|v| v["const"] == target)
-        .context("Unknown prompt ID")?;
+        .ok_or(Error::UnknownPrompt)?;
     let question = format!(
         "Discard this prompt and everything after it from the conversation, todos and flags? Files will not be restored.\n\n{}",
         row["title"].as_str().unwrap_or_default()
@@ -499,15 +549,14 @@ async fn export(daemon: &Daemon, id: &str) -> Result<String> {
     let dir = std::path::Path::new(
         state["session_dir"]
             .as_str()
-            .context("No local session directory")?,
+            .ok_or(Error::MissingSessionDirectory)?,
     );
-    ensure!(
-        dir.is_absolute() && dir.file_name().and_then(|s| s.to_str()) == Some(id),
-        "Unknown session directory"
-    );
+    if !dir.is_absolute() || dir.file_name().and_then(|s| s.to_str()) != Some(id) {
+        return Err(Error::UnknownSessionDirectory);
+    }
     let output = dir
         .parent()
-        .context("Missing sessions root")?
+        .ok_or(Error::MissingSessionsRoot)?
         .join(format!("export-{id}-{}.html", uuid::Uuid::new_v4()));
     let status = polytoken_core::cli_command()
         .args(["export-session", id, "--output-file"])
@@ -516,7 +565,9 @@ async fn export(daemon: &Daemon, id: &str) -> Result<String> {
         .output()
         .await?
         .status;
-    ensure!(status.success(), "Polytoken could not export this session");
+    if !status.success() {
+        return Err(Error::ExportFailed);
+    }
     Ok(format!("Exported to `{}`", output.display()))
 }
 
@@ -525,7 +576,7 @@ pub async fn execute(session: &crate::Session<'_>, call: &Invocation) -> Result<
     let name = call.name;
     let args = call.args.as_str();
     if !args.is_empty() && find(name).is_none_or(|s| s.hint.is_empty()) {
-        bail!("{name} does not accept arguments");
+        return Err(Error::UnexpectedArguments { name: name.into() });
     }
     if let Some(question) = confirmation(name, args)
         && !confirmed(session, &question).await?
@@ -544,15 +595,15 @@ pub async fn execute(session: &crate::Session<'_>, call: &Invocation) -> Result<
         "/inputdebug" => "The adapter receives submitted prompts, not keystrokes. Run `/inputdebug` in the Polytoken TUI to inspect terminal input.".into(),
         AUTO_HANDOFF => {
             let (_,state) = daemon.control(Method::POST,"/adventurous-handoff",None).await?;
-            format!("Automatic plan handoff: {}",state["enabled"].as_bool().context("Missing handoff state")?)
+            format!("Automatic plan handoff: {}",state["enabled"].as_bool().ok_or(Error::MissingHandoffState)?)
         }
-        "/model"|"/model-option"|"/facet"|"/permissions"|"/mcp" => settings_commands::run(daemon,name,args).await?,
+        "/model"|"/model-option"|"/facet"|"/permissions"|"/mcp" => settings::run(daemon,name,args).await?,
         "/fyi" if args=="close" => "Status notices and the title suffix are hidden. Use `/fyi open` to show them again.".into(),
-        "/fyi" if args=="open" => inspect_commands::run(daemon,name,"").await?,
+        "/fyi" if args=="open" => inspect::run(daemon,name,"").await?,
         "/subagents" => return Ok(Outcome::Subagents(daemon.get("/jobs").await?)),
-        "/jobs" => return inspect_commands::jobs(daemon,args).await,
-        "/model-refs"|"/pins"|"/todo"|"/fyi"|"/lsp"|"/plugins"|"/version" => inspect_commands::run(daemon,name,args).await?,
-        _ => return lifecycle::run(daemon,name,args).await,
+        "/jobs" => return Ok(inspect::jobs(daemon,args).await?),
+        "/model-refs"|"/pins"|"/todo"|"/fyi"|"/lsp"|"/plugins"|"/version" => inspect::run(daemon,name,args).await?,
+        _ => return Ok(lifecycle::run(daemon,name,args).await?),
     };
     Ok(Outcome::Message(message))
 }

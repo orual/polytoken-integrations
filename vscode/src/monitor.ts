@@ -1,4 +1,4 @@
-import type { ToolEntry, TranscriptEntry } from "./protocol";
+import type { EditEntry, TranscriptEntry } from "./protocol";
 import type { DiffFile } from "./diff";
 
 export interface ChangedFile {
@@ -48,10 +48,11 @@ export function groupChanges({ tool, workspace }: ChangesOverview) {
   return { edits, other: Array.from(remaining.values()) };
 }
 
-export const running = (job: MonitorJob) => ["running", "queued", "reserved"].includes(job.status);
+export const running = (job: MonitorJob) => !job.unavailable && ["running", "queued", "reserved"].includes(job.status);
 
 export interface MonitorJob {
   handle: string;
+  unavailable?: true;
   kind: string;
   status: string;
   endedAt?: number;
@@ -76,7 +77,7 @@ export type MonitorDetail =
   | { handle: string; state: "loading" }
   | { handle: string; state: "error"; message: string }
   | { handle: string; state: "output"; stdout?: string; stderr?: string }
-  | { handle: string; state: "transcript"; messages: TranscriptEntry[]; changes: ChangesOverview; earlierEdit?: ToolEntry };
+  | { handle: string; state: "transcript"; streamGroup: number; messages: TranscriptEntry[]; changes: ChangesOverview; earlierEdit?: EditEntry };
 
 export interface Activity {
   revealEdit?: string;

@@ -14,7 +14,8 @@
   import { onMount, tick } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { readingPosition, restoreReading, savedPosition } from "./reading";
-  import { maxAttachmentBytes, maxAttachments, parseHostMessage, restoreSnapshot, transcriptDefaults, type AttachmentInfo, type HostMessage, type SessionSnapshot, type StreamPart, type ToolLocation } from "../src/protocol";
+  import { maxAttachmentBytes, maxAttachments, restoreSnapshot, transcriptDefaults, type AttachmentInfo, type HostMessage, type SessionSnapshot, type StreamPreview, type ToolLocation } from "../src/protocol";
+  import { previewStream } from "./stream";
   import Transcript from "./Transcript.svelte";
   import UserAvatar from "./UserAvatar.svelte";
   import Navigation from "./Navigation.svelte";
@@ -33,6 +34,7 @@
   import { configureHighlighting, receiveHighlightResult } from "./highlight";
 
   const vscode = acquireVsCodeApi();
+  const copy = (text: string) => vscode.postMessage({ type: "copyMessage", text });
   const remote = document.body.dataset.remote === "true";
   let clientPicker = $state<HTMLInputElement>();
   let fileSources = $state<HTMLDivElement>();
@@ -58,13 +60,13 @@
   let updates = $derived(session?.updates ?? []);
   let showUpdates = $state(false);
   const settingLabels = { model: "Model", facet: "Facet", reasoning: "Reasoning", permission: "Permission monitor" };
-  let activity = $state<Activity>({ jobs: [], selectedHandle: null, detail: null, focus: { kind: "parent" } });
+  let activity = $state.raw<Activity>({ jobs: [], selectedHandle: null, detail: null, focus: { kind: "parent" } });
   let error = $state("");
   let provider = $state<SessionSnapshot["providerWait"]>();
   let result = $state("");
   let compaction = $state<Extract<HostMessage, { type: "compaction" }>>();
-  let settings = $state<Settings>({});
-  let matches = $state<FileMatches>();
+  let settings = $state.raw<Settings>({});
+  let matches = $state.raw<FileMatches>();
   const saved = vscode.getState();
   const folds = new SvelteMap<string, boolean>();
   if (saved && typeof saved === "object" && "folds" in saved && Array.isArray(saved.folds)) {
@@ -96,9 +98,9 @@
     if (interrupted) previousDrafts.push(interrupted);
   }
   let savedDrafts = $state<string[]>(previousDrafts);
-  let excerpts = $state<(Excerpt & { id: number })[]>([]);
-  let files = $state<AttachmentInfo[]>([]);
-  let promptImages = $state<Record<string, string[]>>({});
+  let excerpts = $state.raw<(Excerpt & { id: number })[]>([]);
+  let files = $state.raw<AttachmentInfo[]>([]);
+  let promptImages = $state.raw<Record<string, string[]>>({});
   let previews = $state<Record<string, string>>({});
   let uploading = $state("");
   let preparing = $state("");
@@ -114,21 +116,29 @@
   let fileNotes = $state.raw<Extract<HostMessage, { type: "fileNotes" }>>({
     type: "fileNotes", count: 0, submitting: false, comments: [],
   });
+  const projectPath = $derived((session ?? restored)?.projectPath);
+  const sessionId = $derived((session ?? restored)?.id);
   $effect(() => {
-    const identity = session ?? restored;
-    if (identity?.projectPath) vscode.setState({ projectPath: identity.projectPath, sessionId: identity.id,
+    if (projectPath && sessionId) vscode.setState({ projectPath, sessionId,
       draft: shell ? "" : draft, savedDrafts: [...savedDrafts], recoveryKey, layout,
       pendingDraft: sending ? submittedDraft : undefined, folds: [...folds], reading: follow ? undefined : reading });
   });
   let sending = $state(false);
   let submittedDraft = "";
   let stoppingPrompt = $state<string>();
-  let streaming = $state<StreamPart[]>([]);
+  let streaming = $state.raw<StreamPreview[]>([]);
   let transcriptSettings = $state(transcriptDefaults);
-  let firstMessage = $derived(session?.status === "idle" && !session.messages.length && !streaming.length && !sending && !compaction?.text);
-  let childStream = $state<StreamPart[]>([]);
+  let firstMessage = $derived(session?.status === "idle" && !session.earlierHistory && !session.messages.length && !streaming.length && !sending && !compaction?.text);
+  let loadingHistory = $state(false);
+  function loadHistory() {
+    if (!session?.earlierHistory || loadingHistory || connectionLost) return;
+    historyView?.expandHistory();
+    loadingHistory = true;
+    vscode.postMessage({ type: "loadHistory" });
+  }
+  let childStream = $state.raw<StreamPreview[]>([]);
   let answering = $state<string[]>([]);
-  let pending = $state<Pending>({ permissions: [], decisions: [], needsTui: false });
+  let pending = $state.raw<Pending>({ permissions: [], decisions: [], needsTui: false });
   let thread: HTMLElement;
   let transcript: HTMLElement = $state()!;
   let historyView = $state<Transcript>();
@@ -245,6 +255,8 @@
   }
 
   onMount(() => {
+    const parent = previewStream(parts => streaming = parts);
+    const child = previewStream(parts => childStream = parts);
     function focusPrompt(event: MouseEvent) {
       if (event.target !== transcript && event.target !== thread &&
           !(event.target instanceof HTMLElement && event.target.matches(".thread-content, .draft, .composer"))) return;
@@ -280,10 +292,12 @@
         cancel();
       }
     }
-    function receive(event: MessageEvent<unknown>) {
-      if (receiveHighlightResult(event.data)) return;
-      const message = parseHostMessage(event.data);
+    function receive({ data: message }: MessageEvent<HostMessage>) {
       if (!message) return;
+      if (message.type === "highlightResult") {
+        receiveHighlightResult(message);
+        return;
+      }
       if (message.type === "revealMessage") {
         follow = false;
         void tick().then(async () => {
@@ -291,6 +305,8 @@
           await tick();
           const row = transcript.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
           if (!row) return;
+          const shell = row.querySelector<HTMLDetailsElement>("details.terminal[data-edit-call]");
+          if (shell) shell.open = true;
           for (let parent: HTMLElement | null = row; parent && parent !== transcript; parent = parent.parentElement) {
             if (parent instanceof HTMLDetailsElement) parent.open = true;
           }
@@ -383,8 +399,8 @@
       if (message.type === "rewound") {
         compaction = undefined;
         error = result = "";
-        streaming = [];
-        childStream = [];
+        parent.clear();
+        child.clear();
         stoppingPrompt = undefined;
         submittingDone();
         if (message.text !== undefined) editDraft(message.text);
@@ -429,20 +445,16 @@
       }
       if (message.type === "stream") {
         if (message.handle && !activity.jobs.some(job => job.handle === activity.selectedHandle && job.subagentHandle === message.handle)) return;
-        const parts = message.handle ? childStream : streaming;
-        const last = parts.at(-1);
-        if (!message.part) parts.length = 0;
-        else if (last?.kind === message.part.kind) last.text += message.part.text;
-        else parts.push(message.part);
-        if (!message.handle && follow) void tick().then(() => { transcript?.scrollTo({ top: transcript.scrollHeight }); });
+        (message.handle ? child : parent).append(message.group, message.part);
         return;
       }
       if (message.type === "activity") {
         if (message.activity.selectedHandle !== activity.selectedHandle ||
             !message.activity.jobs.some(job => job.handle === activity.selectedHandle && job.status === "running")) {
-          childStream = [];
+          child.clear();
         }
         activity = message.activity;
+        if (activity.detail?.state === "transcript") child.retire(activity.detail.streamGroup);
         const call = activity.revealEdit;
         if (call) {
           if (narrowWindow.matches) void showSidebar(true);
@@ -458,10 +470,11 @@
         return;
       }
       if (message.type === "disconnected") {
+        loadingHistory = false;
         connectionLost = message.retrying ? "retrying" : "offline";
         if (session) session = { ...session, status: "disconnected" };
-        streaming = [];
-        childStream = [];
+        parent.clear();
+        child.clear();
         compaction = undefined;
         provider = undefined;
         pending = { permissions: [], decisions: [], needsTui: false };
@@ -472,6 +485,7 @@
         return;
       }
       if (message.type === "error") {
+        if (message.action === "loadHistory" || message.action === "loadFullHistory") loadingHistory = false;
         error = message.message;
         if (message.action === "shell") runningShell = false;
         if (message.action === "attachFiles" || message.action === "pickFiles") uploading = "";
@@ -484,6 +498,11 @@
         answering = [];
         return;
       }
+      if (message.type === "historyLoaded") {
+        loadingHistory = false;
+        return;
+      }
+      if (message.type !== "snapshot") return;
       const next = restoreSnapshot(message, session, sequence);
       if (!next) {
         vscode.postMessage({ type: "resync" });
@@ -494,12 +513,16 @@
         totals = undefined;
       }
       connectionLost = undefined;
-      const restore = !session && initialReading;
-      if (folds.size && (!session || next.messages.length < session.messages.length)) {
+      const expanded = !!session?.earlierHistory &&
+        (session.messages[0]?.id !== next.messages[0]?.id || !next.earlierHistory);
+      const restore = !session ? initialReading : expanded && !follow ? readingPosition(transcript) : undefined;
+      if (!next.earlierHistory) loadingHistory = false;
+      if (folds.size && !next.earlierHistory && (!session || expanded || next.messages.length < session.messages.length)) {
         const retained = new Set(next.messages.map(row => row.id));
         for (const id of folds.keys()) if (!retained.has(id)) folds.delete(id);
       }
       session = next;
+      parent.retire(message.streamGroup);
       if (session.providerWait || session.status === "idle") provider = session.providerWait;
       if (compaction?.id && session.messages.some(item => item.id === `compaction:${compaction?.id}`)) {
         compaction = undefined;
@@ -512,8 +535,10 @@
     window.addEventListener("message", receive);
     narrowWindow.addEventListener("change", resize);
     window.addEventListener("keydown", escape);
-    vscode.postMessage({ type: "ready" });
+    vscode.postMessage({ type: "ready", restoreReading: !!initialReading });
     return () => {
+      parent.clear();
+      child.clear();
       thread.removeEventListener("click", focusPrompt);
       thread.removeEventListener("dragover", dragOver);
       thread.removeEventListener("drop", drop);
@@ -606,10 +631,14 @@
             <div class="empty"><div class="empty-icon" aria-hidden="true"></div><h2>What are we working on?</h2></div>
           {:else}
             {@const revision = session.historyRevision}
-            <Transcript bind:this={historyView} paged initialId={initialReading?.id}
+            {#if session.earlierHistory}
+              <button class="terminal-button" disabled={loadingHistory || !!connectionLost}
+                onclick={loadHistory}>{loadingHistory ? "Loading earlier messages…" : "Load earlier messages"}</button>
+            {/if}
+            <Transcript bind:this={historyView} paged={!searching} initialId={reading?.id}
               messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
-              copy={text => vscode.postMessage({ type: "copyMessage", text })}
+              {copy}
               comment={(source, comment) => vscode.postMessage({ type: "commentTranscript", source, comment })}
               comments={fileNotes.comments} submitting={fileNotes.submitting}
               discuss={action => vscode.postMessage(action)}
@@ -657,7 +686,13 @@
         </div>
         {#if session && !firstMessage && transcript}
           <Navigation viewport={transcript} bind:visible={searching} away={!follow && overflow > 0} pause={() => follow = false}
-            expandHistory={() => historyView?.expandHistory()}
+            expandHistory={() => {
+              historyView?.expandHistory();
+              if (session?.earlierHistory && !connectionLost) {
+                loadingHistory = true;
+                vscode.postMessage({ type: "loadFullHistory" });
+              }
+            }}
             promptInHistory={(page, direction) => historyView?.promptInHistory(page, direction)}
             bottom={() => { follow = true; transcript.scrollTop = transcript.scrollHeight; }} />
         {/if}
@@ -890,6 +925,9 @@
     <aside id="session-context" class="sidebar" class:inspecting={activity.selectedHandle !== null}
       class:drawer aria-label="Session context">
       <button class="terminal-button close-drawer" bind:this={closeButton} onclick={() => showSidebar(false)}>Close</button>
+      {#each session?.unavailable ?? [] as item}
+        <div class="notice">{item}</div>
+      {/each}
       <section class="context-section pins">
         <div class="section-heading"><h2>Flagged files</h2><span class="count">{session?.flags.length ?? 0}</span></div>
         {#if session?.flags.length}
@@ -900,7 +938,7 @@
           </ul>
         {/if}
       </section>
-      <Monitor {...activity} {childStream} {openFile} {transcriptSettings} models={settings.model?.options}
+      <Monitor {...activity} {childStream} {openFile} {copy} {transcriptSettings} models={settings.model?.options}
         onstop={handle => vscode.postMessage({ type: "stopJob", handle })}
         onvisible={handles => vscode.postMessage({ type: "visibleJobs", handles })}
         revealAgent={handle => vscode.postMessage({ type: "revealAgent", handle })}

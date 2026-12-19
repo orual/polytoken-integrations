@@ -15,7 +15,7 @@
 <div class="diff">
   {#each diff.files as file, fileIndex}
     <button class="path" onclick={() => openFile({ path: file.path })} title={diff.tooltip}>{file.path}</button>
-    <div class="code" class:reviewable={!!comment} role="region" aria-label={`Diff for ${file.path}`}>
+    <div class="code code-frame" class:reviewable={!!comment} role="region" aria-label={`Diff for ${file.path}`}>
       <HighlightDiff {file} {fileIndex} {notes} comment={comment ? index => comment?.(fileIndex, index) : undefined} />
     </div>
   {/each}
@@ -27,6 +27,6 @@
   .code.reviewable { container-type: inline-size; grid-template-columns: 20px max-content 2ch minmax(max-content, 1fr); }
   .path { display: block; max-width: 100%; border: 0; padding: 3px 0; background: none; color: var(--vscode-textLink-foreground); text-align: left; overflow-wrap: anywhere; }
   .path:hover { text-decoration: underline; }
-  .code { display: grid; grid-template-columns: max-content 2ch minmax(max-content, 1fr); overflow-x: auto; border-radius: 4px; background: var(--vscode-textCodeBlock-background); font: var(--vscode-editor-font-size, 12px) var(--vscode-editor-font-family, monospace); line-height: 1.45; }
+  .code { display: grid; grid-template-columns: max-content 2ch minmax(max-content, 1fr); overflow-x: auto; font: 12px/1.45 var(--vscode-editor-font-family, monospace); }
   .note { color: var(--vscode-descriptionForeground, #999); font-size: 11px; padding-top: 4px; }
 </style>

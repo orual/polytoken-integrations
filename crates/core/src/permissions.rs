@@ -1,5 +1,26 @@
-use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Invalid request type")]
+    InvalidRequestType,
+    #[error("Not a permission request")]
+    NotPermissionRequest,
+    #[error("Missing permission description")]
+    MissingDescription,
+    #[error("Expected answer object")]
+    ExpectedAnswerObject,
+    #[error("Unexpected answer field")]
+    UnexpectedField,
+    #[error("Wrong answer kind")]
+    WrongAnswerKind,
+    #[error("Missing permission decision")]
+    MissingDecision,
+    #[error("Invalid persistence target")]
+    InvalidPersistenceTarget,
+    #[error("Persistence target not offered")]
+    PersistenceTargetNotOffered,
+}
 
 pub fn targets(event: &Value) -> impl Iterator<Item = &'static str> + '_ {
     let rule = &event["permission_candidate_rule"];
@@ -22,36 +43,37 @@ pub fn targets(event: &Value) -> impl Iterator<Item = &'static str> + '_ {
     })
 }
 
-pub fn validate_answer(event: &Value, body: &Value) -> Result<()> {
-    ensure!(event["type"] == "interrogative", "Invalid request type");
+pub fn validate_answer(event: &Value, body: &Value) -> Result<(), Error> {
+    if event["type"] != "interrogative" {
+        return Err(Error::InvalidRequestType);
+    }
     let kind = match event["interrogative_type"].as_str() {
         Some("permission") => "permission_answer",
         Some("capability") => "capability_answer",
-        _ => bail!("Not a permission request"),
+        _ => return Err(Error::NotPermissionRequest),
     };
     event["question"]
         .as_str()
-        .context("Missing permission description")?;
+        .ok_or(Error::MissingDescription)?;
     if body == &serde_json::json!({"kind":"cancel"}) {
         return Ok(());
     }
-    let fields = body.as_object().context("Expected answer object")?;
-    ensure!(
-        fields
-            .keys()
-            .all(|k| matches!(k.as_str(), "kind" | "granted" | "persistence_target")),
-        "Unexpected answer field"
-    );
-    ensure!(body["kind"] == kind, "Wrong answer kind");
-    let granted = body["granted"]
-        .as_bool()
-        .context("Missing permission decision")?;
+    let fields = body.as_object().ok_or(Error::ExpectedAnswerObject)?;
+    if !fields
+        .keys()
+        .all(|k| matches!(k.as_str(), "kind" | "granted" | "persistence_target"))
+    {
+        return Err(Error::UnexpectedField);
+    }
+    if body["kind"] != kind {
+        return Err(Error::WrongAnswerKind);
+    }
+    let granted = body["granted"].as_bool().ok_or(Error::MissingDecision)?;
     if let Some(target) = fields.get("persistence_target") {
-        let target = target.as_str().context("Invalid persistence target")?;
-        ensure!(
-            granted && targets(event).any(|offered| offered == target),
-            "Persistence target not offered"
-        );
+        let target = target.as_str().ok_or(Error::InvalidPersistenceTarget)?;
+        if !granted || !targets(event).any(|offered| offered == target) {
+            return Err(Error::PersistenceTargetNotOffered);
+        }
     }
     Ok(())
 }
@@ -106,5 +128,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn persistence_errors_distinguish_invalid_values_from_unoffered_targets() {
+        let event = json!({"type":"interrogative","interrogative_type":"permission","question":"Run?",
+            "permission_candidate_rule":{"candidate_rule_raw":"shell(*)","keep_targets":["session"]}});
+        assert!(matches!(
+            validate_answer(
+                &event,
+                &json!({"kind":"permission_answer","granted":true,"persistence_target":false})
+            ),
+            Err(Error::InvalidPersistenceTarget)
+        ));
+        assert!(matches!(
+            validate_answer(
+                &event,
+                &json!({"kind":"permission_answer","granted":true,"persistence_target":"user"})
+            ),
+            Err(Error::PersistenceTargetNotOffered)
+        ));
+        assert!(matches!(
+            validate_answer(
+                &event,
+                &json!({"kind":"permission_answer","granted":false,"persistence_target":"session"})
+            ),
+            Err(Error::PersistenceTargetNotOffered)
+        ));
     }
 }

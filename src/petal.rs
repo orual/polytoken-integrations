@@ -1,22 +1,50 @@
 //! Project Petal's MCP observations without consuming the parent's result delivery.
+pub(crate) mod journal;
+mod nested;
+
 use crate::activity::{delegation_messages, link, params};
 use crate::config::SubagentDisplay;
 use crate::presentation::{fields, first_line, readable};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Cannot run polytoken models")]
+    RunModels(#[source] std::io::Error),
+    #[error("Could not list Polytoken models")]
+    ModelsFailed,
+    #[error("Cannot find adapter executable")]
+    CurrentExecutable(#[source] std::io::Error),
+    #[error("Adapter path is not UTF-8")]
+    NonUtf8AdapterPath,
+    #[error("Invalid adapter path")]
+    InvalidAdapterPath,
+    #[error("Missing model catalog")]
+    MissingCatalog,
+    #[error("Missing model name")]
+    MissingModelName,
+    #[error("Invalid model name")]
+    InvalidModelName,
+    #[error("Cannot parse or encode model configuration")]
+    Json(#[from] serde_json::Error),
+    #[error("Cannot format model configuration")]
+    Format(#[from] std::fmt::Error),
+}
+
 /// Petal discovers built-in providers, but custom accounts require a static
 /// route per model. Use registry names, not labels or effort variants.
-pub async fn print_config() -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
+pub async fn print_config() -> Result<(), Error> {
     let report = polytoken_core::cli_command()
         .args(["models", "--format", "json"])
         .output()
         .await
-        .context("Cannot run polytoken models")?;
-    ensure!(report.status.success(), "Could not list Polytoken models");
-    let exe = std::env::current_exe()?;
-    let path = exe.to_str().context("Adapter path is not UTF-8")?;
+        .map_err(Error::RunModels)?;
+    if !report.status.success() {
+        return Err(Error::ModelsFailed);
+    }
+    let exe = std::env::current_exe().map_err(Error::CurrentExecutable)?;
+    let path = exe.to_str().ok_or(Error::NonUtf8AdapterPath)?;
     print!(
         "{}",
         account_config(&serde_json::from_slice(&report.stdout)?, path)?
@@ -24,24 +52,22 @@ pub async fn print_config() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn account_config(report: &Value, path: &str) -> anyhow::Result<String> {
-    use anyhow::{Context, ensure};
+fn account_config(report: &Value, path: &str) -> Result<String, Error> {
     use std::fmt::Write;
-    let models = report["models"]
-        .as_array()
-        .context("Missing model catalog")?;
-    ensure!(!path.chars().any(char::is_control), "Invalid adapter path");
+    let models = report["models"].as_array().ok_or(Error::MissingCatalog)?;
+    if path.chars().any(char::is_control) {
+        return Err(Error::InvalidAdapterPath);
+    }
     let exe = serde_json::to_string(path)?;
     let mut config = format!(
         "[[accounts]]\nname = \"polytoken\"\n\n[[accounts.models]]\nid = \"polytoken/default\"\ncommand = [{exe}]\n"
     );
     let mut names = std::collections::BTreeSet::new();
     for model in models {
-        let name = model["name"].as_str().context("Missing model name")?;
-        ensure!(
-            !name.is_empty() && !name.chars().any(|c| c.is_control() || c.is_whitespace()),
-            "Invalid model name"
-        );
+        let name = model["name"].as_str().ok_or(Error::MissingModelName)?;
+        if name.is_empty() || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(Error::InvalidModelName);
+        }
         if name != "default" {
             names.insert(name);
         }
@@ -103,7 +129,7 @@ struct Child {
     terminal: bool,
     journal_cursor: Option<u64>,
     tools: HashSet<String>,
-    nested: crate::nested::Nested,
+    nested: nested::Nested,
 }
 
 impl Children {
@@ -146,10 +172,10 @@ impl Children {
     pub fn apply_journal(
         &mut self,
         parent: &str,
-        batch: Vec<(String, crate::petal_journal::Read)>,
+        batch: Vec<(String, journal::Read)>,
         display: SubagentDisplay,
     ) -> Vec<Value> {
-        use crate::petal_journal::Read;
+        use journal::Read;
         let mut updates = Vec::new();
         for (id, result) in batch {
             let Some(child) = self.0.get_mut(&id) else {
@@ -237,7 +263,7 @@ impl Children {
                 terminal: false,
                 journal_cursor,
                 tools: HashSet::new(),
-                nested: crate::nested::Nested::default(),
+                nested: nested::Nested::default(),
             }
         })
     }
@@ -568,7 +594,7 @@ mod tests {
 
     #[test]
     fn broken_journal_leaves_mcp_delivery_intact() {
-        use crate::petal_journal::Read;
+        use super::journal::Read;
         let mut children = Children::default();
         let mut card = json!({});
         let delegate = Observation::new(

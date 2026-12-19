@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { transcript, type ToolEntry } from "./protocol";
+import { record, transcript, type EditEntry } from "./protocol";
 import type { DiffFile, DiffLine } from "./diff";
 import type { ChangedFile, ChangesOverview } from "./monitor";
 
@@ -28,29 +28,35 @@ function add(files: Map<string, ChangedFile>, path: string, preview: DiffFile) {
 
 /** Summarises successful edit tools as their results arrive, across page boundaries. */
 export class ToolChanges {
-  private readonly pending = new Map<string, { block: any; cwd?: string; timestamp?: string }>();
+  private readonly pending = new Map<string, { block: Record<string, unknown>; cwd?: string; timestamp?: string }>();
   private readonly files = new Map<string, ChangedFile>();
-  readonly calls: ToolEntry[] = [];
+  readonly calls: EditEntry[] = [];
 
-  accept(item: any, cwd?: string) {
-    if (item?.type === "assistant" && Array.isArray(item.blocks)) {
+  accept(item: unknown, cwd?: string) {
+    if (!record(item)) return;
+    if (item.type === "assistant" && Array.isArray(item.blocks)) {
       for (const block of item.blocks) {
-        if (block?.type === "tool_use" && typeof block.id === "string" &&
-            editTools.has(block.name)) {
-          this.pending.set(block.id, { block, cwd, timestamp: item.emitted_at });
+        if (record(block) && block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string" &&
+            (editTools.has(block.name) || block.name === "shell_exec")) {
+          this.pending.set(block.id, { block, cwd, timestamp: typeof item.emitted_at === "string" ? item.emitted_at : undefined });
         }
       }
     }
-    const results = item?.type === "tool_result" ? (Array.isArray(item.results) ? item.results : [item]) :
-      item?.type === "assistant" && Array.isArray(item.blocks) ? item.blocks.filter((b: any) => b?.type === "tool_result") : [];
+    const results: unknown[] = item.type === "tool_result" ? (Array.isArray(item.results) ? item.results : [item]) :
+      item.type === "assistant" && Array.isArray(item.blocks) ? item.blocks.filter(b => record(b) && b.type === "tool_result") : [];
     for (const result of results) {
-      const id = result?.call_id ?? result?.tool_use_id;
+      if (!record(result)) continue;
+      const id = result.call_id ?? result.tool_use_id;
+      if (typeof id !== "string") continue;
       const pending = this.pending.get(id);
       if (!pending) continue;
       this.pending.delete(id);
       if (result.is_error === true) continue;
       const tool = transcript([{ type: "assistant", blocks: [pending.block], emitted_at: pending.timestamp },
         { type: "tool_result", ...result }])[0];
+      if (tool?.kind === "shell" && tool.editCallId) {
+        this.calls.push({ ...tool, cwd: pending.cwd });
+      }
       if (tool?.kind !== "tool") continue;
       if (tool.editCallId && tool.diff) this.calls.push(tool);
       const previews = tool.diff?.files ?? tool.locations.map(location => ({ path: location.path, lines: [] }));
@@ -88,6 +94,34 @@ async function git(cwd: string, args: string[], maxBuffer = 1024 * 1024): Promis
 function inside(root: string, path: string) {
   const rel = relative(root, path);
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+// Follow only explicit renames inside this checkout. In particular, do not
+// attribute a copy, or a file in a sibling worktree with the same contents.
+export async function previousPath(root: string, path: string): Promise<string | undefined> {
+  if (!inside(root, path)) return;
+  const missing = (source: string) => lstat(source).then(() => false, error => error.code === "ENOENT");
+  try {
+    const rows = await jj(root, "--ignore-working-copy", "diff", "-T",
+      'if(status_char == "R", json(source.path().absolute()) ++ "\\t" ++ json(target.path().absolute()) ++ "\\n")');
+    for (const row of rows.split("\n").filter(Boolean)) {
+      const [from, to] = row.split("\t").map(field => JSON.parse(field));
+      if (to === path && inside(root, from) && await missing(from)) return from;
+    }
+  } catch { /* Not a jj workspace. */ }
+  try {
+    const top = (await git(root, ["rev-parse", "--show-toplevel"])).trimEnd();
+    const options = ["--name-status", "-z", "--no-ext-diff", "--no-textconv", "--find-renames"];
+    for (const args of [["diff", ...options, "--diff-filter=R", "HEAD", "--"],
+      ["log", "-1", "--format=", "--follow", ...options, "--", relative(root, path)]]) {
+      const fields = (await git(root, args)).split("\0");
+      for (let i = 0; i + 2 < fields.length; i += 3) {
+        if (!/^R\d+$/.test(fields[i]) || resolve(top, fields[i + 2]) !== path) continue;
+        const from = resolve(top, fields[i + 1]);
+        if (inside(root, from) && await missing(from)) return from;
+      }
+    }
+  } catch { /* Unversioned files still support editor rename events. */ }
 }
 
 async function linkedWorkspace(projectDir: string, launchDir: string) {

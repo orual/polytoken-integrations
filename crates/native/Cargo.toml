@@ -1,6 +1,6 @@
 [package]
 name = "polytoken-native"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 
@@ -10,13 +10,21 @@ crate-type = ["cdylib"]
 [dependencies]
 eventsource-stream = "0.2"
 futures = "0.3"
-napi = { version = "3", features = ["tokio_rt"] }
+napi = { version = "3", features = ["napi6", "tokio_rt", "serde-json"] }
 napi-derive = "3"
-polytoken-core = { path = "../core" }
+polytoken-core = { path = "../core", features = ["arborium"] }
 polytoken-highlight = { path = "../highlight" }
+reqwest = { version = "0.12", default-features = false }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 tokio = { version = "1", features = ["sync", "rt", "macros"] }
 uuid = "1"
 
 [build-dependencies]
 napi-build = "2"
+
+[dev-dependencies]
+polytoken-core = { path = "../core", features = ["ts-rs"] }
+polytoken-highlight = { path = "../highlight", features = ["ts-rs"] }
+ts-rs.workspace = true

@@ -20,11 +20,11 @@
     ...
   }: let
     forSystems = nixpkgs.lib.genAttrs (builtins.attrNames inputs.petal.packages);
-    manifest = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
+    manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
     package = pkgs:
       pkgs.rustPlatform.buildRustPackage {
-        pname = manifest.name;
-        inherit (manifest) version;
+        pname = manifest.package.name;
+        inherit (manifest.workspace.package) version;
         src = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
@@ -43,7 +43,7 @@
         meta = {
           description = "Connect ACP editors to local Polytoken sessions";
           license = pkgs.lib.licenses.asl20;
-          mainProgram = manifest.name;
+          mainProgram = manifest.package.name;
         };
       };
   in {
@@ -87,7 +87,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       default = pkgs.mkShell {
-        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite];
+        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite nodejs prefetch-npm-deps];
       };
     });
   };

@@ -22,16 +22,29 @@ comments on responses, diffs, plans, and files into one review.
 - [x] Improve initial rendering and scrolling in very long conversations.
 - [x] Withdraw the newest queued message, edit it in the composer, and resubmit it at the end of the queue.
 
+## Markdown rendering (later)
+
+- [ ] Evaluate the existing WASM `pulldown-cmark` renderer and its JavaScript
+  bindings as a separate dependency once it’s updated. Explore replacing
+  Syntect with Arborium there, or using the extension’s lazy highlighter.
+  Compare streaming and replay against `marked` in the webview. Check that
+  saved passage comments still land on the right text, including emoji, and
+  that model output cannot inject HTML or load remote images.
+
 ## Attribution
 
-- [ ] Index saved sessions in the background without opening tabs or starting daemons.
-- [ ] Show the originating prompt and an edit summary in attribution hovers.
-- [ ] Preserve attribution across partial edits and file renames when the
+- [x] Index saved sessions in the background without opening tabs or starting daemons.
+- [x] Show session IDs and edit metadata on the cursor-line annotation.
+- [x] Link to nearby agent context, subagent assignments, and the current plan.
+- [x] Try VS Code’s SCM gutter for inline edit previews and review actions.
+- [x] Load matching diff previews from saved sessions without starting a daemon.
+- [x] Preserve attribution across partial edits and file renames when the
   match is unambiguous.
-- [ ] Jump between agent-authored edits and filter them by conversation or agent.
-- [ ] Let users inspect, rebuild, and clear the local index.
-- [ ] Investigate attribution for changes made outside structured file tools
-  if Polytoken can identify their origin.
+- [x] Jump between agent-authored edits and filter them by conversation or agent.
+- [x] Let users inspect, rebuild, and clear the local index.
+- [x] Infer exact lines from successful literal shell writes, inline patches,
+  and Nix lockfile updates in saved and open sessions. Label inferred matches
+  and link to the command. General shell tracking needs daemon write records.
 
 ## Multi-agent activity and worktrees
 
@@ -47,14 +60,13 @@ the IDE.
 
 ## Testing and distribution
 
-- [ ] Automate Chromium webview tests for scrolling, drafting, and review interactions.
+- [x] Automate Chromium webview tests for scrolling, drafting, and review interactions.
 - [x] Exercise VS Code Tunnels and WSL on real workspace hosts.
 - [ ] Exercise Remote SSH and dev containers on real workspace hosts.
-- [ ] Recover the native `@polytoken` Chat participant after a stream disconnect.
 - [ ] Automate compatibility checks against Polytoken’s `main` in a private
   environment. Prefer upstream push events and coalesce queued builds.
   Until then, use the [local compatibility runner](DEVELOPMENT.md#cli-compatibility).
-- [ ] Add Marketplace screenshots and a short demonstration GIF.
+- [x] Add Marketplace screenshots and a short demonstration GIF.
 - [ ] Publish the existing release VSIXs to Open VSX once publisher setup is complete.
 - [ ] Switch the comment plugin to signed releases when upstream verification supports them.
 
@@ -88,6 +100,8 @@ divergence, permissions, and attribution when the editor and agent see
 different contents. A matching relative filename alone isn't sufficient.
 
 ### Native Chat handoff
+
+Defer further `@polytoken` work, including stream recovery, until native session integration is available.
 
 Revisit adding Polytoken to VS Code Chat's **Continue In** picker when
 Marketplace extensions can register a session provider on the stable API.

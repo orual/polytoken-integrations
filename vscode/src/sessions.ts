@@ -5,24 +5,25 @@ import { isAbsolute } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { Session, SessionInfo } from "../native";
-import { searchSessions } from "./sessionSearch";
+import type { SessionId } from "./identity";
+import { record } from "./protocol";
+import { searchSessions } from "./sessions/search";
 
-export const native: typeof import("../native") = require("../native/polytoken.node");
+import { native } from "./addon";
+export { native };
 
-export async function resumeSession(projectPath: string, sessionId: string, signal?: AbortSignal) {
-  try {
-    return await native.attachSession(projectPath, sessionId);
-  } catch (error) {
-    // The CLI refuses to launch during its five-second shutdown guard.
-    if (!(error instanceof Error && error.message.endsWith("(retry_hint=recent_daemon_exit)"))) throw error;
-    await wait(5000, undefined, { signal });
-    return native.attachSession(projectPath, sessionId);
-  }
+export async function resumeSession(projectPath: string, sessionId: SessionId, signal?: AbortSignal): Promise<Session> {
+  const result = await native.attachSession(projectPath, sessionId);
+  if (!("retryAfterMs" in result)) return result;
+  await wait(result.retryAfterMs, undefined, { signal });
+  const retry = await native.attachSession(projectPath, sessionId);
+  if ("retryAfterMs" in retry) throw new Error("Daemon is still shutting down. Try again shortly.");
+  return retry;
 }
 
 export interface SessionRef {
   projectPath: string;
-  sessionId: string;
+  sessionId: SessionId;
 }
 
 export function workspace(projectPath: string): vscode.WorkspaceFolder {
@@ -41,8 +42,16 @@ export async function openTui(ref: SessionRef) {
   // The live registry reports TUI attachments; `sessions --all` omits them.
   const cli = await native.cliPath() ?? "polytoken";
   const { stdout } = await promisify(execFile)(cli, ["sessions", "--format", "json"]);
-  const live: { session_id: string; attachment_state: string }[] = JSON.parse(stdout);
-  if (live.some(row => row.session_id === ref.sessionId && row.attachment_state === "attached")) {
+  const live: unknown = JSON.parse(stdout);
+  if (!Array.isArray(live)) throw new Error("Invalid Polytoken session list");
+  const attached = live.some((row: unknown, index) => {
+    if (!record(row) || typeof row.session_id !== "string") {
+      console.warn(`Polytoken: unreadable live session at index ${index}`);
+      return false;
+    }
+    return row.session_id === ref.sessionId && row.attachment_state === "attached";
+  });
+  if (attached) {
     void vscode.window.showWarningMessage("A TUI is already attached to this session. Detach it in the other terminal, then try again.");
     return;
   }
@@ -59,9 +68,9 @@ export type Entry = SessionRef & vscode.QuickPickItem & { live: boolean; starred
 type Edit = "star" | "unstar" | "rename";
 
 export class Sessions {
-  private readonly recent = new Map<string, string>();
-  private readonly approved = new Map<string, string>();
-  private readonly editing = new Set<string>();
+  private readonly recent = new Map<string, SessionId>();
+  private readonly approved = new Map<SessionId, string>();
+  private readonly editing = new Set<SessionId>();
   private all = false;
 
   get showAll() { return this.all; }
@@ -100,28 +109,29 @@ export class Sessions {
       });
       if (destination) rows.sort((a, b) => rank(b) - rank(a));
       const scope = { label: all ? "$(folder) Show workspace sessions only" : "$(globe) Show all sessions on this host", alwaysShow: true };
-      const create = { label: "$(add) New Polytoken session", sessionId: "", projectPath: "" };
+      const create = { label: "$(add) New Polytoken session", create: true };
       const selected = await vscode.window.showQuickPick([...rows, ...(destination ? [create] : []), scope], {
         title: `Polytoken · ${all ? "All sessions on this host" : "Workspace sessions"}`,
         matchOnDescription: true,
         placeHolder: `${prompt} · Type “show” to change scope`,
       });
       if (!selected) return;
+      if ("create" in selected) {
+        const folder = projectPath ? workspace(projectPath) : await chooseProject();
+        if (!folder) return;
+        const session = await native.createSession(folder.uri.fsPath);
+        const sessionId = session.id;
+        session.detach();
+        this.refresh();
+        return { projectPath: folder.uri.fsPath, sessionId };
+      }
       if ("sessionId" in selected) return { sessionId: selected.sessionId, projectPath: selected.projectPath };
       all = !all;
     }
   }
 
-  async destination(projectPath?: string): Promise<SessionRef | undefined> {
-    const selected = await this.picker("destination", projectPath);
-    if (!selected || selected.sessionId) return selected;
-    const folder = projectPath ? workspace(projectPath) : await chooseProject();
-    if (!folder) return;
-    const session = await native.createSession(folder.uri.fsPath);
-    const sessionId = session.id;
-    session.detach();
-    this.refresh();
-    return { projectPath: folder.uri.fsPath, sessionId };
+  destination(projectPath?: string) {
+    return this.picker("destination", projectPath);
   }
 
   async search() {
@@ -204,7 +214,7 @@ export class Sessions {
         if (answer !== "Resume") return;
       }
       const session = row.isLive ? await native.reconnectSession(row.projectPath, row.id)
-        : await native.attachSession(row.projectPath, row.id);
+        : await resumeSession(row.projectPath, row.id);
       try {
         await session.command(action === "rename" ? "title" : "star-session", title.trim());
       } finally {
@@ -272,13 +282,32 @@ export class Sessions {
   }
 }
 
-export async function* events(session: Session) {
+interface DaemonEvent extends Record<string, unknown> {
+  type: string;
+  subagent_handle?: string | null;
+}
+
+function isEvent(value: unknown): value is DaemonEvent {
+  return record(value) && typeof value.type === "string" &&
+    (value.subagent_handle == null || typeof value.subagent_handle === "string");
+}
+
+export async function* events(session: Session, onUnreadable?: () => void) {
+  let warned = false;
   while (true) {
-    const data = await session.nextEvent();
-    if (!data) break;
-    const envelope = JSON.parse(data);
-    if (envelope.session_id !== session.id || envelope.event?.type === "stream_discontinuity") break;
-    yield envelope.event;
+    const envelope = await session.nextEvent();
+    if (!envelope) break;
+    const event = envelope.event;
+    if (record(event) && event.type === "stream_discontinuity") break;
+    if (!isEvent(event)) {
+      if (!warned) {
+        console.warn("Polytoken: unreadable daemon event; continuing the stream.");
+        onUnreadable?.();
+        warned = true;
+      }
+      continue;
+    }
+    yield event;
   }
   throw new Error("Lost the Polytoken event stream. Reopen the session to reconnect.");
 }

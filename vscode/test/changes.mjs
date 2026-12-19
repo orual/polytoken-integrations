@@ -1,12 +1,56 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ActivityMonitor, ChildHistory } from '../dist/activity.js';
-import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots } from '../dist/changes.js';
+import { ActivityMonitor, ChildHistory, projectJobs } from '../dist/activity.js';
+import { diffTotals, workspaceChanges, sessionRoot, fileDecorations, linkedRoots, previousPath, ToolChanges } from '../dist/changes.js';
 import { changeSummary, groupChanges } from '../dist/monitor.js';
+import { transcript } from '../dist/protocol.js';
+
+test('job projection preserves usable fields and represents unrenderable rows without actions', () => {
+  let warnings = 0;
+  const jobs = projectJobs([
+    { kind: 'shell', handle: 'good', command_line: 'compile', status: { status: 'completed', exit_code: 0 },
+      ended_at: 'not a date', current_tool: { tool_name: 12, brief: 'private' }, model: 'model' },
+    { kind: 'shell', handle: 'bad', command_line: 'test', status: null },
+    { kind: 'future', handle: 'future', status: { status: 'running' } },
+    null,
+  ], [], () => warnings++);
+  assert.equal(jobs[0].title, 'compile');
+  assert.equal(jobs[0].model, 'model');
+  assert.equal(jobs[0].status, 'completed');
+  assert.equal(jobs[0].endedAt, undefined);
+  assert.equal(jobs[0].currentTool, undefined);
+  assert.deepEqual(jobs.slice(1).map(job => [job.title, job.unavailable]), [
+    ['test', true], ['future', true], ['Unavailable job', true],
+  ]);
+  assert.equal(new Set(jobs.map(job => job.handle)).size, 4);
+  assert.ok(warnings > 0);
+});
+
+test('activity warns once without payload data and never inspects an unavailable row', async t => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+  let update = Promise.withResolvers();
+  let outputReads = 0;
+  const monitor = new ActivityMonitor({
+    jobs: async () => [{ handle: 'private-id', kind: 'shell', command_line: 'private-command', status: null }],
+    jobOutput: async () => { outputReads++; return ''; },
+  }, activity => update.resolve(activity), error => update.reject(error));
+  t.after(() => monitor.dispose());
+  monitor.show(true);
+  const first = await update.promise;
+  assert.equal(first.jobs[0].unavailable, true);
+  monitor.select(first.jobs[0].handle);
+  update = Promise.withResolvers();
+  monitor.refresh();
+  await update.promise;
+  assert.equal(outputReads, 0);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(JSON.stringify(warnings), /private-id|private-command/);
+});
 
 test('failed jobs keep a stable finish time across refreshes even without a daemon timestamp', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
@@ -16,7 +60,7 @@ test('failed jobs keep a stable finish time across refreshes even without a daem
     { kind: 'shell', handle: 'active', status: { status: 'running' }, ended_at: new Date(5000).toISOString() },
   ];
   let update = Promise.withResolvers();
-  const monitor = new ActivityMonitor({ jobs: async () => JSON.stringify(rows) },
+  const monitor = new ActivityMonitor({ jobs: async () => rows },
     activity => update.resolve(activity.jobs), error => update.reject(error));
   t.after(() => monitor.dispose());
   monitor.show(true);
@@ -60,8 +104,23 @@ test('a shared path has one row with both previews; other working tree paths sta
   assert.deepEqual(groupChanges({ tool: { files: [] }, workspace }).other, [current, other]);
 });
 
+test('edit summaries ignore malformed history and still match valid embedded results', () => {
+  const changes = new ToolChanges();
+  for (const item of [null, 1, { type: 'assistant', blocks: [null, { type: 'tool_use', id: 'bad', name: null },
+    { type: 'tool_use', id: 'write', name: 'file_write', input: { path: 'a', content: 'hello' } }] },
+    { type: 'tool_result', results: [null, { call_id: 1 }, { tool_use_id: 'write', content: 'ok' }] }]) {
+    changes.accept(item, '/project');
+  }
+  assert.deepEqual(changes.snapshot().files.map(file => file.path), ['/project/a']);
+});
+
 test('edit summaries retain successful tools across history pages and bounded transcript', async () => {
   const items = [
+    { type: 'state_update', delta: { type: 'pushd', path: '/project/nested' } },
+    { type: 'assistant', blocks: [{ type: 'tool_use', id: 'shell', name: 'shell_exec',
+      input: { command: "echo 'added' >> a" } }] },
+    { type: 'tool_result', call_id: 'shell', content: 'exit_code=0\nstdout:\n\nstderr:\n' },
+    { type: 'state_update', delta: { type: 'popd' } },
     { type: 'assistant', blocks: [{ type: 'tool_use', id: 'edit', name: 'file_edit_search_replace',
       input: { path: 'src/a', old_string: 'old', new_string: 'new' } }] },
     ...Array.from({ length: 300 }, () => ({ type: 'user', content: 'padding' })),
@@ -72,8 +131,9 @@ test('edit summaries retain successful tools across history pages and bounded tr
     { type: 'tool_result', call_id: 'delete', content: 'deleted' },
   ];
   const history = new ChildHistory();
-  const source = { subagentHistory: async (_, offset, limit) => JSON.stringify(items.slice(offset, offset + limit)) };
+  const source = { subagentHistory: async (_, offset, limit) => items.slice(offset, offset + limit) };
   const messages = await history.read(source, 'worker', '/project');
+  assert.equal(history.editCalls.find(call => call.editCallId === 'shell').cwd, '/project/nested');
   assert.equal(messages.some(item => item.id === 'edit'), false);
   assert.deepEqual(history.changes.tool.files.map(file => [file.path, file.added, file.removed]),
     [['/project/src/a', 1, 1], ['/project/deleted', 0, 0]]);
@@ -86,7 +146,7 @@ test('edit summaries retain successful tools across history pages and bounded tr
   const reads = [];
   const summary = Promise.withResolvers();
   const monitor = new ActivityMonitor({
-    jobs: async () => JSON.stringify(rows),
+    jobs: async () => rows,
     subagentHistory: (handle, offset, limit) => {
       reads.push([handle, offset]);
       return source.subagentHistory(handle, offset, limit);
@@ -107,6 +167,42 @@ test('edit summaries retain successful tools across history pages and bounded tr
   }
 });
 
+test('child transcript caches unchanged reads and preserves published messages across tail updates', async () => {
+  const items = Array.from({ length: 257 }, (_, i) => ({ type: 'user', content: `message ${i}` }));
+  const source = { subagentHistory: async (_, offset, limit) => items.slice(offset, offset + limit) };
+  const history = new ChildHistory();
+  const first = await history.read(source, 'worker');
+  const snapshot = structuredClone(first);
+  assert.deepEqual(first, transcript(items.slice(-256)));
+  assert.strictEqual(await history.read(source, 'worker'), first);
+
+  items.push({ type: 'user', content: 'new message' });
+  const next = await history.read(source, 'worker');
+  assert.notStrictEqual(next, first);
+  assert.deepEqual(next, transcript(items.slice(-256)));
+  assert.deepEqual(first, snapshot);
+});
+
+test('watched workers precede background workers and completed background work is limited per pass', async t => {
+  const handles = ['watch-running', 'background-running', 'watch-done', 'done-1', 'done-2', 'done-3', 'done-4', 'done-5'];
+  const rows = handles.map(handle => ({ kind: 'subagent', handle, subagent_handle: handle,
+    status: { status: handle.endsWith('running') ? 'running' : 'completed' } }));
+  const jobs = Promise.withResolvers();
+  const published = Promise.withResolvers();
+  const reads = [];
+  const monitor = new ActivityMonitor({
+    jobs: () => jobs.promise,
+    subagentHistory: async handle => { reads.push(handle); return []; },
+  }, published.resolve, published.reject, undefined, () => {});
+  t.after(() => monitor.dispose());
+  monitor.refresh(handles.map(handle => ({ type: 'subagent_spawn', handle })));
+  monitor.visibleJobs(['watch-running', 'watch-done']);
+  monitor.show(true);
+  jobs.resolve(rows);
+  await published.promise;
+  assert.deepEqual(reads, ['watch-running', 'watch-done', 'background-running', 'done-1', 'done-2', 'done-3', 'done-4']);
+});
+
 test('attribution reaches an archived worker edit outside the transcript tail', { timeout: 5000 }, async () => {
   const handle = 'worker:older';
   const items = [
@@ -119,8 +215,8 @@ test('attribution reaches an archived worker edit outside the transcript tail', 
   ];
   const jump = Promise.withResolvers();
   const monitor = new ActivityMonitor({
-    jobs: async () => '[]',
-    subagentHistory: async (_, offset, limit) => JSON.stringify(items.slice(offset, offset + limit)),
+    jobs: async () => [],
+    subagentHistory: async (_, offset, limit) => items.slice(offset, offset + limit),
   }, activity => { if (activity.revealEdit) jump.resolve(activity); }, jump.reject);
   try {
     monitor.refresh([{ type: 'subagent_spawn_v2', handle, launch: { cwd: '/linked' } }]);
@@ -158,6 +254,28 @@ test('colocated jj workspace is discovered as a linked git worktree', async t =>
   assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 0, removed: 0 });
   await writeFile(path.join(linked, 'new'), 'replacement\n');
   assert.deepEqual(await diffTotals(project, linked, 'jj'), { added: 1, removed: 2 });
+  await writeFile(path.join(linked, 'new'), 'untracked\nunsnapshotted\n');
+  await rename(path.join(linked, 'new'), path.join(linked, 'renamed'));
+  jj('status');
+  assert.equal(await previousPath(linked, path.join(linked, 'renamed')), path.join(linked, 'new'));
+});
+
+test('attribution follows Git renames but not copies or a reused source path', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'polytoken-rename-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args]);
+  git('init', '-q');
+  const old = path.join(root, 'old file');
+  const moved = path.join(root, 'new file');
+  await writeFile(old, 'unique line\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  git('mv', old, moved);
+  assert.equal(await previousPath(root, moved), old);
+  git('commit', '-qm', 'rename');
+  assert.equal(await previousPath(root, moved), old);
+  await writeFile(old, 'unique line\n');
+  assert.equal(await previousPath(root, moved), undefined);
 });
 
 test('non-colocated jj counts live files and committed work since divergence, excluding later trunk edits', async t => {

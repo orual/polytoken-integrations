@@ -9,10 +9,11 @@ import { participant } from "./chat";
 import { setupCommand } from "./setup";
 import { Conversation } from "./conversation";
 import type { Session } from "../native";
+import type { SessionId } from "./identity";
 import { WorkspaceFocus } from "./focus";
 import { Plans } from "./documents";
 import { ReviewQueue } from "./review";
-import { SessionTree } from "./sessionTree";
+import { SessionTree } from "./sessions/tree";
 import { excerpt, formatExcerpt } from "./selection";
 
 let pendingReview: ReviewQueue | undefined;
@@ -39,12 +40,15 @@ export async function activate(context: vscode.ExtensionContext) {
   }
   const tree = new SessionTree(sessions, review);
   const focus = new WorkspaceFocus(() => tree.visible);
-  const attribution = new Attribution(context.globalStorageUri.fsPath, open);
+  const attribution = new Attribution(context.globalStorageUri.fsPath, open,
+    (document, range, target) => plans.annotate({ document, range, target }),
+    id => panels.get(id)?.conversation);
+  attribution.watchHistory(sessions);
   const viewType = "polytoken.session";
   const storage = join((context.storageUri ?? context.globalStorageUri).fsPath, "drafts");
   let shuttingDown = false;
 
-  function display(projectPath: string, session: Session | string, restored?: vscode.WebviewPanel, savedDraft?: Draft) {
+  function display(projectPath: string, session: Session | SessionId, restored?: vscode.WebviewPanel, savedDraft?: Draft) {
     const sessionId = typeof session === "string" ? session : session.id;
     const existing = panels.get(sessionId);
     if (existing) {
@@ -70,6 +74,7 @@ export async function activate(context: vscode.ExtensionContext) {
     panel.onDidChangeViewState(trackFocus);
     panel.onDidDispose(() => {
       panels.delete(sessionId);
+      attribution.forget(projectPath, sessionId);
       if (![...panels.values()].some(other => other.panel.active)) focus.clear();
       conversation.dispose();
       if (!shuttingDown) {
@@ -246,7 +251,7 @@ export async function activate(context: vscode.ExtensionContext) {
             throw new Error("Select the session in the Polytoken sidebar.");
           }
           const key = "recoveryKey" in state && typeof state.recoveryKey === "string" ? state.recoveryKey : undefined;
-          await open({ projectPath: state.projectPath, sessionId: state.sessionId }, panel, key);
+          await open({ projectPath: state.projectPath, sessionId: state.sessionId as SessionId }, panel, key);
         } catch (error) {
           panel.dispose();
           void vscode.window.showErrorMessage(`Polytoken: ${error}`);

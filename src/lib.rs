@@ -1,41 +1,40 @@
 mod activity;
-mod agy;
 mod compaction;
 mod config;
 mod daemon;
-use polytoken_core::decisions;
-mod edits;
+use polytoken_core::{PromptId, decisions};
 mod history;
-mod inspect_commands;
 mod lifecycle;
 mod mcp;
-mod nested;
 mod permissions;
 mod petal;
-mod petal_journal;
 mod plans;
 mod presentation;
 mod project_memory;
 use polytoken_core::questions;
 mod retries;
-mod settings_commands;
 mod slash;
 mod snapshot;
 mod tools;
 mod wrapper;
 
-pub use wrapper::run as run_petal;
+pub use wrapper::{Error as PetalError, run as run_petal};
+pub use {
+    config::Error as ConfigError, daemon::Error as LaunchError, history::Error as HistoryError,
+    mcp::Error as McpError, permissions::Error as PermissionError,
+    petal::Error as PetalConfigError, project_memory::Error as ProjectMemoryError,
+};
 
 use agent_client_protocol::{
     Agent, Client, Error, Stdio,
     schema::ProtocolVersion,
     v1::{ConnectionTo, schema as acp},
 };
-use anyhow::{Context, Result, bail, ensure};
 use daemon::{Daemon, Launch};
 use eventsource_stream::Eventsource;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
+use slash::{inspect, settings};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -46,12 +45,94 @@ use tokio::{
     task::JoinSet,
 };
 
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AdapterError {
+    #[error(transparent)]
+    Protocol(#[from] Error),
+    #[error(transparent)]
+    Core(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Launch(#[from] LaunchError),
+    #[error(transparent)]
+    History(#[from] HistoryError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Permission(#[from] PermissionError),
+    #[error(transparent)]
+    Decision(#[from] decisions::Error),
+    #[error(transparent)]
+    Question(#[from] questions::Error),
+    #[error(transparent)]
+    Mcp(#[from] McpError),
+    #[error(transparent)]
+    Petal(#[from] PetalConfigError),
+    #[error("Cannot resolve project root: {0}")]
+    ProjectRoot(#[from] std::io::Error),
+    #[error("Expected an inline PNG, JPEG, GIF or WebP image")]
+    InvalidImage,
+    #[error("Unsupported prompt content")]
+    UnsupportedContent,
+    #[error("Empty prompt")]
+    EmptyPrompt,
+    #[error("Editor does not support forms")]
+    FormsUnavailable,
+    #[error("Unsupported form")]
+    UnsupportedForm,
+    #[error("Wrong daemon session")]
+    SessionMismatch,
+    #[error("Another client started a turn; prompt queued. Check Polytoken before retrying.")]
+    PromptQueued,
+    #[error("Missing prompt ID")]
+    MissingPromptId,
+    #[error("Missing queued operation")]
+    MissingOperation,
+    #[error("Missing command responder")]
+    MissingCommandResponder,
+    #[error("Missing prompt responder")]
+    MissingPromptResponder,
+    #[error("Disconnected; check the TUI before retrying")]
+    Disconnected,
+    #[error("Daemon event stream failed: {0}")]
+    Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
+    #[error("Wrong session stream")]
+    WrongStream,
+    #[error("Missing event type")]
+    MissingEventType,
+    #[error("Lost daemon events; check the TUI")]
+    Discontinuity,
+    #[error("Invalid text delta")]
+    InvalidTextDelta,
+    #[error("Missing question ID")]
+    MissingQuestionId,
+    #[error("Invalid question ID")]
+    InvalidQuestionId,
+    #[error("Initialize before opening a session")]
+    NotInitialized,
+    #[error("Project root must be absolute")]
+    RelativeProjectRoot,
+    #[error("Session belongs to another project")]
+    ProjectMismatch,
+    #[error("Failed to load selectors for {id}: {source}")]
+    Selectors {
+        id: String,
+        #[source]
+        source: ConfigError,
+    },
+    #[error("Session already attached")]
+    AlreadyAttached,
+}
+
+type Result<T, E = AdapterError> = std::result::Result<T, E>;
 type Reply = agent_client_protocol::v1::Responder<acp::PromptResponse>;
 
 const QUEUE_LIMIT: usize = 8;
 
 struct Turn {
-    id: String,
+    id: PromptId,
     reply: Box<Reply>,
 }
 
@@ -114,22 +195,21 @@ fn prompt_body(blocks: Vec<acp::ContentBlock>) -> Result<Value> {
             acp::ContentBlock::Text(part) => text.push_str(&part.text),
             acp::ContentBlock::ResourceLink(link) => text.push_str(&link.uri),
             acp::ContentBlock::Image(image) => {
-                ensure!(
-                    matches!(
-                        image.mime_type.as_str(),
-                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                    ) && !image.data.is_empty(),
-                    "Expected an inline PNG, JPEG, GIF or WebP image"
-                );
+                if !matches!(
+                    image.mime_type.as_str(),
+                    "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                ) || image.data.is_empty()
+                {
+                    return Err(AdapterError::InvalidImage);
+                }
                 images.push(json!({"media_type":image.mime_type, "data":image.data}));
             }
-            _ => bail!("Unsupported prompt content"),
+            _ => return Err(AdapterError::UnsupportedContent),
         }
     }
-    ensure!(
-        !text.trim().is_empty() || !images.is_empty(),
-        "Empty prompt"
-    );
+    if text.trim().is_empty() && images.is_empty() {
+        return Err(AdapterError::EmptyPrompt);
+    }
     Ok(json!({"content":text, "images":images}))
 }
 
@@ -145,7 +225,7 @@ struct Session<'a> {
 fn send_activity(
     client: &ConnectionTo<Client>,
     notification: acp::SessionNotification,
-) -> Result<()> {
+) -> Result<(), Error> {
     let child_title = match &notification.update {
         acp::SessionUpdate::SubagentUpdate(child) => match &child.title {
             agent_client_protocol::schema::MaybeUndefined::Value(title) => {
@@ -177,9 +257,11 @@ async fn ask(
     ) {
         let request = permissions::request(&session, &event)?;
         let response = client.send_request(request).block_task().await?;
-        return permissions::answer(&event, response);
+        return Ok(permissions::answer(&event, response)?);
     }
-    ensure!(forms, "Editor does not support forms");
+    if !forms {
+        return Err(AdapterError::FormsUnavailable);
+    }
     let decision = matches!(
         event["interrogative_type"].as_str(),
         Some("goal_proposal" | "plan_handoff")
@@ -189,13 +271,13 @@ async fn ask(
     } else {
         questions::form(&session, &event)
     }
-    .context("Unsupported form")?;
+    .ok_or(AdapterError::UnsupportedForm)?;
     let request = serde_json::from_value::<acp::CreateElicitationRequest>(params)?;
     let response = serde_json::to_value(client.send_request(request).block_task().await?)?;
     if decision {
-        decisions::answer(&event, &response)
+        Ok(decisions::answer(&event, &response)?)
     } else {
-        questions::answer(&event, &response)
+        Ok(questions::answer(&event, &response)?)
     }
 }
 
@@ -328,25 +410,28 @@ impl Session<'_> {
         ))
     }
 
-    async fn submit(&self, body: Value, snapshot: Value) -> Result<String> {
+    async fn submit(&self, body: Value, snapshot: Value) -> Result<PromptId> {
         let accepted = self.daemon.prompt(body, snapshot).await?;
-        ensure!(accepted["session_id"] == self.id, "Wrong daemon session");
-        ensure!(
-            accepted["queued_item"].is_null(),
-            "Another client started a turn; prompt queued. Check Polytoken before retrying."
-        );
-        Ok(accepted["prompt_id"]
-            .as_str()
-            .context("Missing prompt ID")?
-            .to_owned())
+        if accepted["session_id"] != self.id {
+            return Err(AdapterError::SessionMismatch);
+        }
+        if !accepted["queued_item"].is_null() {
+            return Err(AdapterError::PromptQueued);
+        }
+        Ok(PromptId(
+            accepted["prompt_id"]
+                .as_str()
+                .ok_or(AdapterError::MissingPromptId)?
+                .to_owned(),
+        ))
     }
 
     async fn dispatch(
         &self,
         queue: &mut VecDeque<Queued>,
-        snapshot: Result<Value>,
+        snapshot: polytoken_core::Result<Value>,
     ) -> Result<Option<Turn>> {
-        let item = queue.pop_front().context("Missing queued operation")?;
+        let item = queue.pop_front().ok_or(AdapterError::MissingOperation)?;
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -376,7 +461,7 @@ impl Session<'_> {
                 return Ok(None);
             }
             Queued::Switch(call, reply) => {
-                match settings_commands::run(self.daemon, call.name, &call.args).await {
+                match settings::run(self.daemon, call.name, &call.args).await {
                     Ok(text) => {
                         self.message(&text)?;
                         reply.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
@@ -420,7 +505,7 @@ impl Session<'_> {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(300));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh_state(&mut activity, &mut display).await?;
-        let mut cancelling: Option<String> = None;
+        let mut cancelling: Option<PromptId> = None;
         let mut forms = JoinSet::new();
         // Keep processing the daemon stream while a command waits for a form.
         let mut local = FuturesUnordered::new();
@@ -448,7 +533,7 @@ impl Session<'_> {
                     let pending = activity.petal.pending();
                     let root = self.daemon.root.clone();
                     let parent = self.id.to_owned();
-                    journal.spawn_blocking(move || petal_journal::poll(&root, petal_journal::Parent::Native(&parent), pending));
+                    journal.spawn_blocking(move || petal::journal::poll(&root, petal::journal::Parent::Native(&parent), pending));
                     continue;
                 }
                 Some(result) = journal.join_next(), if !journal.is_empty() => {
@@ -495,7 +580,7 @@ impl Session<'_> {
                                 queued.cancel()?;
                             }
                             if cancelling.is_none() && (turn.is_some() || !local_only) {
-                                match self.daemon.cancel(turn.as_ref().map(|t|t.id.as_str())).await {
+                                match self.daemon.cancel(turn.as_ref().map(|t| &t.id)).await {
                                     Ok(Some(id)) => {
                                         forms.abort_all();
                                         pending.clear();
@@ -511,11 +596,11 @@ impl Session<'_> {
                     continue;
                 }
                 Some((call,result)) = local.next(), if !local.is_empty() => {
-                    let responder = local_reply.take().context("Missing command responder")?;
+                    let responder = local_reply.take().ok_or(AdapterError::MissingCommandResponder)?;
                     let outcome = result.unwrap_or_else(|err| slash::Outcome::Message(format!("{}: {err:#}",call.name)));
                     match outcome {
                         slash::Outcome::Subagents(jobs) => {
-                            let update = inspect_commands::subagents(self.id, activity.handles(self.id), &jobs, self.capabilities.subagents.is_some(), &activity.petal);
+                            let update = inspect::subagents(self.id, activity.handles(self.id), &jobs, self.capabilities.subagents.is_some(), &activity.petal);
                             self.notify(serde_json::from_value(update)?)?;
                             responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))?;
                         }
@@ -572,16 +657,19 @@ impl Session<'_> {
                     }
                     continue;
                 }
-                frame = stream.next() => frame.context("Disconnected; check the TUI before retrying")??,
+                frame = stream.next() => frame.ok_or(AdapterError::Disconnected)??,
             };
             let envelope: Value = serde_json::from_str(&frame.data)?;
-            ensure!(envelope["session_id"] == self.id, "Wrong session stream");
+            if envelope["session_id"] != self.id {
+                return Err(AdapterError::WrongStream);
+            }
             let event = &envelope["event"];
-            let kind = event["type"].as_str().context("Missing event type")?;
-            ensure!(
-                kind != "stream_discontinuity",
-                "Lost daemon events; check the TUI"
-            );
+            let kind = event["type"]
+                .as_str()
+                .ok_or(AdapterError::MissingEventType)?;
+            if kind == "stream_discontinuity" {
+                return Err(AdapterError::Discontinuity);
+            }
             let child = !event["subagent_handle"].is_null();
             if !child
                 && matches!(
@@ -630,7 +718,7 @@ impl Session<'_> {
             // A notification can wake the parent with a new prompt ID after the
             // editor's turn ends. Visibility is session-wide; only the matching
             // turn can resolve the editor's outstanding request.
-            let current = turn.as_ref().is_some_and(|t| event["prompt_id"] == t.id);
+            let current = turn.as_ref().is_some_and(|t| event["prompt_id"] == t.id.0);
             activity.display = *self.daemon.display.borrow();
             for update in activity.updates(self.id, self.capabilities.subagents.is_some(), event) {
                 send_activity(&self.client, serde_json::from_value(update)?)?;
@@ -674,7 +762,7 @@ impl Session<'_> {
                     self.message(
                         event["delta"]["text"]
                             .as_str()
-                            .context("Invalid text delta")?,
+                            .ok_or(AdapterError::InvalidTextDelta)?,
                     )?;
                 }
                 "interrogative_withdrawn" => {
@@ -697,11 +785,10 @@ impl Session<'_> {
                     }
                     let id = event["interrogative_id"]
                         .as_str()
-                        .context("Missing question ID")?;
-                    ensure!(
-                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
-                        "Invalid question ID"
-                    );
+                        .ok_or(AdapterError::MissingQuestionId)?;
+                    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                        return Err(AdapterError::InvalidQuestionId);
+                    }
                     let supports_forms = self
                         .capabilities
                         .elicitation
@@ -723,7 +810,7 @@ impl Session<'_> {
                     next_attempt = tokio::time::Instant::now();
                     let cancelled = cancelling
                         .as_ref()
-                        .is_some_and(|id| event["prompt_id"] == *id);
+                        .is_some_and(|id| event["prompt_id"] == id.0);
                     if cancelled {
                         cancelling = None;
                     }
@@ -739,7 +826,7 @@ impl Session<'_> {
                                 .data("Turn failed; inspect the Polytoken TUI")),
                         };
                     turn.take()
-                        .context("Missing prompt responder")?
+                        .ok_or(AdapterError::MissingPromptResponder)?
                         .reply
                         .respond_with_result(result.map(acp::PromptResponse::new))?;
                 }
@@ -749,8 +836,8 @@ impl Session<'_> {
     }
 }
 
-fn error(err: anyhow::Error) -> Error {
-    Error::internal_error().data(format!("{err:#}"))
+fn error(err: impl std::fmt::Display) -> Error {
+    Error::internal_error().data(err.to_string())
 }
 
 struct Attachment {
@@ -782,8 +869,10 @@ impl Bridge {
         let caps = self
             .capabilities
             .get()
-            .context("Initialize before opening a session")?;
-        ensure!(cwd.is_absolute(), "Project root must be absolute");
+            .ok_or(AdapterError::NotInitialized)?;
+        if !cwd.is_absolute() {
+            return Err(AdapterError::RelativeProjectRoot);
+        }
         let root = cwd.canonicalize()?;
         let requested = match mode {
             Open::New => None,
@@ -795,7 +884,9 @@ impl Bridge {
                 sessions.get(id).map(|s| (s.root.clone(), s.daemon.clone()))
             };
             if let Some((path, daemon)) = existing {
-                ensure!(root == path, "Session belongs to another project");
+                if root != path {
+                    return Err(AdapterError::ProjectMismatch);
+                }
                 if matches!(mode, Open::Load(_)) {
                     history::replay(&daemon, id, &client, caps).await?;
                 }
@@ -805,7 +896,10 @@ impl Bridge {
         let (id, daemon, events) = self.launch.connect(cwd, requested, servers).await?;
         let options = config::options(&daemon)
             .await
-            .with_context(|| format!("Failed to load selectors for {id}"))?;
+            .map_err(|source| AdapterError::Selectors {
+                id: id.clone(),
+                source,
+            })?;
         let children = if matches!(mode, Open::Load(_)) {
             history::replay(&daemon, &id, &client, caps).await?
         } else {
@@ -815,7 +909,9 @@ impl Bridge {
         let daemon = Arc::new(daemon);
         {
             let mut sessions = self.sessions.lock().await;
-            ensure!(!sessions.contains_key(&id), "Session already attached");
+            if sessions.contains_key(&id) {
+                return Err(AdapterError::AlreadyAttached);
+            }
             sessions.insert(
                 id.clone(),
                 Attachment {
@@ -856,10 +952,10 @@ impl Bridge {
 
 pub async fn run_adapter() -> Result<()> {
     if std::env::args().skip(1).eq(["--print-petal-config"]) {
-        return petal::print_config().await;
+        return Ok(petal::print_config().await?);
     }
     if std::env::args().nth(1).as_deref() == Some("--mcp-bridge") {
-        return mcp::run(std::env::args().skip(2).collect()).await;
+        return Ok(mcp::run(std::env::args().skip(2).collect()).await?);
     }
     let bridge = Arc::new(Bridge {
         launch: Launch::parse(std::env::args().skip(1))?,
@@ -1052,7 +1148,10 @@ mod tests {
         let form = questions::form("session", &event).expect("valid question");
         let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(form).expect("form matches ACP");
-        assert_eq!(serde_json::to_value(request).expect("serializable ACP request")["sessionId"], "session");
+        assert_eq!(
+            serde_json::to_value(request).expect("serializable ACP request")["sessionId"],
+            "session"
+        );
     }
 
     #[test]

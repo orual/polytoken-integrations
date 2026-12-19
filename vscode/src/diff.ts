@@ -42,7 +42,14 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const uint = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-export function previewDiff(value: unknown, name: string, target?: string): DiffView | undefined {
+// Keep full writes out of the conversation webview's serialized preview.
+const completeWrites = new WeakMap<DiffView, DiffView>();
+
+export function attributionDiff(diff: DiffView) {
+  return completeWrites.get(diff) ?? diff;
+}
+
+export function previewDiff(value: unknown, name: string, target?: string, content?: string): DiffView | undefined {
   if (!record(value) || typeof value.new_path !== "string" || !Array.isArray(value.lines) ||
       !uint(value.omitted_line_count) ||
       (value.old_path != null && typeof value.old_path !== "string")) return;
@@ -73,11 +80,21 @@ export function previewDiff(value: unknown, name: string, target?: string): Diff
   if (name.replace(/^scratch_/, "") === "file_write" && value.old_path != null)
     notes.push("Previous contents are not shown.");
   if (value.omitted_line_count) notes.push(`${value.omitted_line_count} lines omitted.`);
-  return {
+  const diff = {
     files: [{ path: target ?? value.new_path, lines }],
     note: notes.join(" "),
     tooltip: "Preview: lines may be clipped and final newlines are omitted.",
   };
+  if (name === "file_write" && content && lines.length && value.omitted_line_count) {
+    const written = content.split(/\r?\n/);
+    if (written.at(-1) === "") written.pop();
+    if (written.length === lines.length + value.omitted_line_count &&
+        lines.every((line, i) => line.kind === "added" && line.text === written[i])) {
+      const full = previewDiff({ ...value, lines: written.map(added => ({ added })), omitted_line_count: 0 }, name, target);
+      if (full) completeWrites.set(diff, full);
+    }
+  }
+  return diff;
 }
 
 export function patchDiff(patch: unknown): DiffView | undefined {

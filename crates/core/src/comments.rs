@@ -1,10 +1,24 @@
-use anyhow::Result;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
 /// UTF-16 offsets in a submitted prompt, never a second copy of editor text.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts-rs",
+    derive(ts_rs::TS),
+    ts(rename = "CommentAnchor", optional_fields)
+)]
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub id: String,
@@ -14,7 +28,9 @@ pub struct Anchor {
     pub comment_end: u32,
     pub quote_start: u32,
     pub quote_end: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
 }
 
@@ -26,7 +42,7 @@ fn has_column(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     )
 }
 
-pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> Result<()> {
+pub fn save(db: &Path, project: &str, session: &str, anchors: &[Anchor]) -> rusqlite::Result<()> {
     let mut conn = Connection::open(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -112,7 +128,7 @@ pub fn load(db: &Path, project: &str, session: &str) -> Result<Vec<Anchor>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn remove(db: &Path, project: &str, session: &str, id: &str) -> Result<()> {
+pub fn remove(db: &Path, project: &str, session: &str, id: &str) -> rusqlite::Result<()> {
     let conn = Connection::open(db)?;
     conn.execute(
         "DELETE FROM comment_anchors WHERE project=? AND session=? AND id=?",

@@ -1,7 +1,10 @@
 import type { ToolEntry } from "./protocol";
+import type { ShellOutput } from "../native";
 
 export interface ShellEntry {
   kind: "shell";
+  editCallId?: string;
+  cwd?: string;
   id: string;
   timestamp?: string;
   source: "Private" | "Shared" | "Agent";
@@ -15,7 +18,7 @@ export interface ShellEntry {
   details?: string;
 }
 
-export function localShellEntry(id: string, result: Record<string, unknown>, durationMs?: number): ShellEntry {
+export function localShellEntry(id: string, result: Record<string, unknown> | ShellOutput, durationMs?: number): ShellEntry {
   return {
     kind: "shell", id, source: result.shared_with_agent === true ? "Shared" : "Private",
     timestamp: typeof result.emitted_at === "string" ? result.emitted_at : undefined,
@@ -27,7 +30,7 @@ export function localShellEntry(id: string, result: Record<string, unknown>, dur
   };
 }
 
-export function agentShellEntry(tool: ToolEntry): ShellEntry | ToolEntry {
+export function agentShellEntry(tool: ToolEntry, cwd?: string): ShellEntry | ToolEntry {
   const command = tool.input.find(field => field.label === "command")?.value;
   if (!command) return tool;
   const text = tool.text ?? "";
@@ -39,6 +42,8 @@ export function agentShellEntry(tool: ToolEntry): ShellEntry | ToolEntry {
   if (output && logs) details.push(logs[0].trim());
   return {
     kind: "shell", source: "Agent", model: tool.model, id: tool.id, timestamp: tool.timestamp, command,
+    editCallId: output?.[1] === "0" && tool.status === "Completed" ? tool.editCallId : undefined,
+    cwd,
     stdout: output?.[2] ?? text,
     stderr: output?.[3] ?? "",
     exitCode: output ? Number(output[1]) : undefined,

@@ -612,9 +612,11 @@ test('two sessions in one project keep their pending reviews and deliveries sepa
   queue.add(thread('/one/a.ts'), excerpt('a.ts', '/one'), 'first');
   queue.focus(other);
   queue.add(thread('/one/b.ts'), excerpt('b.ts', '/one'), 'second');
-  assert.equal(queue.statusFor(target).count, 1);
+  queue.add(thread('/one/c.ts'), excerpt('c.ts', '/one'), 'attributed', undefined, target);
+  assert.equal(queue.statusFor(target).count, 2);
   confirm = async (_, options, action) => {
     assert.ok(options.detail.includes('first'));
+    assert.ok(options.detail.includes('attributed'));
     assert.ok(!options.detail.includes('second'));
     return action;
   };

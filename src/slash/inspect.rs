@@ -2,8 +2,39 @@
 //!
 //! Only known display fields are projected: `/state` in particular also contains
 //! environment variables and plugin configuration, which must never be printed.
-use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Core(#[from] polytoken_core::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    TodoIdParse(#[from] std::num::ParseIntError),
+    #[error("Usage: /pins")]
+    PinsUsage,
+    #[error("Usage: /fyi [open|close]")]
+    FyiUsage,
+    #[error("Usage: /lsp [status]")]
+    LspUsage,
+    #[error("Usage: /plugins")]
+    PluginsUsage,
+    #[error("Usage: /version")]
+    VersionUsage,
+    #[error("Unknown inspection command: {0}")]
+    UnknownCommand(String),
+    #[error("Invalid job handle")]
+    InvalidJobHandle,
+    #[error("Usage: /jobs [<handle> [result]]")]
+    JobsUsage,
+    #[error("Todo ID must be a non-negative integer")]
+    InvalidTodoId,
+    #[error("Usage: /todo [<id> | delete <id>]")]
+    TodoUsage,
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 const MAX_ROWS: usize = 50;
 const MAX_FIELD: usize = 300;
@@ -14,7 +45,9 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
     match name {
         "/model-refs" => Ok(model_refs(&daemon.get("/state").await?, args)),
         "/pins" => {
-            ensure!(args.is_empty(), "Usage: /pins");
+            if !args.is_empty() {
+                return Err(Error::PinsUsage);
+            }
             Ok(pins(&daemon.get("/state").await?, true)
                 .unwrap_or_else(|| "No pinned files.".into()))
         }
@@ -27,22 +60,27 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
             }
         },
         "/fyi" => {
-            ensure!(args.is_empty(), "Usage: /fyi [open|close]");
+            if !args.is_empty() {
+                return Err(Error::FyiUsage);
+            }
             Ok(render_fyi(&daemon.get("/state").await?))
         }
         "/lsp" => {
-            ensure!(
-                args.is_empty() || args.eq_ignore_ascii_case("status"),
-                "Usage: /lsp [status]"
-            );
+            if !args.is_empty() && !args.eq_ignore_ascii_case("status") {
+                return Err(Error::LspUsage);
+            }
             Ok(render_lsp(&daemon.get("/lsp/status").await?))
         }
         "/plugins" => {
-            ensure!(args.is_empty(), "Usage: /plugins");
+            if !args.is_empty() {
+                return Err(Error::PluginsUsage);
+            }
             Ok(render_plugins(&daemon.get("/plugins").await?))
         }
         "/version" => {
-            ensure!(args.is_empty(), "Usage: /version");
+            if !args.is_empty() {
+                return Err(Error::VersionUsage);
+            }
             let value = daemon.get("/version").await?;
             Ok(format!(
                 "**Daemon version:** {}\n\nACP adapter version: {}",
@@ -50,7 +88,7 @@ pub async fn run(daemon: &crate::daemon::Daemon, name: &str, args: &str) -> Resu
                 env!("CARGO_PKG_VERSION")
             ))
         }
-        _ => bail!("Unknown inspection command: {name}"),
+        _ => Err(Error::UnknownCommand(name.to_owned())),
     }
 }
 
@@ -60,7 +98,9 @@ pub async fn jobs(daemon: &crate::daemon::Daemon, args: &str) -> Result<crate::s
     match words.as_slice() {
         [] => Ok(Outcome::Message(render_jobs(&daemon.get("/jobs").await?))),
         [handle] | [handle, "result"] => {
-            ensure!(*handle != "." && *handle != "..", "Invalid job handle");
+            if *handle == "." || *handle == ".." {
+                return Err(Error::InvalidJobHandle);
+            }
             let path = format!("/job/{}", encode_segment(handle));
             let mut text = render_job(&daemon.get(&path).await?);
             if words.len() == 2 {
@@ -75,7 +115,7 @@ pub async fn jobs(daemon: &crate::daemon::Daemon, args: &str) -> Result<crate::s
             }
             Ok(Outcome::Message(text))
         }
-        _ => bail!("Usage: /jobs [<handle> [result]]"),
+        _ => Err(Error::JobsUsage),
     }
 }
 
@@ -91,17 +131,16 @@ fn parse_todo(args: &str) -> Result<TodoAction> {
     let id = |s: &str| -> Result<u64> {
         // Reject signs, path separators and other syntax, even if a parser
         // would accept them, before constructing a mutation endpoint.
-        ensure!(
-            !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
-            "Todo ID must be a non-negative integer"
-        );
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::InvalidTodoId);
+        }
         Ok(s.parse()?)
     };
     match words.as_slice() {
         [] => Ok(TodoAction::List),
         ["delete", value] => Ok(TodoAction::Delete(id(value)?)),
         [value] if *value != "delete" => Ok(TodoAction::Show(id(value)?)),
-        _ => bail!("Usage: /todo [<id> | delete <id>]"),
+        _ => Err(Error::TodoUsage),
     }
 }
 

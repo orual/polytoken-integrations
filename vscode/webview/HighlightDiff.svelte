@@ -7,8 +7,8 @@
     file: DiffFile; fileIndex: number; comment?: (index: number) => void;
   } = $props();
   let active = $state(false);
-  let oldRanges = $state<HighlightRange[]>([]);
-  let newRanges = $state<HighlightRange[]>([]);
+  let oldRanges = $state.raw<HighlightRange[]>([]);
+  let newRanges = $state.raw<HighlightRange[]>([]);
   let sides = $derived.by(() => {
     const oldLines: string[] = [];
     const newLines: string[] = [];
