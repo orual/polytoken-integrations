@@ -49,6 +49,51 @@ pub async fn snapshot_pages(daemon: &Daemon, id: &str) -> Result<HistoryPages> {
     snapshot_from(daemon, id, 0).await
 }
 
+pub async fn page_before(
+    daemon: &Daemon,
+    id: &str,
+    before: u32,
+    revision: HistoryRevision,
+) -> Result<Option<HistoryPages>> {
+    if before == 0 {
+        return Ok(None);
+    }
+    let offset = before.saturating_sub(PAGE_SIZE as u32);
+    let limit = before - offset;
+    let page = match daemon
+        .get(&format!("/history?offset={offset}&limit={limit}"))
+        .await
+    {
+        Err(crate::Error::HttpStatus(reqwest::StatusCode::BAD_REQUEST)) => return Ok(None),
+        result => result?,
+    };
+    validate_before(id, before, revision, page)
+}
+
+fn validate_before(
+    id: &str,
+    before: u32,
+    revision: HistoryRevision,
+    page: Value,
+) -> Result<Option<HistoryPages>> {
+    let offset = before.saturating_sub(PAGE_SIZE as u32) as usize;
+    let mut pages = HistoryPages {
+        offset,
+        ..Default::default()
+    };
+    pages.push(id, page)?;
+    if pages.revision != Some(revision)
+        || pages.total.is_some_and(|total| total < u64::from(before))
+    {
+        return Ok(None);
+    }
+    let expected = before as usize - offset;
+    if pages.items.len() != expected {
+        return Err(Error::IncompletePage);
+    }
+    Ok(Some(pages))
+}
+
 /// The count hint only selects a starting offset. The returned suffix must
 /// still reach the end of a single revision, even if new rows arrived.
 pub async fn recent_pages(daemon: &Daemon, id: &str) -> Result<HistoryPages> {
@@ -203,6 +248,36 @@ mod tests {
         assert_eq!(offsets, [200, 201, 0]);
         assert_eq!(pages.offset, 0);
         assert_eq!(pages.items, ["new"]);
+    }
+
+    #[test]
+    fn earlier_page_requires_the_requested_revision_and_contiguous_rows() {
+        let rows: Vec<_> = (72..200).collect();
+        let result = validate_before("s", 200, HistoryRevision(3), page(72, 220, 3, json!(rows)))
+            .expect("valid earlier page")
+            .expect("revision matches");
+        assert_eq!(result.offset, 72);
+        assert_eq!(result.items.len(), 128);
+        assert_eq!(result.items[0], 72);
+        assert_eq!(result.items[127], 199);
+        assert!(
+            validate_before("s", 200, HistoryRevision(2), page(72, 220, 3, json!(rows)))
+                .expect("valid page")
+                .is_none()
+        );
+        assert!(matches!(
+            validate_before("s", 200, HistoryRevision(3), page(72, 220, 3, json!([72]))),
+            Err(Error::IncompletePage)
+        ));
+        assert!(matches!(
+            validate_before(
+                "other",
+                200,
+                HistoryRevision(3),
+                page(72, 220, 3, json!(rows))
+            ),
+            Err(Error::SessionMismatch)
+        ));
     }
 
     #[tokio::test]

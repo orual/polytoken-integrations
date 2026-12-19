@@ -31,6 +31,7 @@ in
         ./src
         ./webview
         ./media
+        ./screenshots
         ./README.md
         ./CHANGELOG.md
       ];
@@ -61,7 +62,7 @@ in
       runHook preInstall
       dest=$out/share/vscode/extensions/${id}
       mkdir -p "$dest/native"
-      cp -r LICENSE vscode/{package.json,README.md,CHANGELOG.md,media,dist} "$dest/"
+      cp -r LICENSE vscode/{package.json,README.md,CHANGELOG.md,media,screenshots,dist} "$dest/"
       cp vscode/native/polytoken.node "$dest/native/"
       runHook postInstall
     '';

@@ -1,8 +1,12 @@
 # Polytoken for VS Code
 
-Use [Polytoken](https://polytoken.dev) in VS Code: open sessions in editor tabs, browse files where the agent is operating as well as in linked Git or Jujutsu worktrees, review agent plans and work inline, monitor subagents and background jobs, and generally get things done in a better environment than a terminal, with familiar niceties.
+Run [Polytoken](https://polytoken.dev) agents in separate VS Code tabs, even if they all use the same model. Follow each agent into its worktree, review changes inline, and trace a line of code back to the conversation that produced it.
 
-What's Polytoken? It is an LLM agent harness, and a pretty good one. Open a trusted project in VS Code and run **Polytoken: Install and Set Up** to get started.
+Open a trusted project and run **Polytoken: Install and Set Up** to get started.
+
+![VS Code: tracing a line in the café rota back to the conversation that changed it](screenshots/attribution.gif)
+
+[Still image of the attribution hover](screenshots/attribution.png)
 
 Maintained by [orual](https://bsky.app/profile/nonbinary.computer). Report extension bugs on [GitHub](https://github.com/orual/polytoken-integrations/issues) or join the [Polytoken Discord](https://discord.gg/5fhv7mxEUZ).
 
@@ -47,7 +51,7 @@ From the sidebar or Command Palette you can:
 - Click the magnifying glass (or run **Polytoken: Search Sessions…**) to search titles, prompts, and replies across saved sessions. Polytoken sessions are flat files so this doesn't need to start a daemon, but it takes the amount of time a filesystem search takes.
 - Click **Open TUI** to attach to the same session in a terminal for controls outside VS Code (if you hit a bug, please do this and include what you find in your bug report).
 
-Live sessions show activity/completion and unread indicators. If an unfocused session completes or needs your input, it will notify you. This is configurable.
+The sidebar marks unread activity with **●** and counts pending review notes beside each session. Open tabs can show **Permission needed**, **Review plan**, or **Respond in TUI**. **Needs input** covers other questions and sessions where the daemon only reports that it’s waiting. You can also [configure notifications](#settings) for sessions in the background.
 
 In VSCode Chat, `@polytoken` lets you start a new session there and jump into the full editor tab with **Open in Polytoken**.
 
@@ -57,11 +61,19 @@ Slash commands, models, facets, reasoning effort, permissions, goals, plans, tod
 
 Type `/` to browse commands with completion, or use the bottom bar to switch models, facets, reasoning levels, and permission policies. Use `//` to start a literal prompt with a slash.
 
+![The café manager answers a question, switches models and facets, and watches three subagents check the rota](screenshots/planning.gif)
+
+Still images: [covering the full moon](screenshots/question.png) · [three agents on the case](screenshots/fanout.png)
+
 Type `@` to reference files, directories, skills, models, model groups, or subagents (`@skill:`/`@s:`, `@model:`/`@m:`, `@modelgroup:`/`@mg:`, `@subagent:`/`@a:`, with prefix-based search for those and files). With a model highlighted, press `[` or `]` to set the reasoning level.
 
 ### Session shortcuts
 
 Your draft stays visible at the bottom while you scroll back through the session. Switch tabs and come back to the same spot, with the same thoughts, tool calls, and edits expanded. Click **↓** to jump back to the latest output and follow along again.
+
+![Aboard Theseus, a draft about the captain stays put while the reader jumps from GLM-5.3’s diagnosis to the regression test results](screenshots/theseus.gif)
+
+[Still image of the flight recorder](screenshots/theseus.png)
 
 A few controls and shortcuts, some of which are a bit more tailored to the editor:
 
@@ -76,7 +88,9 @@ A few controls and shortcuts, some of which are a bit more tailored to the edito
 | **Ctrl+F** (**Cmd+F** on macOS) | Search the transcript, including collapsed thoughts and tool output. |
 | **Alt+Up/Down** | Jump between prompts. You can also drag the position bar on the right. |
 
-Long sessions open at the bottom with the most recent part of the transcript. Click **Load earlier messages** at the top to fetch the rest. Transcript search, prompt history, and rewind load the full history automatically.
+Long sessions open at the bottom. Click **Load earlier messages** at the top to fetch one page at a time without losing your place. Transcript search, prompt history, and rewind load the full history automatically.
+
+**Copy text.** Hover over a response and choose **Copy as Markdown** to keep the original formatting. In a terminal block, **Copy command** copies just the command, and **Copy output** copies standard output followed by standard error, without terminal colours. These controls also work in the Activity panel.
 
 **Edit a queued message.** Queued messages appear below the agent's live output until processed. Click **Edit** on the newest queued message to pull it (and its attachments and selected code) back into the composer without losing your current draft.
 
@@ -91,6 +105,12 @@ Long sessions open at the bottom with the most recent part of the transcript. Cl
 **Rewind.** Hover over a prompt, compaction, context clear, facet switch, or question (or run `/rewind`) to rewind an idle session's history, todos, and flags. Unlike in some harnesses, **this won't undo changes.** This is why you use version control (the author is a particular fan of [Jujutsu VCS](https://jj-vcs.dev/)), work with agents in contained environments where possible, and make backups.
 
 ## Reviewing responses, code, and plans
+
+[All 12 tests passed](screenshots/night-shift.png). Nobody tested what happens when the shift starts *before* moonrise.
+
+![Adding a review note on a changed line, previewing it, and checking the subagent’s overnight test](screenshots/review.gif)
+
+[Still image of the inline review](screenshots/review.png)
 
 You can collect review notes across agent responses, inline diffs, and files before sending them together:
 
@@ -109,6 +129,8 @@ For quick one-off selections without starting a review, select text in any edito
 When an agent writes a plan (having them do this is strongly encouraged), click **Open plan** (or run `/plan`) to edit it beside the session. Add notes in the gutter or via **Polytoken: Annotate Plan Selection**, then click **Submit review** to send your edits and notes back to the agent. Questions, confirmations, goal proposals, and plan handoffs appear above the bottom bar.
 
 ## Monitoring subagents, jobs, and attribution
+
+![The night shift subagent reproduces the failure at 23:59 beside the original conversation](screenshots/overnight.png)
 
 The **Activity** panel on the right-hand side of a Polytoken tab (hidden by default at narrow widths) shows flagged files, running and finished background jobs, and subagents. Select a job to stream its stdout and stderr beside the thread, or expand a subagent to view its progress, tool calls, and file changes. For isolated subagents in Git worktrees or Jujutsu workspaces, **Changes** compares the worktree against the fork point (`polytoken.diffTrunk`), and **Agent edits** groups edits recorded by file tools. If your agent likes to throw sed or python at the wall and see what sticks because it's been trained in the `mini-swe-agent` harness too much for benchmaxxing purposes, those may or may not get picked up.
 

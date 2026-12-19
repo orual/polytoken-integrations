@@ -154,6 +154,7 @@ export type DiscussionAction =
   | { type: "resolveDiscussion"; key: string; resolved: boolean };
 
 export type HostMessage =
+  | { type: "historyLoaded" }
   | { type: "revealMessage"; id: string; query: string; diffRow?: string }
   | { type: "draftRecovery"; key?: string }
   | { type: "report"; diagnostics: string; draft: string; diagnosticsOnly: boolean }
@@ -208,6 +209,7 @@ export type WebviewMessage =
   | { type: "setting"; name: string; value: string }
   | { type: "ready"; restoreReading?: boolean }
   | { type: "loadHistory" }
+  | { type: "loadFullHistory" }
   | { type: "send"; content: string; context: number[]; files: number[]; interruptPromptId?: PromptId; resized?: { id: number; bytes: ArrayBuffer }[] }
   | { type: "withdraw"; revision: QueueRevision; newest: QueueItemId }
   | { type: "restoreQueued" | "dismissQueued"; id: QueueItemId }

@@ -7,7 +7,8 @@
   import { tick } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
 
-  let { jobs, selectedHandle, detail, stopping, onstop, oninspect, childStream, openFile, revealAgent, onvisible, models, transcriptSettings }: Activity & {
+  let { jobs, selectedHandle, detail, stopping, onstop, oninspect, childStream, openFile, copy, revealAgent, onvisible, models, transcriptSettings }: Activity & {
+    copy: (text: string) => void;
     onstop: (handle: string) => void;
     transcriptSettings: TranscriptSettings;
     models?: { value: string; label: string }[];
@@ -134,18 +135,18 @@
           {#if !activeDetail.stdout && !activeDetail.stderr && running(selected)}
             <div class="job-meta">Waiting for output…</div>
           {:else}
-            <Terminal stdout={activeDetail.stdout} stderr={activeDetail.stderr} follow={followTail} />
+            <Terminal {copy} stdout={activeDetail.stdout} stderr={activeDetail.stderr} follow={followTail} />
           {/if}
         {:else}
           {#if activeDetail.earlierEdit}
             <div class="section-heading">Earlier edit</div>
-            <Transcript messages={[activeDetail.earlierEdit]} streaming={[]} {openFile} model={selected.model} {models} {transcriptSettings} />
+            <Transcript messages={[activeDetail.earlierEdit]} streaming={[]} {openFile} {copy} model={selected.model} {models} {transcriptSettings} />
           {/if}
           <Changes changes={activeDetail.changes} {openFile}
             expanded={changeVisibility.get(selected.handle)}
             onexpand={open => changeVisibility.set(selected.handle, open)} />
           <div class="child-log" use:followTail>
-            <Transcript messages={activeDetail.messages} streaming={childStream} {openFile} model={selected.model} {models} {transcriptSettings} />
+            <Transcript messages={activeDetail.messages} streaming={childStream} {openFile} {copy} model={selected.model} {models} {transcriptSettings} />
           </div>
         {/if}
       </div>

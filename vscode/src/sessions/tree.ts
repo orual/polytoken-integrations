@@ -242,7 +242,8 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
     }
     if (node.kind === "session") {
       const active = node.live && node.sessionId === this.active;
-      const item = new vscode.TreeItem(node.label, !this.sessions.canBrowse(node) ? None : active ? Expanded : Collapsed);
+      const browsable = this.sessions.canBrowse(node);
+      const item = new vscode.TreeItem(node.label, !browsable ? None : active ? Expanded : Collapsed);
       // Give automatic expansion a separate identity so it doesn't leave every
       // previously visited session expanded when the active tab changes.
       item.id = `${active ? "active" : "session"}:${node.sessionId}`;
@@ -253,12 +254,19 @@ export class SessionTree implements vscode.TreeDataProvider<Node>, vscode.Dispos
       const { state, unread } = this.activity.get(node.sessionId);
       const label = state && indicators[state][0];
       const status = state === "idle" ? undefined : label;
-      item.description = [unread ? `● ${status ?? "Unread"}` : status, project, age(node.updatedAt)].filter(Boolean).join(" · ");
-      item.tooltip = [unread ? "Unread" : "", label, node.description].filter(Boolean).join(" · ") +
+      // Unassigned file notes can go to any session. Don't flag every row.
+      const notes = browsable ? this.review.getChildren(node).filter(note => note.session).length : 0;
+      const review = notes ? `${notes} pending review note${notes === 1 ? "" : "s"}` : undefined;
+      item.description = [unread ? `● ${status ?? "Unread"}` : status, review, project, age(node.updatedAt)].filter(Boolean).join(" · ");
+      item.tooltip = [unread ? "Unread" : "", label, review, node.description].filter(Boolean).join(" · ") +
         `\n${this.directories.get(node.sessionId) ?? node.projectPath}`;
-      item.iconPath = state && state !== "idle"
-        ? new vscode.ThemeIcon(indicators[state][1], new vscode.ThemeColor(indicators[state][2]))
-        : new vscode.ThemeIcon(active ? "comment-discussion" : node.live ? "vm-running" : "history");
+      if (notes && (!state || state === "idle" || state === "working" || state === "completed")) {
+        item.iconPath = new vscode.ThemeIcon("comment-discussion", new vscode.ThemeColor("notificationsWarningIcon.foreground"));
+      } else if (state && state !== "idle") {
+        item.iconPath = new vscode.ThemeIcon(indicators[state][1], new vscode.ThemeColor(indicators[state][2]));
+      } else {
+        item.iconPath = new vscode.ThemeIcon(active ? "comment-discussion" : node.live ? "vm-running" : "history");
+      }
       item.command = { command: "polytoken.openSession", title: "Open", arguments: [
         { projectPath: node.projectPath, sessionId: node.sessionId },
       ] };

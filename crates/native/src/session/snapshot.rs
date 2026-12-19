@@ -36,6 +36,14 @@ pub struct NativeSnapshot {
 }
 
 #[napi(object, object_from_js = false)]
+pub struct NativeHistoryPage {
+    #[napi(ts_type = "unknown[]")]
+    pub history: DaemonJson,
+    pub history_offset: u32,
+    pub history_total: u32,
+}
+
+#[napi(object, object_from_js = false)]
 pub struct SessionState {
     #[napi(ts_type = "unknown[]")]
     pub flags: DaemonJson,

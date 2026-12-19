@@ -9,6 +9,7 @@ import { AttributionDiff, attributionBase } from "./attribution/diff";
 import { attributionDiff, previewDiff, type DiffView } from "./diff";
 import { editStarts, matchEdits, type Edit } from "./attribution/matches";
 import { previousPath } from "./changes";
+import { remember } from "./recent";
 import type { Conversation } from "./conversation";
 import { native, type SessionRef, type Sessions } from "./sessions";
 import { sessionDirectory } from "./sessions/search";
@@ -22,6 +23,10 @@ interface AuthorIndex {
 }
 
 type Filter = { sessionId: string; worker?: string | null } | { model: string };
+
+const maxRenamedFiles = 512;
+const maxPreviousPaths = 16;
+const maxHoverTargets = 16;
 
 const command = "polytoken.showAttribution";
 const possibleShellEdits = "polytoken.possibleShellEdits";
@@ -102,8 +107,9 @@ export class Attribution implements vscode.Disposable {
   private previous?: Promise<string | undefined>;
   private paused = false;
   private generation = 0;
+  private documentVersion?: number;
   private hoverId = 0;
-  private hoverRange?: vscode.Range;
+  private readonly hovers = new Map<number, { range: vscode.Range; edits: string }>();
   private timer?: NodeJS.Timeout;
   private scanTimer?: NodeJS.Timeout;
   private scanning?: Promise<void>;
@@ -141,7 +147,8 @@ export class Attribution implements vscode.Disposable {
           if (!this.enabled || !root || root.uri.fsPath !== vscode.workspace.getWorkspaceFolder(newUri)?.uri.fsPath) continue;
           const prior = this.renames.get(oldUri.fsPath) ?? [];
           this.renames.delete(oldUri.fsPath);
-          this.renames.set(newUri.fsPath, [oldUri.fsPath, ...prior.filter(path => path !== newUri.fsPath)]);
+          const aliases = [oldUri.fsPath, ...prior.filter(path => path !== newUri.fsPath)];
+          remember(this.renames, newUri.fsPath, aliases.slice(0, maxPreviousPaths), maxRenamedFiles);
         }
         this.previous = undefined;
         this.refresh();
@@ -429,18 +436,24 @@ export class Attribution implements vscode.Disposable {
     if (this.disposed) return;
     clearTimeout(this.timer);
     const generation = ++this.generation;
-    this.hoverRange = undefined;
-    this.editor?.setDecorations(this.decoration, []);
-    if (this.editor && this.gutterVisible) {
-      for (const type of this.gutters.values()) this.editor.setDecorations(type, []);
+    const editor = vscode.window.activeTextEditor;
+    // A background reindex can finish while the pointer is over a link.
+    // Keep the current matches usable until their replacement is ready.
+    if (editor !== this.editor || editor?.document.version !== this.documentVersion || !this.enabled) {
+      this.hovers.clear();
+      this.editor?.setDecorations(this.decoration, []);
+      if (this.editor && this.gutterVisible) {
+        for (const type of this.gutters.values()) this.editor.setDecorations(type, []);
+      }
+      this.matches = this.allMatches = [];
     }
-    this.matches = this.allMatches = [];
-    if (this.editor?.document !== vscode.window.activeTextEditor?.document || !this.enabled) {
+    if (this.editor?.document !== editor?.document || !this.enabled) {
       this.shellStatus.hide();
       this.archived.clear();
       this.previous = undefined;
     }
-    const editor = this.editor = vscode.window.activeTextEditor;
+    this.editor = editor;
+    this.documentVersion = editor?.document.version;
     this.updateGutterVisibility();
     if (!this.gutterVisible || this.scm?.document !== editor?.document) this.clearDiff();
     if (!editor || !this.enabled) return;
@@ -459,6 +472,8 @@ export class Attribution implements vscode.Disposable {
         this.applyFilter();
       } catch (error) {
         if (generation === this.generation) {
+          this.allMatches = [];
+          this.applyFilter();
           this.shellStatus.hide();
           this.clearDiff();
         }
@@ -591,7 +606,13 @@ export class Attribution implements vscode.Disposable {
 
   private range(id?: number) {
     if (id === undefined) return this.editor?.selection;
-    return id === this.hoverId ? this.hoverRange : undefined;
+    const target = this.hovers.get(id);
+    if (!target || this.editor?.document.version !== this.documentVersion) return;
+    if (this.editKeys(this.hits(target.range)) === target.edits) return target.range;
+  }
+
+  private editKeys(hits: Edit[]) {
+    return JSON.stringify(hits.map(edit => [edit.projectPath, edit.sessionId, edit.worker, edit.callId, edit.path]));
   }
 
   private hits(range: vscode.Range | undefined) {
@@ -601,10 +622,9 @@ export class Attribution implements vscode.Disposable {
   }
 
   private hover(target: vscode.Range, hits: Edit[], sessions: Edit[]) {
-    // Bind links to this line, not the cursor. A refresh invalidates links
-    // from a different document or an older attribution result.
-    this.hoverRange = target;
-    const args = `?${encodeURIComponent(JSON.stringify([++this.hoverId]))}`;
+    const id = ++this.hoverId;
+    remember(this.hovers, id, { range: target, edits: this.editKeys(hits) }, maxHoverTargets);
+    const args = `?${encodeURIComponent(JSON.stringify([id]))}`;
     const hover = new vscode.MarkdownString();
     hover.isTrusted = { enabledCommands: [command, discuss, comment, context, plan] };
     const action = sessions.length > 1 ? "Choose conversation" : hits.some(hit => hit.worker) ? "Discuss in parent" : "Discuss in session";

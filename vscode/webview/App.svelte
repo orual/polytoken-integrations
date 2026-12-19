@@ -34,6 +34,7 @@
   import { configureHighlighting, receiveHighlightResult } from "./highlight";
 
   const vscode = acquireVsCodeApi();
+  const copy = (text: string) => vscode.postMessage({ type: "copyMessage", text });
   const remote = document.body.dataset.remote === "true";
   let clientPicker = $state<HTMLInputElement>();
   let fileSources = $state<HTMLDivElement>();
@@ -131,6 +132,7 @@
   let loadingHistory = $state(false);
   function loadHistory() {
     if (!session?.earlierHistory || loadingHistory || connectionLost) return;
+    historyView?.expandHistory();
     loadingHistory = true;
     vscode.postMessage({ type: "loadHistory" });
   }
@@ -483,7 +485,7 @@
         return;
       }
       if (message.type === "error") {
-        if (message.action === "loadHistory") loadingHistory = false;
+        if (message.action === "loadHistory" || message.action === "loadFullHistory") loadingHistory = false;
         error = message.message;
         if (message.action === "shell") runningShell = false;
         if (message.action === "attachFiles" || message.action === "pickFiles") uploading = "";
@@ -494,6 +496,10 @@
         }
         if (message.action === "cancel") stoppingPrompt = undefined;
         answering = [];
+        return;
+      }
+      if (message.type === "historyLoaded") {
+        loadingHistory = false;
         return;
       }
       if (message.type !== "snapshot") return;
@@ -507,7 +513,8 @@
         totals = undefined;
       }
       connectionLost = undefined;
-      const expanded = session?.earlierHistory && !next.earlierHistory;
+      const expanded = !!session?.earlierHistory &&
+        (session.messages[0]?.id !== next.messages[0]?.id || !next.earlierHistory);
       const restore = !session ? initialReading : expanded && !follow ? readingPosition(transcript) : undefined;
       if (!next.earlierHistory) loadingHistory = false;
       if (folds.size && !next.earlierHistory && (!session || expanded || next.messages.length < session.messages.length)) {
@@ -628,11 +635,10 @@
               <button class="terminal-button" disabled={loadingHistory || !!connectionLost}
                 onclick={loadHistory}>{loadingHistory ? "Loading earlier messages…" : "Load earlier messages"}</button>
             {/if}
-            {#key session.earlierHistory}
             <Transcript bind:this={historyView} paged={!searching} initialId={reading?.id}
               messages={session.messages} {streaming} {openFile} {githubId} {transcriptSettings} {promptImages} {searching} {folds}
               {previews} {previewAttachment} openAttachment={path => vscode.postMessage({ type: "openAttachment", path })}
-              copy={text => vscode.postMessage({ type: "copyMessage", text })}
+              {copy}
               comment={(source, comment) => vscode.postMessage({ type: "commentTranscript", source, comment })}
               comments={fileNotes.comments} submitting={fileNotes.submitting}
               discuss={action => vscode.postMessage(action)}
@@ -640,7 +646,6 @@
               rewind={session.status === "idle" && revision && !sending
                 ? messageId => vscode.postMessage({ type: "rewind", messageId, revision }) : undefined}
               model={session.model ?? settings.model?.value} models={settings.model?.options} />
-            {/key}
             {#if compaction?.text}
               <div class="notice" role="status">{compaction.text}
                 {#if compaction.active && compaction.id}
@@ -681,7 +686,13 @@
         </div>
         {#if session && !firstMessage && transcript}
           <Navigation viewport={transcript} bind:visible={searching} away={!follow && overflow > 0} pause={() => follow = false}
-            expandHistory={() => { loadHistory(); historyView?.expandHistory(); }}
+            expandHistory={() => {
+              historyView?.expandHistory();
+              if (session?.earlierHistory && !connectionLost) {
+                loadingHistory = true;
+                vscode.postMessage({ type: "loadFullHistory" });
+              }
+            }}
             promptInHistory={(page, direction) => historyView?.promptInHistory(page, direction)}
             bottom={() => { follow = true; transcript.scrollTop = transcript.scrollHeight; }} />
         {/if}
@@ -927,7 +938,7 @@
           </ul>
         {/if}
       </section>
-      <Monitor {...activity} {childStream} {openFile} {transcriptSettings} models={settings.model?.options}
+      <Monitor {...activity} {childStream} {openFile} {copy} {transcriptSettings} models={settings.model?.options}
         onstop={handle => vscode.postMessage({ type: "stopJob", handle })}
         onvisible={handles => vscode.postMessage({ type: "visibleJobs", handles })}
         revealAgent={handle => vscode.postMessage({ type: "revealAgent", handle })}

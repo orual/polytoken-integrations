@@ -36,9 +36,28 @@ location. Keep raw payloads out of warnings and fallback views.
 
 ## Tests
 
+[CI](../.github/workflows/ci.yml) checks pull requests and pushes to `main` on Linux x64. It runs Rust formatting, Clippy, and workspace tests alongside the extension build, `npm run test:ci`, Git and Jujutsu workspace tests, and the Chrome regression test against the packaged VSIX. These checks don’t require a Polytoken account or CLI.
+
+Run `node --test test/changes.mjs` with Git and `jj` on `PATH` to exercise both colocated and non-colocated workspaces. CI installs a checksum-verified `jj` 0.48.0 for this step. Local runs skip the Jujutsu cases if `jj` is missing.
+
 After building, run `npm test` from `vscode/` on Linux with `polytoken` on `PATH`. The suite runs against a temporary home and a local model fixture, including killing the Node host mid-turn and verifying reconnection to the same daemon.
 
 Set `POLYTOKEN_TEST_VSCODE` to the absolute path of `code` to also run multi-tab editor tests in a disposable VS Code window.
+
+### Session webview and screenshots
+
+Run `npm run test:webview` after building. Set `CHROMIUM` to your Chrome or Chromium executable if it isn't called `chromium`. The test opens the built webview in a disposable browser profile and supplies a fictional session through the VS Code message API. It checks questions, model and facet switches, inline review, subagent inspection, drafting, streaming, and scroll position. The release workflow repeats this check on the Linux x64 package.
+
+With FFmpeg on `PATH`, run `npm run test:webview -- --record` to regenerate the scripted café scenes in `screenshots/`. Chromium serves the manager’s avatar from `test/browser/manager.svg` locally. The `attribution` and `theseus` captures come from live sessions in a VS Code Extension Development Host and require separate recording. Check the images for private details before committing them. The Marketplace README loads these files from GitHub, so they don’t add to the VSIX download.
+
+Keep lossless captures locally in `target/recordings/` at the repository root. Encode from those originals, not a previous GIF. Ordered dithering creates a checkerboard when the README scales the editor down. To re-encode a live recording from `vscode/`:
+
+```sh
+clip=attribution # or theseus
+ffmpeg -i "../target/recordings/$clip.mkv" \
+  -filter_complex 'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none' \
+  -loop 0 -final_delay 300 "screenshots/$clip.gif"
+```
 
 ### CLI compatibility
 

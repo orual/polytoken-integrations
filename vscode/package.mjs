@@ -11,6 +11,8 @@ if (digest !== undefined) {
 writeFileSync("dist/publisher.json", JSON.stringify(publisher));
 const platform = process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime
   ? "alpine" : process.platform;
-execFileSync("vsce", ["package", "--no-dependencies", "--target", `${platform}-${process.arch}`], {
+execFileSync("vsce", ["package", "--no-dependencies", "--target", `${platform}-${process.arch}`,
+  "--baseContentUrl", "https://github.com/orual/polytoken-integrations/blob/main/vscode/",
+  "--baseImagesUrl", "https://raw.githubusercontent.com/orual/polytoken-integrations/main/vscode/"], {
   stdio: "inherit",
 });

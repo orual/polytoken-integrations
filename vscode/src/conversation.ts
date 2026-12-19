@@ -26,14 +26,17 @@ import { Approvals, type Pending } from "./permissions";
 import type { Activity, MonitorJob } from "./monitor";
 import type { WorkspaceFocus } from "./focus";
 import type { SessionTree } from "./sessions/tree";
-import { turnIndicator } from "./sessions/sidebarActivity";
+import { pendingIndicator, turnIndicator } from "./sessions/sidebarActivity";
 import { providerNotice } from "./provider";
+import { remember } from "./recent";
 import { promptDraft, promptHistory } from "./promptHistory";
 import { notificationCount } from "./notifications";
 import { matchingRow, type SearchHit } from "./sessions/search";
 import { modelOptions, optionValue } from "./modelOptions";
 import { diagnosticSummary, shareReport } from "./feedback";
 import { ThreadDiagnostics, inspectionReport, providerReport, serverStatus, sessionReport, type Diagnostics } from "./diagnostics";
+
+const maxFailureDetails = 128;
 
 export class Conversation {
   private closed = false;
@@ -67,6 +70,7 @@ export class Conversation {
   private historyTotal?: number;
   private historyStart = 0;
   private wantFullHistory = false;
+  private historyRows?: unknown[];
   private prefix?: TranscriptPrefix;
   private readonly diagnostics = new ThreadDiagnostics();
   private diagnosticRevision = 0;
@@ -184,9 +188,7 @@ export class Conversation {
   }
 
   private updateIndicator() {
-    const pending = this.pending;
-    const waiting = pending && (pending.permissions.length || pending.decisions.length || pending.needsTui);
-    const state = waiting ? "waiting" : this.snapshot?.status === "busy" ? "working" : this.lastOutcome;
+    const state = pendingIndicator(this.pending) ?? (this.snapshot?.status === "busy" ? "working" : this.lastOutcome);
     this.tree.activity.update(this.session.id, state);
   }
 
@@ -1083,7 +1085,13 @@ export class Conversation {
         this.published = undefined;
         return this.publishSnapshot();
       case "loadHistory":
-        return this.loadHistory();
+        await this.loadEarlierHistory();
+        this.send({ type: "historyLoaded" });
+        return;
+      case "loadFullHistory":
+        await this.loadHistory();
+        this.send({ type: "historyLoaded" });
+        return;
       case "ready": {
         if (message.restoreReading) this.wantFullHistory = true;
         this.reviewPreview?.finish(false);
@@ -1362,7 +1370,7 @@ export class Conversation {
           this.send({ type: "provider", notice: { ...notice, text: `${event.subagent_handle}: ${notice.text}` } });
         } else if (notice.level === "error" && typeof event.prompt_id === "string") {
           // The daemon can send the reason after it has already ended the turn.
-          this.failures.set(event.prompt_id as PromptId, notice.text);
+          remember(this.failures, event.prompt_id as PromptId, notice.text, maxFailureDetails);
           this.historyTotal = undefined;
           void this.reload().catch(error => this.failed(error));
         } else {
@@ -1496,6 +1504,11 @@ export class Conversation {
       this.monitor.setIndexer(!start && this.attribution?.enabled ? this.indexWorker : undefined);
     }
     if (history !== null) {
+      if (!start) this.historyRows = undefined;
+      else if (offset === start) this.historyRows = history;
+      else if (this.historyRows && offset >= start && offset <= start + this.historyRows.length) {
+        this.historyRows = this.historyRows.slice(0, offset - start).concat(history);
+      } else this.historyRows = undefined;
       if (!start) {
         void this.review.syncReplies({ projectPath: this.projectPath, sessionId: session.id }, session.messages)
           .catch(error => console.warn("Polytoken: could not restore comments", error));
@@ -1536,6 +1549,31 @@ export class Conversation {
   }
 
   get hasPartialHistory() { return !this.snapshot || this.historyStart > 0; }
+
+  private async loadEarlierHistory() {
+    const source = this.live?.session;
+    if (!source) return;
+    await this.loading?.done;
+    if (this.closed || source !== this.live?.session) return;
+    const start = this.historyStart;
+    if (!start) return;
+    const revision = this.snapshot?.historyRevision;
+    if (!revision || !this.historyRows) return this.loadHistory();
+    const page = await source.historyBefore(start, revision);
+    await this.loading?.done;
+    if (this.closed || source !== this.live?.session || this.historyStart !== start) return;
+    const snapshot = this.snapshot;
+    if (!page || snapshot?.historyRevision !== revision || page.historyTotal !== this.historyTotal ||
+        !this.historyRows) return this.loadHistory();
+    // A page can split a tool call from its result. Reproject the joined rows
+    // without advancing the live stream past the last published snapshot.
+    const history = page.history.concat(this.historyRows);
+    const offset = page.historyOffset;
+    const projection = projectTranscript(history, this.failures, undefined, offset);
+    const session = { ...snapshot, messages: projection.messages, earlierHistory: offset > 0 };
+    this.applySnapshot({ session, root: this.sessionDirectory, epoch: this.daemonEpoch, history,
+      projection, offset, start: offset, streamGroup: this.publishedGroup });
+  }
 
   private async loadHistory() {
     this.wantFullHistory = true;

@@ -99,6 +99,9 @@ jobs:
           if [[ $TARGET != alpine-* ]]; then
             node -e 'require("./extension/native/polytoken.node")'
           fi
+      - name: Exercise the packaged session webview in Chrome
+        if: matrix.target == 'linux-x64'
+        run: CHROMIUM=google-chrome POLYTOKEN_EXTENSION="$RUNNER_TEMP/package/extension" npm run test:webview
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: vscode/polytoken-${{ matrix.target }}-*.vsix

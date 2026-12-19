@@ -59,7 +59,9 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const lines = ['const first = 1;', 'const second = 2;'];
   const commands = new Map();
   const gutters = new Map();
-  let themeChanged, selectionChanged, logChanged, annotation, provider, scm, pick = 'worker:b';
+  let themeChanged, selectionChanged, focusChanged, logChanged, annotation, provider, scm, pick = 'worker:b';
+  let refreshed;
+  const notices = [];
   const ready = Promise.withResolvers();
   const crossSession = Promise.withResolvers();
   const shellMatch = Promise.withResolvers();
@@ -67,7 +69,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   const shellStatus = { ...disposable(), show() { this.visible = true; }, hide() { this.visible = false; } };
   const editor = {
     document: { uri: { scheme: 'file', fsPath: path, toString: () => path, with: () => `before:${path}` },
-      lineCount: 2, languageId: 'ts', isDirty: true,
+      lineCount: 2, languageId: 'ts', isDirty: true, version: 1,
       getText: range => range && range.start.line === range.end.line ? lines[range.start.line] : lines.join('\n'),
       lineAt: line => ({ range: { isEmpty: false, start: { line, character: 0 },
         end: { line, character: lines[line].length } } }), offsetAt: () => 34 },
@@ -80,6 +82,7 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
         return;
       }
       annotation = items[0];
+      if (annotation) refreshed?.resolve();
       const text = annotation?.renderOptions.after.contentText;
       if (text?.includes('2 edits')) ready.resolve(text);
       if (annotation?.hoverMessage.value.includes('Archived session')) crossSession.resolve();
@@ -113,7 +116,9 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
       createStatusBarItem: () => shellStatus,
       onDidChangeActiveColorTheme(listener) { themeChanged = listener; return disposable(); },
       createTextEditorDecorationType({ gutterIconPath: icon }) { return { icon, dispose() { gutters.delete(icon); } }; },
-      onDidChangeActiveTextEditor: disposable, onDidChangeWindowState: disposable,
+      onDidChangeActiveTextEditor: disposable,
+      onDidChangeWindowState(listener) { focusChanged = listener; return disposable(); },
+      showInformationMessage(message) { notices.push(message); },
       onDidChangeTextEditorSelection(listener) { selectionChanged = listener; return disposable(); },
       showQuickPick: async items => items.find(item => item.label.includes(pick)) },
   };
@@ -243,6 +248,15 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
     assert.ok(second.isTrusted.enabledCommands.includes(id));
     await commands.get(id)(...JSON.parse(decodeURIComponent(args)));
   };
+  // VS Code may keep the original hover visible through cursor moves and
+  // background refreshes. Its links must not follow the new selection.
+  editor.selection = editor.document.lineAt(0).range;
+  selectionChanged({ textEditor: editor });
+  refreshed = Promise.withResolvers();
+  focusChanged({ focused: true });
+  await invoke('polytoken.showAttribution');
+  assert.deepEqual(jumps.pop(), ['same-call-id', 'worker:b', false]);
+  await refreshed.promise;
   await invoke('polytoken.commentAttribution');
   assert.deepEqual(notes, [[lines[1], { projectPath: root, sessionId: 'parent123' }]]);
   await invoke('polytoken.discussAttribution');
@@ -253,6 +267,10 @@ test('sibling edits share a parent draft but navigate to distinct workers', { ti
   assert.deepEqual(jumps.pop(), ['same-call-id', 'worker:b', true]);
   await invoke('polytoken.attributionPlan');
   assert.deepEqual(plans, ['parent123']);
+  editor.document.version++;
+  await invoke('polytoken.showAttribution');
+  assert.deepEqual(jumps, []);
+  assert.equal(notices.length, 1);
   const [dark] = gutters.keys();
   vscode.window.activeColorTheme.kind = 1;
   themeChanged();

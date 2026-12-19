@@ -4,7 +4,8 @@
   import { ansiRuns } from "./ansi";
   import { disclosure } from "./disclosure";
 
-  let { run, stdout, stderr, collapsed = false, searching = false, folds = new Map<string, boolean>(), follow = () => {} }: {
+  let { run, stdout, stderr, copy, collapsed = false, searching = false, folds = new Map<string, boolean>(), follow = () => {} }: {
+    copy: (text: string) => void;
     run?: ShellEntry;
     folds?: Map<string, boolean>;
     collapsed?: boolean;
@@ -15,8 +16,35 @@
   } = $props();
   const output = $derived(run?.stdout ?? stdout);
   const errors = $derived(run?.stderr ?? stderr);
+  function copyOutput() {
+    const separator = output && errors && !output.endsWith("\n") ? "\n" : "";
+    copy(ansiRuns((output ?? "") + separator + (errors ?? "")).map(part => part.text).join(""));
+  }
   const failed = $derived(run?.status === "Failed" || (run?.exitCode !== undefined && run.exitCode !== 0));
 </script>
+
+{#snippet actions()}
+  <span class="actions">
+    {#if run}
+      <button aria-label="Copy command" title="Copy command" onclick={event => {
+        event.preventDefault();
+        copy(run.command);
+      }}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 4 4 4-4 4m6 0h6"/></svg>
+      </button>
+    {/if}
+    {#if output || errors}
+      <button aria-label="Copy output" title="Copy output" onclick={event => {
+        event.preventDefault();
+        copyOutput();
+      }}>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="9" height="9" rx="1" /><path d="M10.5 4V2.5q0-1-1-1h-7q-1 0-1 1v7q0 1 1 1H4" />
+        </svg>
+      </button>
+    {/if}
+  </span>
+{/snippet}
 
 {#snippet coloured(text: string)}
   {#each ansiRuns(text) as part}<span style:color={part.colour} style:background-color={part.background}>{part.text}</span>{/each}
@@ -38,6 +66,7 @@
     <summary title={run.command}>
       <span class="command"><Highlight language="bash" source={run.command} /></span>
       <span class="meta">
+        {@render actions()}
         <span data-source={run.source}>{run.source}</span>
         {#if run.durationMs !== undefined}
           <span>{run.durationMs < 1000 ? `${run.durationMs}ms` : `${(run.durationMs / 1000).toFixed(1)}s`}</span>
@@ -61,7 +90,10 @@
     {/if}
   </details>
 {:else}
-  <div class="terminal code-frame viewport job-output" use:follow>{@render streams()}</div>
+  <div class="terminal code-frame viewport job-output" use:follow>
+    {@render actions()}
+    {@render streams()}
+  </div>
 {/if}
 
 <style>
@@ -72,6 +104,12 @@
     font: 12px/1.1 var(--vscode-editor-font-family, monospace);
   }
   .viewport { max-height: 35vh; overflow: auto; overscroll-behavior-x: contain; }
+  .actions { display: flex; opacity: 0; }
+  .terminal:hover .actions, .actions:focus-within { opacity: 1; }
+  .actions button { display: grid; place-items: center; width: 20px; height: 18px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: inherit; }
+  .actions button:hover { background: var(--vscode-toolbar-hoverBackground, #8883); color: var(--vscode-foreground); }
+  .actions svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-linejoin: round; }
+  .job-output .actions { float: right; position: sticky; top: 0; right: 4px; }
   .terminal > summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; padding: 6px 4px 6px 9px; list-style: none; }
   .terminal[open] > summary { padding-bottom: 0; }
   .command { flex: 1; min-width: 0; color: var(--vscode-descriptionForeground, #aaa); }

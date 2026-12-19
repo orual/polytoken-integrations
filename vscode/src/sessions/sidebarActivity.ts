@@ -1,11 +1,19 @@
 import * as vscode from "vscode";
 import type { ActivitySummary } from "../../native";
 import type { SessionId } from "../identity";
+import type { Pending } from "../permissions";
 import { native, type Entry } from "../sessions";
 
-export const indicators = {
-  working: ["Working", "loading~spin", "charts.blue"],
+const attention = {
   waiting: ["Needs input", "question", "notificationsWarningIcon.foreground"],
+  permission: ["Permission needed", "shield", "notificationsWarningIcon.foreground"],
+  plan: ["Review plan", "checklist", "notificationsWarningIcon.foreground"],
+  tui: ["Respond in TUI", "terminal", "notificationsWarningIcon.foreground"],
+} as const;
+
+export const indicators = {
+  ...attention,
+  working: ["Working", "loading~spin", "charts.blue"],
   completed: ["Completed", "check", "testing.iconPassed"],
   failed: ["Failed", "error", "errorForeground"],
   reconnecting: ["Reconnecting", "sync~spin", "charts.yellow"],
@@ -13,6 +21,13 @@ export const indicators = {
   idle: ["Idle", "circle-outline", "descriptionForeground"],
 } as const;
 export type SessionIndicator = keyof typeof indicators;
+
+export function pendingIndicator(pending?: Pending): keyof typeof attention | undefined {
+  if (pending?.permissions.length) return "permission";
+  if (pending?.decisions.some(d => d.type === "interrogative" && d.interrogative_type === "plan_handoff")) return "plan";
+  if (pending?.decisions.length) return "waiting";
+  if (pending?.needsTui) return "tui";
+}
 
 export function turnIndicator(outcome: unknown) {
   return outcome === "completed" ? "completed" : outcome === "errored" ? "failed" : "idle";
@@ -66,7 +81,7 @@ export class SidebarActivity {
     if (this.disposed) return;
     const previous = this.states.get(id);
     const background = !this.panels.get(id)?.active || !vscode.window.state.focused;
-    const unread = background && (activity || (state === "waiting" && previous !== state));
+    const unread = background && (activity || (state in attention && !(previous && previous in attention)));
     if (previous === state && !activity) return;
     clearTimeout(this.completions.get(id));
     this.completions.delete(id);

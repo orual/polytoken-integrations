@@ -60,14 +60,13 @@ the IDE.
 
 ## Testing and distribution
 
-- [ ] Automate Chromium webview tests for scrolling, drafting, and review interactions.
+- [x] Automate Chromium webview tests for scrolling, drafting, and review interactions.
 - [x] Exercise VS Code Tunnels and WSL on real workspace hosts.
 - [ ] Exercise Remote SSH and dev containers on real workspace hosts.
-- [ ] Recover the native `@polytoken` Chat participant after a stream disconnect.
 - [ ] Automate compatibility checks against Polytoken’s `main` in a private
   environment. Prefer upstream push events and coalesce queued builds.
   Until then, use the [local compatibility runner](DEVELOPMENT.md#cli-compatibility).
-- [ ] Add Marketplace screenshots and a short demonstration GIF.
+- [x] Add Marketplace screenshots and a short demonstration GIF.
 - [ ] Publish the existing release VSIXs to Open VSX once publisher setup is complete.
 - [ ] Switch the comment plugin to signed releases when upstream verification supports them.
 
@@ -101,6 +100,8 @@ divergence, permissions, and attribution when the editor and agent see
 different contents. A matching relative filename alone isn't sufficient.
 
 ### Native Chat handoff
+
+Defer further `@polytoken` work, including stream recovery, until native session integration is available.
 
 Revisit adding Polytoken to VS Code Chat's **Continue In** picker when
 Marketplace extensions can register a session provider on the stable API.

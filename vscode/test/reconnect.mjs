@@ -19,13 +19,17 @@ const vscode = {
     onDidChangeWindowState: listener => { focusChanged = listener; return { dispose: noop }; },
   },
   Disposable: { from: () => ({ dispose: noop }) },
+  TreeItem: class { constructor(label, collapsibleState) { Object.assign(this, { label, collapsibleState }); } },
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+  ThemeIcon: class { constructor(id, color) { Object.assign(this, { id, color }); } },
+  ThemeColor: class { constructor(id) { this.id = id; } },
   workspace: { onDidSaveTextDocument: noop, onDidChangeConfiguration: noop, getConfiguration: () => ({ get: noop }) },
   authentication: { onDidChangeSessions: noop },
   Uri: { joinPath: () => '' }, env: {}, UIKind: { Web: 2 },
 };
 const native = {};
 const load = Module._load;
-let Conversation, SidebarActivity, resumeSession;
+let Conversation, SidebarActivity, SessionTree, resumeSession;
 try {
   Module._load = function (id, ...args) {
     if (id === 'vscode') return vscode;
@@ -35,6 +39,7 @@ try {
   ({ Conversation } = createRequire(import.meta.url)('../dist/conversation.js'));
   ({ resumeSession } = createRequire(import.meta.url)('../dist/sessions.js'));
   ({ SidebarActivity } = createRequire(import.meta.url)('../dist/sessions/sidebarActivity.js'));
+  ({ SessionTree } = createRequire(import.meta.url)('../dist/sessions/tree.js'));
 } finally {
   Module._load = load;
 }
@@ -62,16 +67,17 @@ function panel(t, session, review = {}, attribution) {
   const webview = { asWebviewUri: noop, postMessage: async message => { messages.push(message); return true; },
     onDidReceiveMessage(listener) { this.receive = listener; } };
   const tab = { webview, visible: false, active: false, onDidChangeViewState: noop, reveal: noop };
+  const indicators = [];
   const conversation = new Conversation({}, tab,
     '/project', session, noop, { clear: noop, focus: async () => {} }, { onDidChangeNotes: noop },
     { onDidChangeTreeData: noop, syncReplies: async () => {}, statusFor: () => ({ count: 0, submitting: false }), ...review },
-    { directory: noop, activity: { update: noop } }, draft, attribution);
+    { directory: noop, activity: { update: (_, state) => indicators.push(state) } }, draft, attribution);
   t.after(async () => {
     conversation.dispose();
     await draft.clear();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { messages, webview, conversation, draft, dir, tab };
+  return { messages, webview, conversation, draft, dir, tab, indicators };
 }
 
 test('only the current in-tab preview can approve a review; reloading cancels it', async t => {
@@ -137,16 +143,18 @@ test('input notifications follow new pending requests, not refreshes or reconnec
   session.pendingPermissions = current.pendingPermissions = async () => pending;
   native.reconnectSession = async () => current;
   const info = t.mock.method(vscode.window, 'showInformationMessage', async (_, action) => action);
-  const { tab, webview } = panel(t, session);
+  const { tab, webview, indicators } = panel(t, session);
   const reveal = t.mock.method(tab, 'reveal');
   webview.receive({ type: 'ready' });
   await tick();
   assert.equal(info.mock.callCount(), 1);
   assert.doesNotMatch(info.mock.calls[0].arguments[0], /private command/);
+  assert.equal(indicators.at(-1), 'permission');
   assert.equal(reveal.mock.callCount(), 1);
   session.stream.resolve(null);
   await tick();
   assert.equal(info.mock.callCount(), 1);
+  pending.length = 0;
   pending.push({ type: 'ask_user_question', interrogative_id: 'b',
     payload: { questions: [{ id: 'q', mode: 'text', question: 'Which project?' }] } });
   const next = Promise.withResolvers();
@@ -154,13 +162,16 @@ test('input notifications follow new pending requests, not refreshes or reconnec
   current.detach = () => next.resolve(null);
   current.stream.resolve({ session_id: current.id, event: { type: 'ask_user_question' } });
   await tick();
+  assert.equal(indicators.at(-1), 'waiting');
   assert.equal(info.mock.callCount(), 2);
   webview.receive({ type: 'ready' });
   await tick();
   assert.equal(info.mock.callCount(), 2);
+  pending.length = 0;
   pending.push({ interrogative_type: 'unknown', interrogative_id: 'tui-1' });
   webview.receive({ type: 'ready' });
   await tick();
+  assert.equal(indicators.at(-1), 'tui');
   pending.push({ interrogative_type: 'unknown', interrogative_id: 'tui-2' });
   webview.receive({ type: 'ready' });
   await tick();
@@ -289,6 +300,32 @@ test('sidebar checks only visible, unopened sessions and ignores late summaries 
   assert.equal(requests.length, 2);
 });
 
+test('session rows surface pending review without hiding actionable activity', () => {
+  const row = { kind: 'session', sessionId: 'one', projectPath: '/work', label: 'Session',
+    live: true, updatedAt: 'invalid' };
+  let state = 'working';
+  let notes = [{ session: row }, { session: row }, {}];
+  const tree = {
+    active: undefined, grouped: false, directories: new Map(),
+    sessions: { canBrowse: () => true, showAll: false },
+    activity: { get: () => ({ state, unread: false }) },
+    review: { getChildren: () => notes },
+  };
+  const item = () => SessionTree.prototype.getTreeItem.call(tree, row);
+  assert.match(item().description, /Working.*2 pending review notes/);
+  assert.equal(item().iconPath.id, 'comment-discussion');
+  state = 'permission';
+  assert.match(item().description, /Permission needed.*2 pending review notes/);
+  assert.equal(item().iconPath.id, 'shield');
+  notes = [{}];
+  state = 'working';
+  assert.equal(item().iconPath.id, 'loading~spin');
+  assert.doesNotMatch(item().description, /review/);
+  tree.sessions.canBrowse = () => false;
+  notes = [{ session: row }];
+  assert.doesNotMatch(item().description, /review/);
+});
+
 test('selection recovery survives a rejected prompt and clears after delivery', async t => {
   const session = source('test');
   const { conversation, webview, messages, draft, dir } = panel(t, session);
@@ -412,6 +449,12 @@ test('cold opens publish the tail with stable IDs and defer destructive reconcil
     return { state: {}, sync: {}, historyOffset, historyRevision: '300', turnInFlight: false,
       history: revision === '300' ? null : history.slice(historyOffset) };
   };
+  session.historyBefore = async (before, revision) => {
+    requests.push({ before, revision });
+    const historyOffset = Math.max(0, before - 128);
+    return { historyOffset, historyTotal: history.length,
+      history: history.slice(historyOffset, before) };
+  };
   const indexed = [], synced = [];
   const { webview, messages } = panel(t, session, { syncReplies: async (_, rows) => synced.push(rows.length) },
     { enabled: true, index: (_, view) => indexed.push(view.messages.length) });
@@ -426,6 +469,15 @@ test('cold opens publish the tail with stable IDs and defer destructive reconcil
   await tick();
   assert.equal(requests.at(-1).total, 300);
   assert.equal(view().earlierHistory, true);
+  assert.deepEqual([indexed, synced], [[], []]);
+  requests.length = 0;
+  webview.receive({ type: 'loadHistory' });
+  await tick();
+  assert.equal(view().earlierHistory, true);
+  assert.equal(view().messages.length, 256);
+  assert.equal(view().messages[0].id, 'history:44');
+  assert.equal(view().messages[128].id, 'history:172');
+  assert.deepEqual(requests, [{ before: 172, revision: '300' }]);
   assert.deepEqual([indexed, synced], [[], []]);
   webview.receive({ type: 'loadHistory' });
   await tick();
@@ -444,6 +496,28 @@ test('saved reading positions bypass the cold-open tail', async t => {
   webview.receive({ type: 'ready', restoreReading: true });
   await tick();
   assert.equal(requests[0][3], false);
+});
+
+test('an invalidated earlier page refreshes history instead of joining different revisions', async t => {
+  const session = source('rewind');
+  let history = Array.from({ length: 200 }, (_, index) => ({ type: 'user', content: `old ${index}` }));
+  session.snapshot = async (revision, _total, _turn, recent) => {
+    const historyOffset = recent ? 72 : 0;
+    return { state: {}, sync: {}, historyOffset, historyRevision: String(history.length), turnInFlight: false,
+      history: revision === String(history.length) ? null : history.slice(historyOffset) };
+  };
+  session.historyBefore = async () => {
+    history = [{ type: 'user', content: 'replacement' }];
+    return null;
+  };
+  const { webview, messages } = panel(t, session);
+  webview.receive({ type: 'ready' });
+  await tick();
+  webview.receive({ type: 'loadHistory' });
+  await tick();
+  const view = replay(messages.filter(m => m.type === 'snapshot'));
+  assert.equal(view.earlierHistory, false);
+  assert.deepEqual(view.messages.map(row => row.text), ['replacement']);
 });
 
 test('attribution opens the matching edit after a new panel has replayed its history', async t => {

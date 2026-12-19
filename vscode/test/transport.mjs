@@ -144,7 +144,16 @@ test('lost prompt receipts, operation replay and detaching a blocked shell', { t
     assert.equal(recent.historyOffset, 172);
     assert.deepEqual(recent.history, history.slice(-128));
     offsets.length = 0;
+    limits.length = 0;
+    const previous = await session.historyBefore(recent.historyOffset, recent.historyRevision);
+    assert.deepEqual(previous.history, history.slice(44, 172));
+    const first = await session.historyBefore(previous.historyOffset, recent.historyRevision);
+    assert.deepEqual(first.history, history.slice(0, 44));
+    assert.deepEqual(offsets, [44, 0]);
+    assert.deepEqual(limits, [128, 44]);
     history.push({ type: 'user', content: 'new turn' });
+    assert.equal(await session.historyBefore(recent.historyOffset, recent.historyRevision), null);
+    offsets.length = 0;
     const update = await session.snapshot(initial.historyRevision, initial.history.length, turn);
     assert.equal(update.historyOffset, turn.offset);
     assert.deepEqual(update.history, history.slice(turn.offset));

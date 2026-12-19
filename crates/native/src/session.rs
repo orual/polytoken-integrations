@@ -15,7 +15,7 @@ mod snapshot;
 use crate::{DaemonJson, Shared, js_error};
 use messages::{FileSearch, ImagePreview, PromptImage, ShellOutput, WithdrawnMessage};
 use polytoken_core::settings::Settings;
-use snapshot::{CompletedTurn, NativeSnapshot};
+use snapshot::{CompletedTurn, NativeHistoryPage, NativeSnapshot};
 
 #[napi(object)]
 pub struct RewindPoint {
@@ -319,6 +319,38 @@ impl Session {
     #[napi]
     pub fn detach(&self) {
         self.detached.send_replace(true);
+    }
+
+    #[napi]
+    pub async fn history_before(
+        &self,
+        before: u32,
+        #[napi(ts_arg_type = "import('../src/identity').HistoryRevision")] revision: String,
+    ) -> Result<Option<NativeHistoryPage>> {
+        self.ensure_attached()?;
+        let revision = revision
+            .parse::<u64>()
+            .map(polytoken_core::history::HistoryRevision)
+            .map_err(js_error)?;
+        let Some(mut pages) =
+            polytoken_core::history::page_before(&self.daemon, self.id.as_str(), before, revision)
+                .await
+                .map_err(js_error)?
+        else {
+            return Ok(None);
+        };
+        let total = u32::try_from(
+            pages
+                .total
+                .ok_or_else(|| js_error(polytoken_core::history::Error::MissingTotal))?,
+        )
+        .map_err(|_| js_error(polytoken_core::history::Error::LengthOverflow))?;
+        project_history(&mut pages.items);
+        Ok(Some(NativeHistoryPage {
+            history: DaemonJson(Value::Array(pages.items)),
+            history_offset: pages.offset as u32,
+            history_total: total,
+        }))
     }
 
     #[napi]
