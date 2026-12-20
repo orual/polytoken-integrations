@@ -1,15 +1,14 @@
 import type { Usage } from "@agentclientprotocol/sdk/unstable";
 import type { ServerResponse } from "node:http";
-import { z } from "zod";
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 import { responseStream, type FunctionTool, type Part } from "./responses.mjs";
 
-const exitPayload = z.strictObject({ success: z.boolean(), summary: z.string() });
-type Exit = z.infer<typeof exitPayload>;
+const schemas = new CfWorkerJsonSchemaValidator();
 type Stream = ReturnType<typeof responseStream>;
 type Phase =
   | { kind: "streaming"; stream: Stream }
   | { kind: "waiting"; callId: string; buffered: string; resolve: (output: Part[]) => void; reject: (err: unknown) => void }
-  | { kind: "exiting"; stream: Stream; result: Exit }
+  | { kind: "exiting"; stream: Stream; result: Record<string, unknown> }
   | { kind: "closed" };
 
 // One ACP prompt spans multiple Responses requests. An MCP call ends the
@@ -66,12 +65,20 @@ export class ToolRelay {
     if (this.summary === undefined && phase.kind === "streaming") {
       phase.stream.finish(usage, error);
     } else if (phase.kind === "streaming" || phase.kind === "exiting") {
-      let result: Exit;
-      if (error) result = { success: false, summary: error.message };
-      else if (phase.kind === "exiting") result = phase.result;
-      else if (this.summary?.trim()) result = { success: true, summary: this.summary };
-      else result = { success: false, summary: "ACP returned no text" };
-      phase.stream.call("exit_tool", result, `call_${crypto.randomUUID()}`, usage);
+      if (error) phase.stream.finish(usage, error);
+      else if (phase.kind === "exiting") phase.stream.call("exit_tool", phase.result, `call_${crypto.randomUUID()}`, usage);
+      else if (!this.summary?.trim()) phase.stream.finish(usage, new Error("ACP returned no text"));
+      else {
+        try {
+          const validate = this.exitValidator();
+          const summary = this.summary;
+          const result = [{ summary }, { success: true, summary }].find(candidate => validate(candidate).valid);
+          if (!result) throw new Error("ACP ended without a result matching the exit_tool schema");
+          phase.stream.call("exit_tool", result, `call_${crypto.randomUUID()}`, usage);
+        } catch (error) {
+          phase.stream.finish(usage, error instanceof Error ? error : new Error(String(error)));
+        }
+      }
     }
     this.controller.abort();
   }
@@ -83,6 +90,12 @@ export class ToolRelay {
     return result;
   }
 
+  private exitValidator() {
+    const exit = this.tools.find(tool => tool.name === "exit_tool");
+    if (!exit) throw new Error("Tool unavailable: exit_tool");
+    return schemas.getValidator(exit.parameters);
+  }
+
   private dispatch(name: string, args: Record<string, unknown>): Promise<Part[]> | Part[] {
     this.controller.signal.throwIfAborted();
     if (this.phase.kind !== "streaming") throw new Error("Subagent has already exited");
@@ -91,8 +104,9 @@ export class ToolRelay {
     if (name === "exit_tool") {
       // Polytoken sends no next turn on success. Validate before committing
       // the exit so a malformed submission can be retried in this ACP prompt.
-      const result = exitPayload.parse(args);
-      this.phase = { kind: "exiting", stream, result };
+      const validation = this.exitValidator()(args);
+      if (!validation.valid) throw new Error(`exit_tool invalid input: ${validation.errorMessage}`);
+      this.phase = { kind: "exiting", stream, result: args };
       return [{ type: "text", text: "Result recorded. End the turn now." }];
     }
     const callId = `call_${crypto.randomUUID()}`;

@@ -33,7 +33,11 @@ async function useTools(id) {
   }
   const error = await call("tools/call", { name: "exit_tool", arguments: { result: "wrong" } });
   if (!error.isError) throw Error("Malformed exit succeeded");
-  const exit = await call("tools/call", { name: "exit_tool", arguments: { success: true, summary: result.content[0].text } });
+  const schema = tools.find(t => t.name === "exit_tool").inputSchema;
+  const arguments_ = { summary: result.content[0].text };
+  if (schema.properties?.files) arguments_.files = ["probe.txt"];
+  else arguments_.success = true;
+  const exit = await call("tools/call", { name: "exit_tool", arguments: arguments_ });
   if (exit.isError) throw Error("Corrected exit failed");
   send({ id, result: { stopReason: "end_turn", usage: { totalTokens: 40, inputTokens: 31, outputTokens: 9 } } });
 }
@@ -90,6 +94,15 @@ lines.on("line", line => {
   }
 });`;
 
+const standardExit = { type: "function", name: "exit_tool", parameters: {
+  type: "object", properties: { success: { type: "boolean" }, summary: { type: "string" } },
+  required: ["success", "summary"], additionalProperties: false,
+} };
+const customExit = { type: "function", name: "exit_tool", parameters: {
+  type: "object", properties: { summary: { type: "string" }, files: { type: "array", items: { type: "string" } } },
+  required: ["summary"], additionalProperties: false,
+} };
+
 async function setup(t, approve, launch = cwd => [
   { kind: "agy", cwd, command: process.execPath, args: ["-e", agent] },
   claude(cwd, process.execPath, ["-e", agent, "claude"]),
@@ -101,7 +114,7 @@ async function setup(t, approve, launch = cwd => [
   const bridge = await startBridge(options);
   const url = `http://127.0.0.1:${bridge.address.port}/v1`;
   t.after(() => bridge.dispose());
-  function request(text, { key = token, signal, tools = [{ type: "function", name: "exit_tool" }], model = "agy/basic", effort, history = [], input, session = "session-a", conversation = "conversation-a" } = {}) {
+  function request(text, { key = token, signal, tools = [standardExit], model = "agy/basic", effort, history = [], input, session = "session-a", conversation = "conversation-a" } = {}) {
     return fetch(`${url}/responses`, {
       method: "POST", headers: { Authorization: `Bearer ${key}`, "x-polytoken-session": session, "x-polytoken-conversation": conversation }, signal,
       body: JSON.stringify({ model, reasoning: effort && { effort }, stream: true, tools, instructions: "internal",
@@ -153,8 +166,8 @@ test("the generated catalog preserves per-model effort and Responses applies mod
   assert.equal(config.match(/"levels":\["low","medium"\]/g)?.length, 2);
   const selected = await result(await request("selection", { model: "claude/advanced", effort: "low" }));
   assert.equal(selected.chunks[0], "advanced/low");
-  const rejected = await result(await request("selection", { model: "agy/advanced", effort: "invalid" }));
-  assert.equal(rejected.exit.success, false);
+  const rejected = await eventsFor(await request("selection", { model: "agy/advanced", effort: "invalid" }), "response.failed");
+  assert.match(rejected.at(-1).response.error.message, /did not apply depth=invalid/);
 });
 
 test("primary conversations stream text, resume tools, and surface upstream failures", async t => {
@@ -257,7 +270,7 @@ test("MCP results resume the right concurrent ACP prompt; invalid exits can be c
   const { request } = await setup(t);
   const tools = [
     { type: "function", name: "mcp__files__read", parameters: { type: "object", properties: { path: { type: "string" } } } },
-    { type: "function", name: "exit_tool" },
+    standardExit,
   ];
   async function start(model) {
     const events = await eventsFor(await request("tools", { tools, model }));
@@ -288,10 +301,29 @@ test("authenticated requests stream only the intended agent text and grant one-t
   assert.deepEqual(exit, { success: true, summary: "taskonce" });
 });
 
-test("headless requests deny permissions; incomplete turns fail via the subagent exit tool", async t => {
+test("custom exit schemas accept corrected structured results without adding fields", async t => {
   const { request } = await setup(t);
-  assert.equal((await result(await request("task"))).chunks.at(-1), "cancelled");
-  assert.equal((await result(await request("fail"))).exit.success, false);
+  const tools = [customExit, { type: "function", name: "mcp__files__read" }];
+  const events = await eventsFor(await request("tools", { tools }));
+  const call = events.at(-1).response.output.find(item => item.type === "function_call");
+  assert.equal(call.name, "mcp__files__read");
+  const history = [call, { type: "function_call_output", call_id: call.call_id, output: "review complete" }];
+  const { exit } = await result(await request("tools", { tools, history }));
+  assert.deepEqual(exit, { summary: "review complete", files: ["probe.txt"] });
+});
+
+test("headless approval is denied and only schema-valid results are synthesized", async t => {
+  const { request } = await setup(t);
+  const answer = await result(await request("task", { tools: [customExit] }));
+  assert.equal(answer.chunks.at(-1), "cancelled");
+  assert.deepEqual(answer.exit, { summary: "taskcancelled" });
+  const strict = { ...customExit, parameters: { ...customExit.parameters, required: ["summary", "files"] } };
+  for (const [task, exitTool, reason] of [["fail", customExit, /max_tokens/], ["task", strict, /exit_tool/]]) {
+    const events = await eventsFor(await request(task, { tools: [exitTool] }), "response.failed");
+    const failed = events.at(-1);
+    assert.match(failed.response.error.message, reason);
+    assert.ok(failed.response.output.every(item => item.type !== "function_call"));
+  }
 });
 
 test("session routing uses recorded launch workspaces and rejects missing identities", async t => {
