@@ -50,7 +50,7 @@ lines.on("line", line => {
   if (method === "session/new") {
     sessionId = sessionCount++ === 0 ? "child" : "child-" + sessionCount;
     mcp = params.mcpServers[0];
-    require("node:fs").appendFileSync("acp-events.jsonl", JSON.stringify({ method, pid: process.pid, sessionId }) + "\\n");
+    require("node:fs").appendFileSync("acp-events.jsonl", JSON.stringify({ method, pid: process.pid, sessionId, mcpUrl: mcp?.url }) + "\\n");
     require("node:fs").appendFileSync(process.env.POLYTOKEN_TEST_CWD_LOG || require("node:os").devNull, JSON.stringify({ cwd: params.cwd, processCwd: process.cwd() }) + "\\n");
     if (process.argv[1] === "claude" && params._meta?.claudeCode?.options?.tools?.length !== 0) {
       throw Error("Claude built-ins still enabled");
@@ -166,14 +166,30 @@ test("primary conversations stream text, resume tools, and surface upstream fail
   assert.equal(failed.at(-1).response.output[0].status, "incomplete");
 });
 
-test("primary turns reuse their ACP session, forward new tools, and reset on rewind", { timeout: 10000 }, async t => {
+test("retained ACP sessions keep MCP discovery between turns and reset on rewind", { timeout: 10000 }, async t => {
   const { cwd, request } = await setup(t);
+  const tools = [{ type: "function", name: "mcp__files__read" }];
   const user = text => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
   const firstInput = [user("first turn")];
-  const first = await eventsFor(await request("", { tools: [], input: firstInput }));
+  const firstTools = [{ type: "function", name: "first_turn_tool" }];
+  const first = await eventsFor(await request("", { tools: firstTools, input: firstInput }));
   const assistant = first.at(-1).response.output[0];
   assert.equal(assistant.role, "assistant");
-  const tools = [{ type: "function", name: "mcp__files__read" }];
+  const readEvents = async () => (await readFile(join(cwd, "acp-events.jsonl"), "utf8"))
+    .trim().split("\n").map(JSON.parse);
+  const [{ mcpUrl }] = await readEvents();
+  const mcp = (method, params = {}) => fetch(mcpUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(2000),
+  });
+  const listed = await mcp("tools/list");
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).result.tools.map(tool => tool.name), [firstTools[0].name]);
+  const idleCall = await mcp("tools/call", { name: firstTools[0].name, arguments: {} });
+  assert.equal((await idleCall.json()).result.isError, true);
+
   const secondInput = [...firstInput, assistant, user("tools")];
   const second = await eventsFor(await request("", { tools, input: secondInput }));
   const call = second.at(-1).response.output[0];
@@ -181,10 +197,12 @@ test("primary turns reuse their ACP session, forward new tools, and reset on rew
   const continuation = [...secondInput, call, { type: "function_call_output", call_id: call.call_id, output: "second turn marker" }];
   const resumed = await eventsFor(await request("", { tools, input: continuation }));
   assert.equal(resumed.at(-1).response.output[0].content[0].text, "second turn marker");
+  assert.deepEqual((await (await mcp("tools/list")).json()).result.tools.map(tool => tool.name), [tools[0].name]);
 
   const rewind = [user("replacement turn")];
   await eventsFor(await request("", { tools: [], input: rewind }));
-  const events = (await readFile(join(cwd, "acp-events.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal((await mcp("tools/list")).status, 401);
+  const events = await readEvents();
   const sessions = events.filter(event => event.method === "session/new");
   const prompts = events.filter(event => event.method === "session/prompt");
   assert.equal(sessions.length, 2);

@@ -23,7 +23,7 @@ export class ToolRelay {
   private summary?: string;
   private tools: FunctionTool[];
 
-  constructor(response: ServerResponse, tools: FunctionTool[], readonly path: string) {
+  constructor(response: ServerResponse, tools: FunctionTool[]) {
     this.tools = tools;
     if (tools.some(tool => tool.name === "exit_tool")) this.summary = "";
     this.phase = { kind: "streaming", stream: responseStream(response, this.controller) };

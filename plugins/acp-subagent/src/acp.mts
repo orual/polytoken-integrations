@@ -99,7 +99,12 @@ class Keeper {
   readonly path = `/mcp/${crypto.randomUUID()}`;
   readonly controller = new AbortController();
   readonly ready: Promise<ActiveSession>;
-  active?: ToolRelay;
+  active?: {
+    relay: ToolRelay;
+    session: string | undefined;
+    conversation: string | undefined;
+  };
+  catalog: ToolRelay["catalog"] = [];
   history: string[] = [];
   model = "";
   effort?: string;
@@ -117,7 +122,7 @@ class Keeper {
         update: update => {
           if (!this.active) return;
           if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-            this.active.text(update.content.text);
+            this.active.relay.text(update.content.text);
           } else if (update.sessionUpdate === "usage_update") {
             windows.set(`${options.kind}/${this.model}`, update.size);
           }
@@ -135,13 +140,14 @@ class Keeper {
 
 export async function startBridge(options: BridgeOptions) {
   if (!/^[!-~]{32,}$/.test(options.token)) throw new Error("Set POLYTOKEN_ACP_TOKEN to at least 32 random ASCII characters.");
-  const relays = new Map<string, { relay: ToolRelay; session: string | undefined; conversation: string | undefined }>();
+  // The agent can discover MCP tools for as long as its ACP session is alive.
+  const endpoints = new Map<string, Keeper>();
   const shutdown = new AbortController();
   const sessions = new Map<string, Keeper>();
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
-    const mcp = relays.get(req.url ?? "");
-    if (mcp) return serveTools(mcp.relay, req, res);
+    const mcp = endpoints.get(req.url ?? "");
+    if (mcp) return serveTools(req, res, mcp.catalog, mcp.active?.relay);
     if (req.headers.authorization !== `Bearer ${options.token}`) return res.writeHead(401).end();
     if (req.method === "GET" && req.url === "/v1/models") {
       const connection = new AbortController();
@@ -161,7 +167,11 @@ export async function startBridge(options: BridgeOptions) {
     const session = req.headers["x-polytoken-session"];
     const conversation = req.headers["x-polytoken-conversation"];
     if (Array.isArray(session) || Array.isArray(conversation)) return res.writeHead(400).end("Invalid session headers");
-    const waiting = (id: string) => [...relays.values()].find(entry => entry.relay.pendingCall === id);
+    function waiting(id: string) {
+      for (const { active } of endpoints.values()) {
+        if (active?.relay.pendingCall === id) return active;
+      }
+    }
     const turn = await readTurn(req, id => !!waiting(id));
     if (turn.kind === "result") {
       const entry = waiting(turn.callId);
@@ -194,14 +204,18 @@ export async function startBridge(options: BridgeOptions) {
       keeper = undefined;
     }
     if (!keeper) {
-      keeper = new Keeper(launch, { ...target, cwd, approve: options.approve }, req.socket.localPort!, () => sessions.delete(key));
-      sessions.set(key, keeper);
+      const created = new Keeper(launch, { ...target, cwd, approve: options.approve }, req.socket.localPort!, () => {
+        sessions.delete(key);
+        endpoints.delete(created.path);
+      });
+      sessions.set(key, created);
+      endpoints.set(created.path, created);
+      keeper = created;
     }
     clearTimeout(keeper.idle);
-    const relay = new ToolRelay(res, turn.tools, keeper.path);
+    const relay = new ToolRelay(res, turn.tools);
     relay.history = turn.history;
-    keeper.active = relay;
-    relays.set(keeper.path, { relay, session, conversation });
+    keeper.active = { relay, session, conversation };
     const stop = () => keeper.controller.abort();
     relay.controller.signal.addEventListener("abort", stop);
     try {
@@ -227,8 +241,8 @@ export async function startBridge(options: BridgeOptions) {
       stop();
       relay.finish(undefined, error instanceof Error ? error : new Error(String(error)));
     } finally {
+      keeper.catalog = relay.catalog;
       keeper.active = undefined;
-      relays.delete(keeper.path);
     }
   }
 
@@ -246,8 +260,8 @@ export async function startBridge(options: BridgeOptions) {
     address: server.address(),
     dispose() {
       shutdown.abort();
+      for (const { active } of endpoints.values()) active?.relay.controller.abort();
       for (const keeper of sessions.values()) keeper.controller.abort();
-      for (const { relay } of relays.values()) relay.controller.abort();
       server.close();
       server.closeAllConnections();
     },
