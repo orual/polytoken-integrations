@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
+import { watch } from "node:fs";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -81,7 +82,12 @@ lines.on("line", line => {
     send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
     send({ id: prompt, result: { stopReason: "end_turn" } });
   }
-  if (method === "session/cancel") require("node:fs").writeFileSync(params.sessionId, "cancelled");
+  if (method === "session/cancel") {
+    const fs = require("node:fs");
+    const marker = "cancelled-" + process.pid + ".tmp";
+    fs.writeFileSync(marker, "cancelled");
+    fs.renameSync(marker, params.sessionId);
+  }
 });`;
 
 async function setup(t, approve, launch = cwd => [
@@ -324,24 +330,25 @@ test("session routing uses recorded launch workspaces and rejects missing identi
   assert.equal((await request(`${thread}.general-purpose:missing`)).status, 502);
 });
 
-test("disconnect during approval cancels the ACP session in the selected workspace", async t => {
+test("disconnect during approval cancels the ACP session in the selected workspace", { timeout: 10000 }, async t => {
   const requested = Promise.withResolvers();
   const approval = Promise.withResolvers();
   const { cwd, request } = await setup(t, () => {
     requested.resolve();
     return approval.promise;
   });
-  const abort = new AbortController();
-  const response = request("task", { signal: abort.signal });
+  const response = await request("task", { signal: t.signal });
   await requested.promise;
-  await response;
-  const changes = watch(cwd, { signal: AbortSignal.timeout(5000) });
+  const cancelled = Promise.withResolvers();
+  const watcher = watch(cwd, { signal: t.signal }, (_event, filename) => {
+    if (filename === "child") cancelled.resolve();
+  });
   try {
-    const cancelled = changes.next();
-    abort.abort();
-    assert.equal((await cancelled).value.filename, "child");
+    await response.body.cancel();
+    await cancelled.promise;
+    assert.equal(await readFile(join(cwd, "child"), "utf8"), "cancelled");
   } finally {
+    watcher.close();
     approval.resolve(false);
-    await changes.return();
   }
 });

@@ -6,6 +6,7 @@ import {
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
@@ -58,10 +59,11 @@ export async function withSession<T>(
   const input = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
   const connection = app.connect(ndJsonStream(Writable.toWeb(child.stdin), input));
   const { agent } = connection;
+  let cancellation: Promise<void> | undefined;
   function abort() {
     if (!sessionId) return connection.close();
     void agent.notify("session/cancel", { sessionId }).catch(() => {});
-    setTimeout(() => connection.close(), 500).unref();
+    cancellation = delay(500, undefined, { ref: false }).then(() => connection.close());
   }
   signal.addEventListener("abort", abort, { once: true });
   try {
@@ -86,6 +88,9 @@ export async function withSession<T>(
     return result;
   } finally {
     signal.removeEventListener("abort", abort);
+    // The owner can return as soon as it observes abort. Keep stdin and the
+    // process alive long enough for the peer to receive session/cancel.
+    if (cancellation) await Promise.race([closed, cancellation]);
     connection.close();
     child.stdin.end();
     const kill = setTimeout(() => child.kill("SIGKILL"), 2000).unref();
