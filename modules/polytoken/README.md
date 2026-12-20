@@ -114,7 +114,18 @@ With `settings.config_command_substitution = true`, activation creates a private
 
 `projects` defaults to `[]`. Activation installs or updates the plugin in each listed project after the CLI bootstrap. For other projects run `polytoken-install-acp-subagent /absolute/path/to/project` (add `--replace` to update). `allowUnsignedLocal` permits unsigned plugins for **all projects** on the host. Polytoken asks you to approve each package on first load and after changes.
 
-Run `polytoken-acp-subagent` in the workspace or use **Polytoken: Start ACP Subagent Bridge…** in VS Code. Delegate to `acp-subagent:agy` or `acp-subagent:claude` with the normal `subagent` tool. See [ACP subagents](../../plugins/acp-subagent/README.md) for model overrides and permissions.
+Run `polytoken-acp-subagent` in the workspace or use **Polytoken: Start ACP Subagent Bridge…** in VS Code. To start the bridge automatically for one workspace, configure the Home Manager systemd user service:
+
+```nix
+programs.polytoken.acp.subagent.service = {
+  enable = true;
+  workspace = "/home/me/src/project";
+};
+```
+
+The workspace must be an absolute path and must exist when the service starts. All sessions through this bridge use that workspace, even when requested from another project. The service listens on `127.0.0.1:8743`, so stop any manually started bridge before starting it. The bridge reads the existing token from `$XDG_DATA_HOME/polytoken/acp-subagent/token`; when command substitution is disabled, provide the same token to the service through the systemd user environment or create that file separately. The service has no terminal, so native ACP permission requests are declined. Use an interactive bridge when you need to approve them. The service starts with the user systemd manager; enable user lingering separately if it must run without a login.
+
+Delegate to `acp-subagent:agy` or `acp-subagent:claude` with the normal `subagent` tool. See [ACP subagents](../../plugins/acp-subagent/README.md) for model overrides and permissions.
 
 ## ACP, Petal, and Zed
 

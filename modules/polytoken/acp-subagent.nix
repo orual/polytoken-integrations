@@ -44,6 +44,15 @@ in {
       example = ["/home/me/src/project"];
       description = "Absolute project directories where activation installs or updates the acp-subagent plugin.";
     };
+    service = {
+      enable = lib.mkEnableOption "starting the ACP bridge as a systemd user service";
+      workspace = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/home/me/src/project";
+        description = "Absolute workspace directory used for all ACP subagent sessions started by the service.";
+      };
+    };
     allowUnsignedLocal = lib.mkEnableOption "unsigned local plugins for every Polytoken project on this host";
   };
 
@@ -52,6 +61,10 @@ in {
       {
         assertion = builtins.all (lib.hasPrefix "/") cfg.projects;
         message = "programs.polytoken.acp.subagent.projects must contain absolute paths.";
+      }
+      {
+        assertion = !cfg.service.enable || (cfg.service.workspace != null && lib.hasPrefix "/" cfg.service.workspace);
+        message = "programs.polytoken.acp.subagent.service.workspace must be an absolute path when the service is enabled.";
       }
     ];
     home.packages =
@@ -63,6 +76,27 @@ in {
       POLYTOKEN_AGY = lib.mkIf cfg.agy.enable (lib.getExe' cfg.agy.package "agy");
       POLYTOKEN_CLAUDE_ACP = lib.mkIf cfg.claude.enable (lib.getExe' cfg.claude.package "claude-agent-acp");
       POLYTOKEN_CLAUDE_CODE = lib.mkIf cfg.claude.enable (lib.getExe' cfg.claude.cliPackage "claude");
+    };
+    systemd.user.services.polytoken-acp-subagent = lib.mkIf cfg.service.enable {
+      Unit.Description = "Polytoken ACP subagent bridge";
+      Install.WantedBy = ["default.target"];
+      Service = {
+        ExecStart = lib.getExe cfg.package;
+        WorkingDirectory = cfg.service.workspace;
+        Restart = "on-failure";
+        RestartSec = 5;
+        Environment =
+          [
+            "PATH=${config.home.profileDirectory}/bin:${config.home.homeDirectory}/.local/bin:/run/current-system/sw/bin"
+            "XDG_DATA_HOME=${config.xdg.dataHome}"
+            "POLYTOKEN_ACP_AGENTS=${lib.concatStringsSep "," cfg.agents}"
+          ]
+          ++ lib.optional cfg.agy.enable "POLYTOKEN_AGY=${lib.getExe' cfg.agy.package "agy"}"
+          ++ lib.optionals cfg.claude.enable [
+            "POLYTOKEN_CLAUDE_ACP=${lib.getExe' cfg.claude.package "claude-agent-acp"}"
+            "POLYTOKEN_CLAUDE_CODE=${lib.getExe' cfg.claude.cliPackage "claude"}"
+          ];
+      };
     };
     programs.polytoken.settings.plugin_trust.allow_unsigned_local = lib.mkIf cfg.allowUnsignedLocal true;
     programs.polytoken.settings.providers.acp-bridge.auth.key =
