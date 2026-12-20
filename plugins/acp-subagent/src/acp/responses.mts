@@ -49,7 +49,10 @@ const request = z.object({
 
 export async function readTurn(req: IncomingMessage, waiting: (id: string) => boolean) {
   const body = request.parse(await json(req));
-  const { tools, input, model, instructions, reasoning } = body;
+  const { tools, model, instructions, reasoning } = body;
+  const input = body.input.filter(item => item.type !== "reasoning");
+  const history = input.map(item => JSON.stringify(item.type === "message"
+    ? [item.role, parts(item.content)] : item));
   // Only the most recent output can resume an outstanding call. Earlier
   // results are transcript history, including when forking a previous job.
   const last = input.find(item => item.type === "function_call_output" && waiting(item.call_id));
@@ -58,8 +61,13 @@ export async function readTurn(req: IncomingMessage, waiting: (id: string) => bo
     for (const item of input.slice(input.indexOf(last) + 1)) {
       if (item.type === "message") output.push(...parts(item.content));
     }
-    return { kind: "result" as const, tools, callId: last.call_id, output };
+    return { kind: "result" as const, tools, callId: last.call_id, output, history };
   }
+  return { kind: "task" as const, tools, model, effort: reasoning?.effort, history, instructions,
+    prompt: (offset: number) => render(input.slice(offset), offset ? undefined : instructions) };
+}
+
+function render(input: z.infer<typeof inputItem>[], instructions?: string) {
   const prompt: Part[] = [];
   if (instructions) prompt.push({ type: "text", text: instructions });
   for (const item of input) {
@@ -72,7 +80,7 @@ export async function readTurn(req: IncomingMessage, waiting: (id: string) => bo
       prompt.push({ type: "text", text: `Tool result ${item.call_id}:\n` }, ...parts(item.output));
     }
   }
-  return { kind: "task" as const, tools, prompt, model, effort: reasoning?.effort };
+  return prompt;
 }
 
 function tokenUsage(usage: Usage) {

@@ -79,7 +79,7 @@ export async function withSession<T>(
     });
     sessionId = session.sessionId;
     signal.throwIfAborted();
-    const result = await run(agent, session);
+    const result = await Promise.race([run(agent, session), closed.then(() => { throw new Error("ACP process exited"); })]);
     if (options.kind === "claude" && init.agentCapabilities?.sessionCapabilities?.close && !signal.aborted) {
       await agent.request("session/close", { sessionId });
     }

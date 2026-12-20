@@ -10,12 +10,14 @@ import { configure, discoverModels, withSession, type AgentOptions } from "./acp
 import { serveTools } from "./acp/mcp.mjs";
 import { ToolRelay } from "./acp/relay.mjs";
 import { readTurn } from "./acp/responses.mjs";
+import { launchWorkspace } from "./acp/workspace.mjs";
 
 interface BridgeOptions {
   agents: AgentOptions[];
   approve?: AgentOptions["approve"];
   token: string;
   port?: number;
+  sessionWorkspaces?: boolean;
 }
 
 export async function bridgeToken(): Promise<string | undefined> {
@@ -91,14 +93,55 @@ export async function modelConfig(agents: AgentOptions[], template: string, sign
   return `${template.trimEnd()}\nmodelgroups:\n${groups.join("\n")}\nmodels:\n${entries.join("\n")}\n`;
 }
 
+type ActiveSession = { agent: Parameters<typeof configure>[0]; session: Parameters<typeof configure>[1] };
+
+class Keeper {
+  readonly path = `/mcp/${crypto.randomUUID()}`;
+  readonly controller = new AbortController();
+  readonly ready: Promise<ActiveSession>;
+  active?: ToolRelay;
+  history: string[] = [];
+  model = "";
+  effort?: string;
+  idle?: NodeJS.Timeout;
+
+  constructor(readonly launch: string, options: AgentOptions, port: number, remove: () => void) {
+    const { signal } = this.controller;
+    signal.addEventListener("abort", () => {
+      clearTimeout(this.idle);
+      remove();
+    }, { once: true });
+    this.ready = new Promise((resolve, reject) => {
+      void withSession(options, {
+        signal, toolsUrl: `http://127.0.0.1:${port}${this.path}`,
+        update: update => {
+          if (!this.active) return;
+          if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
+            this.active.text(update.content.text);
+          } else if (update.sessionUpdate === "usage_update") {
+            windows.set(`${options.kind}/${this.model}`, update.size);
+          }
+        },
+      }, async (agent, session) => {
+        resolve({ agent, session });
+        await once(signal, "abort");
+      }).catch(error => {
+        reject(error);
+        this.controller.abort(error);
+      });
+    });
+  }
+}
+
 export async function startBridge(options: BridgeOptions) {
   if (!/^[!-~]{32,}$/.test(options.token)) throw new Error("Set POLYTOKEN_ACP_TOKEN to at least 32 random ASCII characters.");
-  const relays = new Map<string, ToolRelay>();
+  const relays = new Map<string, { relay: ToolRelay; session: string | undefined; conversation: string | undefined }>();
   const shutdown = new AbortController();
+  const sessions = new Map<string, Keeper>();
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const mcp = relays.get(req.url ?? "");
-    if (mcp) return serveTools(mcp, req, res);
+    if (mcp) return serveTools(mcp.relay, req, res);
     if (req.headers.authorization !== `Bearer ${options.token}`) return res.writeHead(401).end();
     if (req.method === "GET" && req.url === "/v1/models") {
       const connection = new AbortController();
@@ -115,44 +158,77 @@ export async function startBridge(options: BridgeOptions) {
     }
     if (req.method !== "POST" || req.url !== "/v1/responses") return res.writeHead(404).end();
 
-    const waiting = (id: string) => [...relays.values()].find(relay => relay.pendingCall === id);
+    const session = req.headers["x-polytoken-session"];
+    const conversation = req.headers["x-polytoken-conversation"];
+    if (Array.isArray(session) || Array.isArray(conversation)) return res.writeHead(400).end("Invalid session headers");
+    const waiting = (id: string) => [...relays.values()].find(entry => entry.relay.pendingCall === id);
     const turn = await readTurn(req, id => !!waiting(id));
     if (turn.kind === "result") {
-      const relay = waiting(turn.callId);
-      if (!relay) return res.writeHead(409).end("Tool call already completed");
-      return relay.resume(res, turn.tools, turn.output);
+      const entry = waiting(turn.callId);
+      if (!entry) return res.writeHead(409).end("Tool call already completed");
+      if (entry.session !== session || entry.conversation !== conversation) {
+        return res.writeHead(409).end("Tool call belongs to another conversation");
+      }
+      entry.relay.history = turn.history;
+      return entry.relay.resume(res, turn.tools, turn.output);
     }
     if (res.destroyed || shutdown.signal.aborted) return;
     const named = options.agents.find(agent => turn.model.startsWith(`${agent.kind}/`));
     const target = named ?? (options.agents.length === 1 ? options.agents[0] : undefined);
     if (!target) return res.writeHead(400).end(`No ACP agent configured for ${turn.model}`);
     const model = named ? turn.model.slice(target.kind.length + 1) : turn.model;
-    const relay = new ToolRelay(res, turn.tools);
-    relays.set(relay.path, relay);
-    const signal = relay.controller.signal;
+    const connection = new AbortController();
+    res.once("close", () => connection.abort());
+    const cwd = options.sessionWorkspaces
+      ? await launchWorkspace(req.headers, AbortSignal.any([connection.signal, shutdown.signal]))
+      : target.cwd;
+    if (res.destroyed || shutdown.signal.aborted) return;
+    const identified = session && conversation && !turn.tools.some(tool => tool.name === "exit_tool");
+    const key = identified ? JSON.stringify([session, conversation]) : crypto.randomUUID();
+    const launch = JSON.stringify([target.kind, cwd, turn.instructions]);
+    let keeper = sessions.get(key);
+    if (keeper?.active) return res.writeHead(409).end("Conversation already active");
+    if (keeper && (keeper.launch !== launch || keeper.history.length >= turn.history.length ||
+        !keeper.history.every((item, i) => item === turn.history[i]))) {
+      keeper.controller.abort();
+      keeper = undefined;
+    }
+    if (!keeper) {
+      keeper = new Keeper(launch, { ...target, cwd, approve: options.approve }, req.socket.localPort!, () => sessions.delete(key));
+      sessions.set(key, keeper);
+    }
+    clearTimeout(keeper.idle);
+    const relay = new ToolRelay(res, turn.tools, keeper.path);
+    relay.history = turn.history;
+    keeper.active = relay;
+    relays.set(keeper.path, { relay, session, conversation });
+    const stop = () => keeper.controller.abort();
+    relay.controller.signal.addEventListener("abort", stop);
     try {
-      const result = await withSession<PromptResponse>({ ...target, approve: options.approve }, {
-        signal,
-        toolsUrl: `http://127.0.0.1:${req.socket.localPort}${relay.path}`,
-        update(update) {
-          if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-            relay.text(update.content.text);
-          } else if (update.sessionUpdate === "usage_update") {
-            windows.set(`${target.kind}/${model}`, update.size);
-          }
-        },
-      }, async (agent, session) => {
-        await configure(agent, session, model, turn.effort);
-        signal.throwIfAborted();
-        const request: PromptRequest = { sessionId: session.sessionId, prompt: turn.prompt };
-        return agent.request("session/prompt", request);
-      });
+      const { agent, session: acp } = await keeper.ready;
+      if (keeper.model !== model || keeper.effort !== turn.effort) {
+        await configure(agent, acp, model, turn.effort);
+        keeper.model = model;
+        keeper.effort = turn.effort;
+      }
+      keeper.controller.signal.throwIfAborted();
+      const request: PromptRequest = { sessionId: acp.sessionId, prompt: turn.prompt(keeper.history.length) };
+      const result: PromptResponse = await agent.request("session/prompt", request);
+      relay.controller.signal.removeEventListener("abort", stop);
       const error = result.stopReason === "end_turn" ? undefined : new Error(`ACP stopped: ${result.stopReason}`);
+      if (error || !identified || turn.tools.some(tool => tool.name === "exit_tool")) stop();
+      else {
+        keeper.history = relay.history;
+        if (relay.answer) keeper.history.push(JSON.stringify(["assistant", [{ type: "text", text: relay.answer }]]));
+        keeper.idle = setTimeout(stop, 30 * 60_000).unref();
+      }
       relay.finish(result.usage ?? undefined, error);
     } catch (error) {
+      stop();
       relay.finish(undefined, error instanceof Error ? error : new Error(String(error)));
     } finally {
-      relays.delete(relay.path);
+      keeper.active = undefined;
+      relays.delete(keeper.path);
     }
   }
 
@@ -170,7 +246,8 @@ export async function startBridge(options: BridgeOptions) {
     address: server.address(),
     dispose() {
       shutdown.abort();
-      for (const relay of relays.values()) relay.controller.abort();
+      for (const keeper of sessions.values()) keeper.controller.abort();
+      for (const { relay } of relays.values()) relay.controller.abort();
       server.close();
       server.closeAllConnections();
     },

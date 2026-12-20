@@ -56,7 +56,7 @@ if (config) {
   }
   let prompts = Promise.resolve();
   const bridge = await startBridge({
-    agents, token: token ?? "",
+    agents, token: token ?? "", sessionWorkspaces: process.env.POLYTOKEN_ACP_SESSION_WORKSPACES === "1",
     approve(tool, signal) {
       if (process.send) return askParent({ type: "permission", tool }, signal).then(answer => answer === true);
       const answer = prompts.then(async () => {

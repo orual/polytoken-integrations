@@ -149,6 +149,7 @@
           cliPackage = pkgs.writeShellScriptBin "claude" "exit 0";
         };
         allowUnsignedLocal = true;
+        service.enable = true;
         projects = ["/@POLYTOKEN_TEST_HOME@/some project"];
       };
       settings =
@@ -157,6 +158,14 @@
           config_command_substitution = true;
           modelgroups.agy = "agy/test(low)";
         };
+    };
+    claudeOnly = mkHome {
+      enable = true;
+      acp.subagent = {
+        enable = true;
+        package = testBridge;
+        agents = ["claude"];
+      };
     };
     desktop = mkHome {
       enable = true;
@@ -284,6 +293,12 @@
 in
   assert rejected "bad__name" {};
   assert builtins.all (a: a.assertion) homes.subagent.config.assertions;
+  assert builtins.elem "POLYTOKEN_ACP_SESSION_WORKSPACES=1" homes.subagent.config.systemd.user.services.polytoken-acp-subagent.Service.Environment;
+  assert homes.subagent.config.xdg.configFile."polytoken/subagents/agy.md".source == ../plugins/acp-subagent/resources/subagents/agy.md;
+  assert homes.subagent.config.xdg.configFile."polytoken/subagents/claude.md".source == ../plugins/acp-subagent/resources/subagents/claude.md;
+  assert homes.claudeOnly.config.xdg.configFile ? "polytoken/subagents/claude.md";
+  assert !(homes.claudeOnly.config.xdg.configFile ? "polytoken/subagents/agy.md");
+  assert !(homes.empty.config.xdg.configFile ? "polytoken/subagents/agy.md");
   assert !(homes.subagent.config.home.activation ? polytokenPetal);
   assert rejected "legacy" {type = "sse";};
   assert rejected "broken" {headers.Authorization = "{env:bad-ref}";};

@@ -50,7 +50,7 @@ in {
         type = lib.types.nullOr lib.types.str;
         default = null;
         example = "/home/me/src/project";
-        description = "Absolute workspace directory used for all ACP subagent sessions started by the service.";
+        description = "Optional absolute workspace directory used for all ACP sessions. When unset, each session uses its Polytoken launch workspace.";
       };
     };
     allowUnsignedLocal = lib.mkEnableOption "unsigned local plugins for every Polytoken project on this host";
@@ -63,10 +63,13 @@ in {
         message = "programs.polytoken.acp.subagent.projects must contain absolute paths.";
       }
       {
-        assertion = !cfg.service.enable || (cfg.service.workspace != null && lib.hasPrefix "/" cfg.service.workspace);
-        message = "programs.polytoken.acp.subagent.service.workspace must be an absolute path when the service is enabled.";
+        assertion = cfg.service.workspace == null || lib.hasPrefix "/" cfg.service.workspace;
+        message = "programs.polytoken.acp.subagent.service.workspace must be an absolute path when set.";
       }
     ];
+    xdg.configFile = lib.genAttrs (map (agent: "polytoken/subagents/${agent}.md") cfg.agents) (path: {
+      source = ../../plugins/acp-subagent/resources/subagents + "/${builtins.baseNameOf path}";
+    });
     home.packages =
       [cfg.package]
       ++ lib.optional cfg.agy.enable cfg.agy.package
@@ -82,7 +85,7 @@ in {
       Install.WantedBy = ["default.target"];
       Service = {
         ExecStart = lib.getExe cfg.package;
-        WorkingDirectory = cfg.service.workspace;
+        WorkingDirectory = if cfg.service.workspace == null then config.home.homeDirectory else cfg.service.workspace;
         Restart = "on-failure";
         RestartSec = 5;
         Environment =
@@ -91,6 +94,7 @@ in {
             "XDG_DATA_HOME=${config.xdg.dataHome}"
             "POLYTOKEN_ACP_AGENTS=${lib.concatStringsSep "," cfg.agents}"
           ]
+          ++ lib.optional (cfg.service.workspace == null) "POLYTOKEN_ACP_SESSION_WORKSPACES=1"
           ++ lib.optional cfg.agy.enable "POLYTOKEN_AGY=${lib.getExe' cfg.agy.package "agy"}"
           ++ lib.optionals cfg.claude.enable [
             "POLYTOKEN_CLAUDE_ACP=${lib.getExe' cfg.claude.package "claude-agent-acp"}"

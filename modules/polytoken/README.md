@@ -94,8 +94,6 @@ programs.polytoken = {
     enable = true;
     agy.enable = true;
     claude.enable = true;
-    allowUnsignedLocal = true;
-    projects = [ "/home/me/src/project" ];
   };
   settings = {
     config_command_substitution = true;
@@ -112,20 +110,13 @@ Activation runs `polytoken-acp-subagent --config` against each selected agent. I
 
 With `settings.config_command_substitution = true`, activation creates a private token under `$XDG_DATA_HOME/polytoken/acp-subagent/` if missing. The CLI and VS Code read it at runtime. Command substitution allows Polytoken to run shell commands from configuration. To leave it disabled, export `POLYTOKEN_ACP_TOKEN` before starting Polytoken or the bridge instead. Never put the token in Nix.
 
-`projects` defaults to `[]`. Activation installs or updates the plugin in each listed project after the CLI bootstrap. For other projects run `polytoken-install-acp-subagent /absolute/path/to/project` (add `--replace` to update). `allowUnsignedLocal` permits unsigned plugins for **all projects** on the host. Polytoken asks you to approve each package on first load and after changes.
+Home Manager installs the selected definitions in `$XDG_CONFIG_HOME/polytoken/subagents/`, making `agy` and `claude` available across projects. Project definitions with the same name take precedence. If you also want the namespaced plugin definitions, set `projects` to the absolute project paths and opt in to `allowUnsignedLocal`. This permits unsigned plugins for **all projects** on the host, and Polytoken asks you to approve each package on first load and after changes.
 
-Run `polytoken-acp-subagent` in the workspace or use **Polytoken: Start ACP Subagent Bridge…** in VS Code. To start the bridge automatically for one workspace, configure the Home Manager systemd user service:
+Run `polytoken-acp-subagent` in the workspace or use **Polytoken: Start ACP Subagent Bridge…** in VS Code. To start the bridge automatically, set `programs.polytoken.acp.subagent.service.enable = true;`. The service uses each Polytoken session's launch workspace, including a subagent's selected launch directory. Polytoken session headers and retained session records must be available to the bridge. To use one fixed workspace, set `service.workspace` to an existing absolute path.
 
-```nix
-programs.polytoken.acp.subagent.service = {
-  enable = true;
-  workspace = "/home/me/src/project";
-};
-```
+The service listens on `127.0.0.1:8743`, so stop any manually started bridge before starting it. The bridge reads the existing token from `$XDG_DATA_HOME/polytoken/acp-subagent/token`; when command substitution is disabled, provide the same token to the service through the systemd user environment or create that file separately. The service has no terminal, so native ACP permission requests are declined. Use an interactive bridge when you need to approve them. The service starts with the user systemd manager; enable user lingering separately if it must run without a login.
 
-The workspace must be an absolute path and must exist when the service starts. All sessions through this bridge use that workspace, even when requested from another project. The service listens on `127.0.0.1:8743`, so stop any manually started bridge before starting it. The bridge reads the existing token from `$XDG_DATA_HOME/polytoken/acp-subagent/token`; when command substitution is disabled, provide the same token to the service through the systemd user environment or create that file separately. The service has no terminal, so native ACP permission requests are declined. Use an interactive bridge when you need to approve them. The service starts with the user systemd manager; enable user lingering separately if it must run without a login.
-
-Delegate to `acp-subagent:agy` or `acp-subagent:claude` with the normal `subagent` tool. See [ACP subagents](../../plugins/acp-subagent/README.md) for model overrides and permissions.
+Delegate to `agy` or `claude` with the normal `subagent` tool. See [ACP subagents](../../plugins/acp-subagent/README.md) for model overrides and permissions.
 
 ## ACP, Petal, and Zed
 

@@ -16,13 +16,14 @@ type Phase =
 // current response and waits for Polytoken's next request with its call_id.
 export class ToolRelay {
   readonly controller = new AbortController();
-  readonly path = `/mcp/${crypto.randomUUID()}`;
+  history: string[] = [];
+  answer = "";
   private phase: Phase;
   private queue = Promise.resolve();
   private summary?: string;
   private tools: FunctionTool[];
 
-  constructor(response: ServerResponse, tools: FunctionTool[]) {
+  constructor(response: ServerResponse, tools: FunctionTool[], readonly path: string) {
     this.tools = tools;
     if (tools.some(tool => tool.name === "exit_tool")) this.summary = "";
     this.phase = { kind: "streaming", stream: responseStream(response, this.controller) };
@@ -40,6 +41,7 @@ export class ToolRelay {
   }
 
   text(delta: string) {
+    this.answer += delta;
     if (this.summary !== undefined) this.summary += delta;
     const phase = this.phase;
     if (phase.kind === "waiting") phase.buffered += delta;
@@ -48,6 +50,7 @@ export class ToolRelay {
 
   resume(response: ServerResponse, tools: FunctionTool[], output: Part[]) {
     const waiting = this.phase;
+    this.answer = waiting.kind === "waiting" ? waiting.buffered : "";
     if (waiting.kind !== "waiting") throw new Error("No outstanding Polytoken tool call");
     this.tools = tools;
     const stream = responseStream(response, this.controller);

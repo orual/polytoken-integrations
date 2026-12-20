@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, watch, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { antigravity, claude, modelConfig, startBridge } from "../dist/acp.mjs";
 const agent = `
 const lines = require("node:readline").createInterface({ input: process.stdin });
 const send = message => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
-const sessionId = "child";
+let sessionId = "child", sessionCount = 0;
 let prompt, mcp;
 async function call(method, params) {
   const response = await fetch(mcp.url, {
@@ -21,10 +21,10 @@ async function call(method, params) {
   if (!message.result) throw Error(JSON.stringify(message));
   return message.result;
 }
-async function useTools(id, blocks) {
+async function useTools(id) {
   const { tools } = await call("tools/list", {});
   const read = tools.find(t => t.name === "mcp__files__read");
-  if (!read || blocks[0].text !== "internal") throw Error("Missing tool or instructions");
+  if (!read) throw Error("Missing tool");
   const result = await call("tools/call", { name: read.name, arguments: { path: "probe.txt" } });
   if (!tools.some(t => t.name === "exit_tool")) {
     send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: result.content[0] } } });
@@ -48,7 +48,10 @@ lines.on("line", line => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
   if (method === "session/new") {
+    sessionId = sessionCount++ === 0 ? "child" : "child-" + sessionCount;
     mcp = params.mcpServers[0];
+    require("node:fs").appendFileSync("acp-events.jsonl", JSON.stringify({ method, pid: process.pid, sessionId }) + "\\n");
+    require("node:fs").appendFileSync(process.env.POLYTOKEN_TEST_CWD_LOG || require("node:os").devNull, JSON.stringify({ cwd: params.cwd, processCwd: process.cwd() }) + "\\n");
     if (process.argv[1] === "claude" && params._meta?.claudeCode?.options?.tools?.length !== 0) {
       throw Error("Claude built-ins still enabled");
     }
@@ -60,13 +63,14 @@ lines.on("line", line => {
     send({ id, result: { configOptions: configOptions() } });
   }
   if (method === "session/prompt") {
+    require("node:fs").appendFileSync("acp-events.jsonl", JSON.stringify({ method, pid: process.pid, sessionId: params.sessionId, prompt: params.prompt }) + "\\n");
     prompt = id;
     const update = (sessionId, sessionUpdate, text) => send({ method: "session/update",
       params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } } });
     update("wrong", "agent_message_chunk", "other session");
     update(sessionId, "agent_thought_chunk", "private");
     const task = params.prompt.at(-1).text;
-    if (task === "tools") return useTools(id, params.prompt);
+    if (task === "tools") return useTools(id);
     update(sessionId, "agent_message_chunk", task === "selection" ? model + "/" + effort : task);
     if (task === "fail") return send({ id, result: { stopReason: "max_tokens" } });
     send({ id: 90, method: "session/request_permission", params: { sessionId, toolCall: { toolCallId: "edit", title: "Edit" },
@@ -91,11 +95,11 @@ async function setup(t, approve, launch = cwd => [
   const bridge = await startBridge(options);
   const url = `http://127.0.0.1:${bridge.address.port}/v1`;
   t.after(() => bridge.dispose());
-  function request(text, { key = token, signal, tools = [{ type: "function", name: "exit_tool" }], model = "agy/basic", effort, history = [] } = {}) {
+  function request(text, { key = token, signal, tools = [{ type: "function", name: "exit_tool" }], model = "agy/basic", effort, history = [], input, session = "session-a", conversation = "conversation-a" } = {}) {
     return fetch(`${url}/responses`, {
-      method: "POST", headers: { Authorization: `Bearer ${key}` }, signal,
+      method: "POST", headers: { Authorization: `Bearer ${key}`, "x-polytoken-session": session, "x-polytoken-conversation": conversation }, signal,
       body: JSON.stringify({ model, reasoning: effort && { effort }, stream: true, tools, instructions: "internal",
-        input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }, ...history] }),
+        input: input ?? [{ type: "message", role: "user", content: [{ type: "input_text", text }] }, ...history] }),
     });
   }
   return { cwd, request, options };
@@ -162,6 +166,36 @@ test("primary conversations stream text, resume tools, and surface upstream fail
   assert.equal(failed.at(-1).response.output[0].status, "incomplete");
 });
 
+test("primary turns reuse their ACP session, forward new tools, and reset on rewind", { timeout: 10000 }, async t => {
+  const { cwd, request } = await setup(t);
+  const user = text => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
+  const firstInput = [user("first turn")];
+  const first = await eventsFor(await request("", { tools: [], input: firstInput }));
+  const assistant = first.at(-1).response.output[0];
+  assert.equal(assistant.role, "assistant");
+  const tools = [{ type: "function", name: "mcp__files__read" }];
+  const secondInput = [...firstInput, assistant, user("tools")];
+  const second = await eventsFor(await request("", { tools, input: secondInput }));
+  const call = second.at(-1).response.output[0];
+  assert.equal(call.name, "mcp__files__read");
+  const continuation = [...secondInput, call, { type: "function_call_output", call_id: call.call_id, output: "second turn marker" }];
+  const resumed = await eventsFor(await request("", { tools, input: continuation }));
+  assert.equal(resumed.at(-1).response.output[0].content[0].text, "second turn marker");
+
+  const rewind = [user("replacement turn")];
+  await eventsFor(await request("", { tools: [], input: rewind }));
+  const events = (await readFile(join(cwd, "acp-events.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  const sessions = events.filter(event => event.method === "session/new");
+  const prompts = events.filter(event => event.method === "session/prompt");
+  assert.equal(sessions.length, 2);
+  assert.equal(prompts.length, 3);
+  assert.equal(prompts[0].pid, prompts[1].pid);
+  assert.equal(prompts[0].sessionId, prompts[1].sessionId);
+  assert.deepEqual(prompts[1].prompt, [{ type: "text", text: "tools" }]);
+  assert.ok(prompts[2].pid !== prompts[1].pid || prompts[2].sessionId !== prompts[1].sessionId);
+  assert.ok(prompts[2].prompt.some(part => part.text === "replacement turn"));
+});
+
 async function eventsFor(response, terminal = "response.completed") {
   assert.equal(response.status, 200);
   const events = (await response.text()).split("\n").filter(line => line.startsWith("data: {"))
@@ -192,6 +226,9 @@ test("MCP results resume the right concurrent ACP prompt; invalid exits can be c
     return call;
   }
   const [first, second] = await Promise.all([start("agy/basic"), start("claude/basic")]);
+  const wrongHistory = [first, { type: "function_call_output", call_id: first.call_id, output: "wrong" }];
+  assert.equal((await request("tools", { tools, history: wrongHistory, session: "session-b" })).status, 409);
+  assert.equal((await request("tools", { tools, history: wrongHistory, conversation: "conversation-b" })).status, 409);
   for (const [call, output] of [[second, "second"], [first, "first"]]) {
     const history = [call, { type: "function_call_output", call_id: call.call_id, output }];
     const { exit, usage } = await result(await request("tools", { tools, history }));
@@ -214,6 +251,42 @@ test("headless requests deny permissions; incomplete turns fail via the subagent
   const { request } = await setup(t);
   assert.equal((await result(await request("task"))).chunks.at(-1), "cancelled");
   assert.equal((await result(await request("fail"))).exit.success, false);
+});
+
+test("session routing uses recorded launch workspaces and rejects missing identities", async t => {
+  const root = await mkdtemp(join(tmpdir(), "polytoken-routing-"));
+  const previousData = process.env.XDG_DATA_HOME;
+  const previousLog = process.env.POLYTOKEN_TEST_CWD_LOG;
+  process.env.XDG_DATA_HOME = root;
+  process.env.POLYTOKEN_TEST_CWD_LOG = join(root, "cwd.log");
+  t.after(async () => {
+    if (previousData === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = previousData;
+    if (previousLog === undefined) delete process.env.POLYTOKEN_TEST_CWD_LOG; else process.env.POLYTOKEN_TEST_CWD_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+  const parent = join(root, "parent");
+  const child = join(parent, "child");
+  const directory = join(root, "polytoken", "sessions-v1", "session-123");
+  await mkdir(child, { recursive: true });
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "record.json"), JSON.stringify({ session_id: "session-123", project_path: parent }));
+  await writeFile(join(directory, "log.jsonl"), "");
+  const token = randomUUID();
+  const bridge = await startBridge({ agents: [{ kind: "agy", cwd: root, command: process.execPath, args: ["-e", agent] }], token, port: 0, sessionWorkspaces: true });
+  t.after(() => bridge.dispose());
+  const thread = `pt-thread-${"a".repeat(64)}`;
+  const request = conversation => fetch(`http://127.0.0.1:${bridge.address.port}/v1/responses`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "x-polytoken-session": "session-123", "x-polytoken-conversation": conversation },
+    body: JSON.stringify({ model: "agy/basic", stream: true, input: [{ type: "message", role: "user", content: "task" }] }),
+  });
+  await eventsFor(await request(thread));
+  const pending = request(`${thread}.general-purpose:child`);
+  await appendFile(join(directory, "log.jsonl"), JSON.stringify({ message: { type: "subagent_spawn_v2", handle: "general-purpose:child", launch: { cwd: child } } }) + "\n");
+  await eventsFor(await pending);
+  const seen = (await readFile(process.env.POLYTOKEN_TEST_CWD_LOG, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(seen, [{ cwd: parent, processCwd: parent }, { cwd: child, processCwd: child }]);
+  assert.equal((await request(`${thread}.../../invalid`)).status, 502);
+  assert.equal((await request(`${thread}.general-purpose:missing`)).status, 502);
 });
 
 test("disconnect during approval cancels the ACP session in the selected workspace", async t => {
