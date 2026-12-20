@@ -1,0 +1,338 @@
+Bound agy-backed Polytoken handoffs without shortening the live request.
+Export omitted history to private Petal state and flatten prior handoff wrappers.
+
+diff --git a/internal/proxy/editor_sessions.go b/internal/proxy/editor_sessions.go
+index 587f784..ddf0fcc 100644
+--- a/internal/proxy/editor_sessions.go
++++ b/internal/proxy/editor_sessions.go
+@@ -525 +525 @@ func (p *proxy) handleEditor(ctx context.Context, method string, raw json.RawMes
+-			prompt, err := handoffPrompt(stringField(s.request, "cwd"), s.lineage, s.handoff, params["prompt"])
++			prompt, err := handoffPrompt(stringField(s.request, "cwd"), s.lineage, s.handoff, s.route.Model, params["prompt"])
+diff --git a/internal/proxy/handoff.go b/internal/proxy/handoff.go
+index 14f227f..ca4d5e4 100644
+--- a/internal/proxy/handoff.go
++++ b/internal/proxy/handoff.go
+@@ -3,0 +4 @@ import (
++	"crypto/sha256"
+@@ -5,0 +7,4 @@ import (
++	"io"
++	"log/slog"
++	"os"
++	"path/filepath"
+@@ -7,0 +13 @@ import (
++	"unicode/utf8"
+@@ -10,0 +17 @@ import (
++	"petal/internal/paths"
+@@ -20 +27 @@ import (
+-func handoffPrompt(cwd string, lineage []historySegment, previous string, prompt json.RawMessage) (json.RawMessage, error) {
++func handoffPrompt(cwd string, lineage []historySegment, previous, targetModel string, prompt json.RawMessage) (json.RawMessage, error) {
+@@ -56,2 +63 @@ func handoffPrompt(cwd string, lineage []historySegment, previous string, prompt
+-	context := handoffText(rows)
+-	if context == "" {
++	if len(rows) == 0 {
+@@ -64 +70,37 @@ func handoffPrompt(cwd string, lineage []historySegment, previous string, prompt
+-	preamble, _ := json.Marshal(map[string]string{"type": "text", "text": context})
++	limit := int(^uint(0) >> 1)
++	bounded := strings.HasPrefix(targetModel, "polytoken/agy/")
++	if bounded {
++		// Leave space for the downstream prompt envelope; spend the budget on
++		// the live request before adding any history.
++		limit = agyHandoffBytes
++		for _, raw := range blocks {
++			var block Object
++			if json.Unmarshal(raw, &block) == nil {
++				limit -= len(stringField(block, "text")) + len(stringField(block, "uri")) + 2
++			}
++		}
++	}
++	budget := limit - len(handoffHeader) - len(handoffEnd)
++	if budget <= 0 {
++		return prompt, nil
++	}
++	body, shortened := handoffText(rows, budget, bounded)
++	if shortened {
++		note := "Some earlier context was omitted. The original remains in Petal's archive.\n\n"
++		if path, err := exportHandoff(cwd, previous, rows); err == nil {
++			note = fmt.Sprintf("Some earlier context was omitted. Read the archived transcript at %q if you need it.\n\n", path)
++		} else {
++			slog.Warn("could not export Petal handoff transcript", "error", err)
++		}
++		if len(note) > budget {
++			return prompt, nil
++		}
++		if len(body)+len(note) > budget {
++			body, _ = handoffText(rows, budget-len(note), bounded)
++		}
++		body = note + body
++	}
++	if body == "" {
++		return prompt, nil
++	}
++	preamble, _ := json.Marshal(map[string]string{"type": "text", "text": handoffHeader + body + handoffEnd})
+@@ -98 +140,7 @@ func lineageAvailable(cwd string, lineage []historySegment) error {
+-func handoffText(rows []sessiondb.ReadTranscriptRow) string {
++const (
++	agyHandoffBytes = 48 * 1024
++	handoffHeader   = "<conversation-so-far>\nThis conversation began with another model. It continues with you from here. Below is the conversation so far, oldest first. Answer the user's next message in that context.\n\n"
++	handoffEnd      = "</conversation-so-far>"
++)
++
++func handoffText(rows []sessiondb.ReadTranscriptRow, budget int, bounded bool) (string, bool) {
+@@ -105,2 +153,16 @@ func handoffText(rows []sessiondb.ReadTranscriptRow) string {
+-	var b strings.Builder
+-	for _, row := range rows[start:] {
++	var summary string
++	shortened := false
++	if rows[start].Role == "compaction" && completedCompaction(rows[start].Body) {
++		row := rows[start]
++		limit := budget
++		if bounded {
++			limit /= 4
++		}
++		summary, shortened = handoffRow(row.Role, strings.TrimSpace(row.Body), limit)
++		budget -= len(summary)
++		start++
++	}
++
++	var recent []string
++	for i := len(rows) - 1; i >= start; i-- {
++		row := rows[i]
+@@ -108 +170 @@ func handoffText(rows []sessiondb.ReadTranscriptRow) string {
+-		if body == "" || row.Role == "compaction" && !completedCompaction(row.Body) {
++		if body == "" || row.Role == "compaction" {
+@@ -111,9 +173,99 @@ func handoffText(rows []sessiondb.ReadTranscriptRow) string {
+-		label := map[string]string{
+-			"user":       "User",
+-			"assistant":  "Assistant",
+-			"tool":       "Tool call",
+-			"system":     "Notice",
+-			"compaction": "Summary of the earlier conversation",
+-		}[row.Role]
+-		if label == "" {
+-			label = row.Role
++		if row.Role == "user" {
++			body = unwrapHandoff(body)
++		}
++		limit := budget
++		if bounded && row.Role == "tool" {
++			limit = min(limit, 2048)
++		}
++		item, clipped := handoffRow(row.Role, body, limit)
++		shortened = shortened || clipped
++		if item == "" {
++			break
++		}
++		recent = append(recent, item)
++		budget -= len(item)
++	}
++	slices.Reverse(recent)
++	return summary + strings.Join(recent, ""), shortened
++}
++
++func handoffLabel(role string) string {
++	switch role {
++	case "user":
++		return "User"
++	case "assistant":
++		return "Assistant"
++	case "tool":
++		return "Tool call"
++	case "system":
++		return "Notice"
++	case "compaction":
++		return "Summary of the earlier conversation"
++	default:
++		return role
++	}
++}
++
++func handoffRow(role, body string, limit int) (string, bool) {
++	prefix, suffix := handoffLabel(role)+":\n", "\n\n"
++	room := limit - len(prefix) - len(suffix)
++	if len(body) <= room {
++		return prefix + body + suffix, false
++	}
++	const omitted = "\n[message shortened]\n"
++	if room <= len(omitted) {
++		return "", true
++	}
++	if role == "user" || role == "assistant" {
++		start := len(body) - (room - len(omitted))
++		for !utf8.RuneStart(body[start]) {
++			start++
++		}
++		return prefix + omitted + body[start:] + suffix, true
++	}
++	end := room - len(omitted)
++	for end > 0 && !utf8.RuneStart(body[end]) {
++		end--
++	}
++	return prefix + body[:end] + omitted + suffix, true
++}
++
++// A previous Petal handoff was saved with the user prompt it introduced.
++// Strip its envelope when rendering it again; leave the archive unchanged.
++func unwrapHandoff(body string) string {
++	prior, ok := strings.CutPrefix(body, handoffHeader)
++	if !ok {
++		return body
++	}
++	end := strings.LastIndex(prior, "\n\n"+handoffEnd)
++	if end < 0 {
++		return body
++	}
++	history := strings.NewReplacer("User:\n"+handoffHeader, "", "\n\n"+handoffEnd, "\n\n").Replace(prior[:end])
++	latest := strings.TrimSpace(prior[end+2+len(handoffEnd):])
++	if latest == "" {
++		return strings.TrimSpace(history)
++	}
++	return strings.TrimSpace(history) + "\n\nUser:\n" + latest
++}
++
++func exportHandoff(cwd, previous string, rows []sessiondb.ReadTranscriptRow) (string, error) {
++	dir, err := paths.XDG("STATE", "handoffs")
++	if err != nil {
++		return "", err
++	}
++	if err := os.MkdirAll(dir, 0700); err != nil {
++		return "", err
++	}
++	file, err := os.CreateTemp(dir, ".transcript-*")
++	if err != nil {
++		return "", err
++	}
++	defer os.Remove(file.Name())
++	defer file.Close()
++	for _, row := range rows {
++		if _, err := io.WriteString(file, handoffLabel(row.Role)+":\n"); err != nil {
++			return "", err
++		}
++		if _, err := io.WriteString(file, row.Body); err != nil {
++			return "", err
+@@ -121 +273,6 @@ func handoffText(rows []sessiondb.ReadTranscriptRow) string {
+-		fmt.Fprintf(&b, "%s:\n%s\n\n", label, body)
++		if _, err := io.WriteString(file, "\n\n"); err != nil {
++			return "", err
++		}
++	}
++	if err := file.Close(); err != nil {
++		return "", err
+@@ -123,2 +280,4 @@ func handoffText(rows []sessiondb.ReadTranscriptRow) string {
+-	if b.Len() == 0 {
+-		return ""
++	name := fmt.Sprintf("%x.txt", sha256.Sum256([]byte(cwd+"\x00"+previous)))
++	path := filepath.Join(dir, name)
++	if err := os.Rename(file.Name(), path); err != nil {
++		return "", err
+@@ -126,2 +285 @@ func handoffText(rows []sessiondb.ReadTranscriptRow) string {
+-	return "<conversation-so-far>\nThis conversation began with another model. It continues with you from here. Below is the conversation so far, oldest first. Answer the user's next message in that context.\n\n" +
+-		b.String() + "</conversation-so-far>"
++	return path, nil
+diff --git a/internal/proxy/handoff_test.go b/internal/proxy/handoff_test.go
+index 4773613..f78cb80 100644
+--- a/internal/proxy/handoff_test.go
++++ b/internal/proxy/handoff_test.go
+@@ -4,0 +5,2 @@ import (
++	"os"
++	"path/filepath"
+@@ -6,0 +9 @@ import (
++	"unicode/utf8"
+@@ -31 +34 @@ func TestHandoffCarriesContextSinceLastCompaction(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, nil, id, json.RawMessage(`[{"type":"text","text":"now fix it"}]`))
++	prompt, err := handoffPrompt(cwd, nil, id, "", json.RawMessage(`[{"type":"text","text":"now fix it"}]`))
+@@ -58 +61 @@ func TestHandoffWithoutHistoryLeavesPromptAlone(t *testing.T) {
+-	got, err := handoffPrompt(t.TempDir(), nil, `["claude","opus","none"]`, prompt)
++	got, err := handoffPrompt(t.TempDir(), nil, `["claude","opus","none"]`, "", prompt)
+@@ -80 +83 @@ func TestClosingSessionKeepsUnsavedV2Turn(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, nil, id, json.RawMessage(`[]`))
++	prompt, err := handoffPrompt(cwd, nil, id, "", json.RawMessage(`[]`))
+@@ -99 +102 @@ func TestHandoffKeepsLeadingSkillInvocable(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, nil, id, json.RawMessage(`[{"type":"text","text":"$bro"}]`))
++	prompt, err := handoffPrompt(cwd, nil, id, "", json.RawMessage(`[{"type":"text","text":"$bro"}]`))
+@@ -138 +141 @@ func TestCompactionDuringTurnKeepsArchiveOrder(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, nil, id, json.RawMessage(`[]`))
++	prompt, err := handoffPrompt(cwd, nil, id, "", json.RawMessage(`[]`))
+@@ -158 +161 @@ func TestLateCompactionChunksKeepWholeSummary(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, nil, id, json.RawMessage(`[]`))
++	prompt, err := handoffPrompt(cwd, nil, id, "", json.RawMessage(`[]`))
+@@ -184 +187 @@ func TestStreamedCompactionSummaryStaysWhole(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, nil, id, json.RawMessage(`[]`))
++	prompt, err := handoffPrompt(cwd, nil, id, "", json.RawMessage(`[]`))
+@@ -214 +217 @@ func TestForkHandoffCarriesParentHistoryUpToTheFork(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, []historySegment{{ID: parent, Head: head}}, fork, json.RawMessage(`[]`))
++	prompt, err := handoffPrompt(cwd, []historySegment{{ID: parent, Head: head}}, fork, "", json.RawMessage(`[]`))
+@@ -273 +276 @@ func TestForkHandoffSkipsReplayedInheritedHistory(t *testing.T) {
+-	prompt, err := handoffPrompt(cwd, []historySegment{{ID: parent, Head: head}}, fork, json.RawMessage(`[]`))
++	prompt, err := handoffPrompt(cwd, []historySegment{{ID: parent, Head: head}}, fork, "", json.RawMessage(`[]`))
+@@ -300 +303 @@ func TestHandoffRefusesWhenParentDeletedAfterSwitch(t *testing.T) {
+-	if _, err := handoffPrompt(cwd, []historySegment{{ID: parent, Head: head}}, `["claude","opus","fork"]`, json.RawMessage(`[]`)); err == nil {
++	if _, err := handoffPrompt(cwd, []historySegment{{ID: parent, Head: head}}, `["claude","opus","fork"]`, "", json.RawMessage(`[]`)); err == nil {
+@@ -303,0 +307,68 @@ func TestHandoffRefusesWhenParentDeletedAfterSwitch(t *testing.T) {
++
++func TestAgyHandoffKeepsTheNewestRequestAndExportsOmittedHistory(t *testing.T) {
++	state, cwd := t.TempDir(), t.TempDir()
++	t.Setenv("XDG_STATE_HOME", state)
++	original, switched := `["polytoken","codex","first"]`, `["polytoken","agy","second"]`
++	save := func(id string, messages ...sessions.Message) {
++		t.Helper()
++		if _, err := sessions.Create(cwd, sessions.Record{ID: id}); err != nil {
++			t.Fatal(err)
++		}
++		if err := sessions.SaveTranscript(cwd, id, messages, false); err != nil {
++			t.Fatal(err)
++		}
++	}
++	switchToAgy := func(previous, request string) string {
++		t.Helper()
++		prompt, _ := json.Marshal([]map[string]string{{"type": "text", "text": request}})
++		got, err := handoffPrompt(cwd, nil, previous, "polytoken/agy/gemini-4-neon", prompt)
++		if err != nil {
++			t.Fatal(err)
++		}
++		var blocks []struct{ Text string }
++		if err := json.Unmarshal(got, &blocks); err != nil || len(blocks) != 2 || blocks[1].Text != request {
++			t.Fatalf("latest request was not preserved (error=%v, block count=%d)", err, len(blocks))
++		}
++		if len(blocks[0].Text)+len(request) > agyHandoffBytes || !utf8.ValidString(blocks[0].Text) || strings.ContainsRune(blocks[0].Text, utf8.RuneError) || strings.Count(blocks[0].Text, "<conversation-so-far>") != 1 {
++			t.Fatalf("invalid handoff: %d bytes, UTF-8=%v", len(blocks[0].Text), utf8.ValidString(blocks[0].Text))
++		}
++		return blocks[0].Text
++	}
++	largeOutput := strings.Repeat("界", 500000) + "unique end of omitted output"
++	save(original,
++		sessions.Message{Role: "compaction", Body: "Context compaction completed\n\nKeep this summary", SourceID: "summary"},
++		sessions.Message{Role: "tool", Body: largeOutput},
++		sessions.Message{Role: "assistant", Body: "Most recent answer"},
++	)
++	first := switchToAgy(original, "First request after switching")
++	for _, want := range []string{"Keep this summary", "Most recent answer"} {
++		if !strings.Contains(first, want) {
++			t.Fatalf("first handoff lost %q", want)
++		}
++	}
++	if strings.Contains(first, "unique end of omitted output") {
++		t.Fatal("large tool output was not shortened")
++	}
++	files, err := filepath.Glob(filepath.Join(state, "petal", "handoffs", "*.txt"))
++	if err != nil || len(files) != 1 || !strings.Contains(first, files[0]) {
++		t.Fatalf("handoff did not reference its transcript export: %v, %v", files, err)
++	}
++	exported, err := os.ReadFile(files[0])
++	if err != nil || !strings.Contains(string(exported), largeOutput) {
++		t.Fatalf("transcript export lost full tool output: %v", err)
++	}
++	info, err := os.Stat(files[0])
++	if err != nil || info.Mode().Perm() != 0600 {
++		t.Fatalf("transcript export is not owner-only: %v, %v", info, err)
++	}
++	save(switched,
++		sessions.Message{Role: "user", Body: first + "\n\nFirst request after switching"},
++		sessions.Message{Role: "assistant", Body: "Answer on the second route"},
++	)
++	second := switchToAgy(switched, "Second request after switching")
++	for _, want := range []string{"First request after switching", "Answer on the second route", files[0]} {
++		if !strings.Contains(second, want) {
++			t.Fatalf("second handoff lost %q", want)
++		}
++	}
++}

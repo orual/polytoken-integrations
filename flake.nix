@@ -56,7 +56,9 @@
       comment-plugin = nixpkgs.legacyPackages.${system}.callPackage ./plugins/comment {};
       acp-subagent = nixpkgs.legacyPackages.${system}.callPackage ./plugins/acp-subagent {};
       petal = inputs.petal.packages.${system}.petal.overrideAttrs (old: {
-        patches = (old.patches or []) ++ [./patches/petal-polytoken-history.patch];
+        patches =
+          (old.patches or [])
+          ++ [./patches/petal-polytoken-history.patch ./patches/petal-bounded-handoff.patch];
         # The property test's deadline includes seeding five SQLite archives
         # and starting fixture subprocesses. Allow for slow build volumes.
         preCheck =

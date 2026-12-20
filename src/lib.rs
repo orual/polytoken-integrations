@@ -188,12 +188,13 @@ impl Command {
 }
 
 fn prompt_body(blocks: Vec<acp::ContentBlock>) -> Result<Value> {
-    let mut text = String::new();
+    let mut text = Vec::new();
     let mut images = Vec::new();
     for block in blocks {
         match block {
-            acp::ContentBlock::Text(part) => text.push_str(&part.text),
-            acp::ContentBlock::ResourceLink(link) => text.push_str(&link.uri),
+            acp::ContentBlock::Text(part) if !part.text.is_empty() => text.push(part.text),
+            acp::ContentBlock::Text(_) => {}
+            acp::ContentBlock::ResourceLink(link) => text.push(link.uri),
             acp::ContentBlock::Image(image) => {
                 if !matches!(
                     image.mime_type.as_str(),
@@ -207,6 +208,7 @@ fn prompt_body(blocks: Vec<acp::ContentBlock>) -> Result<Value> {
             _ => return Err(AdapterError::UnsupportedContent),
         }
     }
+    let text = text.join("\n\n");
     if text.trim().is_empty() && images.is_empty() {
         return Err(AdapterError::EmptyPrompt);
     }
@@ -1174,6 +1176,20 @@ mod tests {
                 Some(acp::SessionUpdate::AgentMessageChunk(_))
             ));
         }
+    }
+
+    #[test]
+    fn prompt_keeps_history_and_the_live_request_separate() {
+        let body = prompt_body(vec![
+            "<conversation-so-far>Earlier turn</conversation-so-far>".into(),
+            "".into(),
+            "Read the latest result.".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            body["content"],
+            "<conversation-so-far>Earlier turn</conversation-so-far>\n\nRead the latest result."
+        );
     }
 
     #[test]

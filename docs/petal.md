@@ -23,6 +23,8 @@ Replace only the `polytoken` account and its model entries in `~/.config/petal/c
 - `polytoken/default` follows your configured default model.
 - A specific route such as `polytoken/codex/gpt-6.1-terra` launches new sessions with `--model`. Use Polytoken's `/model` command to switch models in place; switching Petal routes can start a new daemon session.
 
+For `polytoken/agy/…` routes, Petal gives the new prompt priority over replayed history. When replay does not fit, Petal includes a path to the archived transcript under `$XDG_STATE_HOME/petal/handoffs` (default `~/.local/state/petal/handoffs`). These owner-only exports can contain prompts and tool output. You can delete the exports without deleting the original Petal archive.
+
 For a Zed thread routed through Petal, add an `agent_servers` entry with `"command": "petal"` and `"args": ["acp", "polytoken/default"]` (or `"antigravity/default"` for Antigravity). If you use Home Manager, `programs.polytoken.acp.petal.enable = true` manages the Petal catalog and patched package for you; see [Home Manager module reference](../modules/polytoken/README.md#acp-petal-and-zed).
 
 ## `petal-acp` wrapper and project memory
