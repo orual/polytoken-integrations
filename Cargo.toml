@@ -30,10 +30,11 @@ agent-client-protocol = { version = "5.9", features = ["stdio"] }
 base64 = "0.22"
 eventsource-stream = "0.2"
 futures = "0.3"
+http = "1"
 iddqd = { version = "0.4.6", default-features = false, features = ["std"] }
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
-rmcp = { version = "1.8", default-features = false, features = ["client", "server", "transport-io"] }
+rmcp = { version = "1.8", default-features = false, features = ["client", "server", "transport-io", "transport-streamable-http-client-reqwest", "reqwest"] }
 rusqlite = { version = "0.39", features = ["bundled", "limits"] }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }

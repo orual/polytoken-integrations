@@ -39,7 +39,10 @@
         };
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = [pkgs.pkg-config];
-        buildInputs = [pkgs.sqlite];
+        buildInputs = [pkgs.sqlite pkgs.aws-lc];
+        preCheck = ''
+          export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+        '';
         meta = {
           description = "Connect ACP editors to local Polytoken sessions";
           license = pkgs.lib.licenses.asl20;
@@ -88,7 +91,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       default = pkgs.mkShell {
-        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite nodejs prefetch-npm-deps];
+        packages = with pkgs; [cargo clippy rustc rustfmt pkg-config sqlite aws-lc nodejs prefetch-npm-deps];
       };
     });
   };

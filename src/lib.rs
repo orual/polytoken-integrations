@@ -979,6 +979,7 @@ pub async fn run_adapter() -> Result<()> {
                     acp::InitializeResponse::new(ProtocolVersion::V1).agent_capabilities(
                         acp::AgentCapabilities::new()
                             .load_session(true)
+                            .mcp_capabilities(acp::McpCapabilities::new().http(true))
                             .session_capabilities(
                                 acp::SessionCapabilities::new()
                                     .list(acp::SessionListCapabilities::new())

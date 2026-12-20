@@ -1,6 +1,6 @@
 # Petal integration
 
-You can run Polytoken as a custom route inside Petal, wrap `petal acp` with optional cross-session project search (`petal-acp`), and forward client-provided stdio MCP servers into Polytoken.
+You can run Polytoken as a custom route inside Petal, wrap `petal acp` with optional cross-session project search (`petal-acp`), and forward client-provided stdio and HTTP MCP servers into Polytoken.
 
 ## Running Polytoken through Petal
 
@@ -48,14 +48,14 @@ Retrieved text can be sent to your model provider. Native Polytoken transcripts 
 
 To disable local journal polling for delegated Petal children and rely only on MCP `activity` and `wait` results, set **Petal monitoring** to **MCP only** in the ACP session config menu.
 
-## Forwarding stdio MCP servers
+## Forwarding MCP servers
 
-To let a Polytoken session use MCP servers supplied by Petal or your editor (such as `mcp__petal__delegate` or `petal_history`), merge the two entries from [mcp-bridge.example.yaml](../mcp-bridge.example.yaml) into Polytoken's `mcp_servers` map, replacing both commands with the absolute path to `polytoken-attach-acp`:
+To let a Polytoken session use MCP servers supplied by Petal or your editor (such as `mcp__petal__delegate`, `petal_history`, or an HTTP server like `albedo`), merge the two entries from [mcp-bridge.example.yaml](../mcp-bridge.example.yaml) into Polytoken's `mcp_servers` map, replacing both commands with the absolute path to `polytoken-attach-acp`:
 
-- `--mcp-bridge --server NAME` forwards one server's stdio directly. Give the Polytoken config key the same name (for example `petal`) to keep tool names like `mcp__petal__delegate`.
-- `--mcp-bridge --remaining [EXCLUDED...]` aggregates tools from every other client-supplied stdio server under one entry (typically `acp`), excluding any dedicated servers listed after `--remaining`. Tools are prefixed with their server name (for example `mcp__acp__github_search`). This catch-all route snapshots tools on connect and does not forward resources or prompts; use a dedicated `--server` entry when you need those.
+- `--mcp-bridge --server NAME` forwards one server directly (raw stdio for stdio servers, or an MCP proxy preserving unprefixed tools, resources, and prompts for HTTP servers). Give the Polytoken config key the same name (for example `petal`) to keep tool names like `mcp__petal__delegate`.
+- `--mcp-bridge --remaining [EXCLUDED...]` aggregates tools from every other client-supplied stdio or HTTP server under one entry (typically `acp`), excluding any dedicated servers listed after `--remaining`. Tools are prefixed with their server name (for example `mcp__acp__github_search`). This catch-all route snapshots tools on connect and does not forward resources or prompts; use a dedicated `--server` entry when you need those.
 
-HTTP and SSE MCP definitions are not forwarded through the bridge.
+Legacy SSE MCP definitions are not forwarded through the bridge.
 
 ### Trust and restarts
 

@@ -1,19 +1,25 @@
-//! Per-attachment stdio MCP broker. Polytoken launches the same binary in
+//! Per-attachment stdio and HTTP MCP broker. Polytoken launches the same binary in
 //! relay mode. Only the socket address crosses the daemon process boundary.
-use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
+use agent_client_protocol::v1::schema::{McpServer, McpServerHttp, McpServerStdio};
+use http::{HeaderName, HeaderValue};
 use iddqd::{BiHashItem, BiHashMap, IdOrdItem, IdOrdMap, bi_upcast, id_upcast};
 use rmcp::{
     ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResult, ClientRequest, ListToolsResult,
-        PaginatedRequestParams, Request, ServerCapabilities, ServerInfo, ServerResult, Tool,
+        CallToolRequestParams, CallToolResult, ClientRequest, GetPromptRequestParams,
+        GetPromptResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+        ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult,
+        Request, ServerCapabilities, ServerInfo, ServerResult, Tool,
     },
     service::{RequestContext, RunningService},
+    transport::{
+        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+    },
 };
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     hash::RandomState,
     io::{Read, Write},
@@ -70,10 +76,14 @@ pub enum Error {
     MissingSocketId,
     #[error("Unexpected MCP socket entry")]
     UnexpectedSocket,
-    #[error("Only stdio MCP servers are supported")]
+    #[error("Only stdio and HTTP MCP servers are supported")]
     UnsupportedServer,
     #[error("MCP commands must be absolute paths")]
     RelativeCommand,
+    #[error("Invalid HTTP MCP server URL")]
+    InvalidServerUrl,
+    #[error("Invalid HTTP MCP header")]
+    InvalidHeader,
     #[error("Invalid MCP server name")]
     InvalidServerName,
     #[error("Duplicate MCP server name")]
@@ -94,13 +104,71 @@ pub enum Error {
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
-struct CatalogServer(McpServerStdio);
+enum ServerTransport {
+    Stdio(McpServerStdio),
+    Http {
+        url: String,
+        headers: HashMap<HeaderName, HeaderValue>,
+    },
+}
+
+struct CatalogServer {
+    name: String,
+    transport: ServerTransport,
+}
+
+impl CatalogServer {
+    fn from_acp(server: McpServer) -> Result<Self> {
+        match server {
+            McpServer::Stdio(server) => {
+                if !server.command.is_absolute() {
+                    return Err(Error::RelativeCommand);
+                }
+                if !valid_name(&server.name) {
+                    return Err(Error::InvalidServerName);
+                }
+                let name = server.name.clone();
+                Ok(Self {
+                    name,
+                    transport: ServerTransport::Stdio(server),
+                })
+            }
+            McpServer::Http(McpServerHttp {
+                name, url, headers, ..
+            }) => {
+                if !valid_name(&name) {
+                    return Err(Error::InvalidServerName);
+                }
+                let parsed = reqwest::Url::parse(&url).map_err(|_| Error::InvalidServerUrl)?;
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    return Err(Error::InvalidServerUrl);
+                }
+                let mut parsed_headers = HashMap::with_capacity(headers.len());
+                for header in headers {
+                    let header_name = HeaderName::from_bytes(header.name.as_bytes())
+                        .map_err(|_| Error::InvalidHeader)?;
+                    let header_value =
+                        HeaderValue::from_str(&header.value).map_err(|_| Error::InvalidHeader)?;
+                    parsed_headers.insert(header_name, header_value);
+                }
+                Ok(Self {
+                    name,
+                    transport: ServerTransport::Http {
+                        url,
+                        headers: parsed_headers,
+                    },
+                })
+            }
+            _ => Err(Error::UnsupportedServer),
+        }
+    }
+}
 
 impl IdOrdItem for CatalogServer {
     type Key<'a> = &'a str;
 
     fn key(&self) -> &str {
-        &self.0.name
+        &self.name
     }
 
     id_upcast!();
@@ -278,16 +346,8 @@ impl Bridge {
     fn listen(cwd: &Path, servers: Vec<McpServer>, socket: PathBuf, file: File) -> Result<Self> {
         let mut catalog = IdOrdMap::new();
         for server in servers {
-            let McpServer::Stdio(server) = server else {
-                return Err(Error::UnsupportedServer);
-            };
-            if !server.command.is_absolute() {
-                return Err(Error::RelativeCommand);
-            }
-            if !valid_name(&server.name) {
-                return Err(Error::InvalidServerName);
-            }
-            if catalog.insert_unique(CatalogServer(server)).is_err() {
+            let entry = CatalogServer::from_acp(server)?;
+            if catalog.insert_unique(entry).is_err() {
                 return Err(Error::DuplicateServerName);
             }
         }
@@ -360,28 +420,46 @@ async fn serve(
     let mut aggregate = Aggregate::default();
     match route {
         Route::Server(name) => {
-            if let Some(CatalogServer(server)) = catalog.get(name.as_str()) {
-                // Dedicated routes preserve the entire MCP protocol verbatim.
-                let mut child = spawn(server, cwd)?;
-                let (mut rx, mut tx) = stream.split();
-                let mut stdin = child.stdin.take().unwrap();
-                let mut stdout = child.stdout.take().unwrap();
-                tokio::select! {
-                    result = copy(&mut rx, &mut stdin) => result?,
-                    result = copy(&mut stdout, &mut tx) => result?,
-                };
-                return Ok(());
+            if let Some(server) = catalog.get(name.as_str()) {
+                match &server.transport {
+                    ServerTransport::Stdio(stdio) => {
+                        // Dedicated stdio routes preserve the entire MCP protocol verbatim.
+                        let mut child = spawn(stdio, cwd)?;
+                        let (mut rx, mut tx) = stream.split();
+                        let mut stdin = child.stdin.take().unwrap();
+                        let mut stdout = child.stdout.take().unwrap();
+                        tokio::select! {
+                            result = copy(&mut rx, &mut stdin) => result?,
+                            result = copy(&mut stdout, &mut tx) => result?,
+                        };
+                        return Ok(());
+                    }
+                    ServerTransport::Http { url, headers } => {
+                        let client = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            connect_http(url, headers),
+                        )
+                        .await??;
+                        HttpProxy { client }
+                            .serve(stream.into_split())
+                            .await
+                            .map_err(Box::new)?
+                            .waiting()
+                            .await?;
+                        return Ok(());
+                    }
+                }
             }
         }
         Route::Remaining(excluded) => {
-            let connections = catalog
-                .iter()
-                .map(|CatalogServer(server)| server)
-                .filter(|s| !excluded.contains(&s.name))
-                .map(|server| async move {
-                    tokio::time::timeout(Duration::from_secs(10), Backend::connect(server, cwd))
-                        .await
-                });
+            let connections =
+                catalog
+                    .iter()
+                    .filter(|s| !excluded.contains(&s.name))
+                    .map(|server| async move {
+                        tokio::time::timeout(Duration::from_secs(10), Backend::connect(server, cwd))
+                            .await
+                    });
             for result in futures::future::join_all(connections).await {
                 match result {
                     Ok(Ok((backend, tools))) => aggregate.add(backend, tools)?,
@@ -418,19 +496,156 @@ fn spawn(server: &McpServerStdio, cwd: &Path) -> Result<Child> {
         .spawn()?)
 }
 
+async fn connect_http(
+    url: &str,
+    headers: &HashMap<HeaderName, HeaderValue>,
+) -> Result<RunningService<RoleClient, ()>> {
+    let config = StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers.clone());
+    let transport = StreamableHttpClientTransport::from_config(config);
+    Ok(().serve(transport).await.map_err(Box::new)?)
+}
+
+fn map_service_error(err: rmcp::ServiceError) -> ErrorData {
+    match err {
+        rmcp::ServiceError::McpError(error) => error,
+        _ => ErrorData::internal_error("Bridged MCP server unavailable", None),
+    }
+}
+
+async fn forward_call_tool(
+    client: &RunningService<RoleClient, ()>,
+    request: CallToolRequestParams,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResult, ErrorData> {
+    let unavailable = || ErrorData::internal_error("Bridged MCP server unavailable", None);
+    let mut call = client
+        .send_request_with_option(
+            ClientRequest::CallToolRequest(Request::new(request)),
+            Default::default(),
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    tokio::select! {
+        _ = context.ct.cancelled() => {
+            let _ = call.cancel(None).await;
+            Err(ErrorData::internal_error("Cancelled", None))
+        }
+        response = &mut call.rx => match response {
+            Ok(Ok(ServerResult::CallToolResult(result))) => Ok(result),
+            Ok(Err(err)) => Err(map_service_error(err)),
+            _ => Err(unavailable()),
+        }
+    }
+}
+
+struct HttpProxy {
+    client: RunningService<RoleClient, ()>,
+}
+
+impl ServerHandler for HttpProxy {
+    fn get_info(&self) -> ServerInfo {
+        self.client
+            .peer_info()
+            .map(|info| info.as_ref().clone())
+            .unwrap_or_else(|| {
+                ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            })
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        self.client
+            .list_tools(request)
+            .await
+            .map_err(map_service_error)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        forward_call_tool(&self.client, request, &context).await
+    }
+
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        self.client
+            .list_resources(request)
+            .await
+            .map_err(map_service_error)
+    }
+
+    async fn list_resource_templates(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        self.client
+            .list_resource_templates(request)
+            .await
+            .map_err(map_service_error)
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        self.client
+            .read_resource(request)
+            .await
+            .map_err(map_service_error)
+    }
+
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        self.client
+            .list_prompts(request)
+            .await
+            .map_err(map_service_error)
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResult, ErrorData> {
+        self.client
+            .get_prompt(request)
+            .await
+            .map_err(map_service_error)
+    }
+}
+
 struct Backend {
     name: String,
     client: RunningService<RoleClient, ()>,
-    _child: Child,
+    _child: Option<Child>,
 }
 
 impl Backend {
-    async fn connect(server: &McpServerStdio, cwd: &Path) -> Result<(Self, Vec<Tool>)> {
-        let mut child = spawn(server, cwd)?;
-        let client =
-            ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
-                .await
-                .map_err(Box::new)?;
+    async fn connect(server: &CatalogServer, cwd: &Path) -> Result<(Self, Vec<Tool>)> {
+        let (client, child) = match &server.transport {
+            ServerTransport::Stdio(stdio) => {
+                let mut child = spawn(stdio, cwd)?;
+                let client =
+                    ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
+                        .await
+                        .map_err(Box::new)?;
+                (client, Some(child))
+            }
+            ServerTransport::Http { url, headers } => (connect_http(url, headers).await?, None),
+        };
         let tools = client.list_all_tools().await?;
         Ok((
             Self {
@@ -528,26 +743,7 @@ impl ServerHandler for Aggregate {
             .get1(request.name.as_ref())
             .ok_or_else(|| ErrorData::invalid_params("Unknown bridged tool", None))?;
         request.name = route.original.clone();
-        let unavailable = || ErrorData::internal_error("Bridged MCP server unavailable", None);
-        let mut call = self.backends[route.backend]
-            .client
-            .send_request_with_option(
-                ClientRequest::CallToolRequest(Request::new(request)),
-                Default::default(),
-            )
-            .await
-            .map_err(|_| unavailable())?;
-        tokio::select! {
-            _ = context.ct.cancelled() => {
-                let _ = call.cancel(None).await;
-                Err(ErrorData::internal_error("Cancelled", None))
-            }
-            response = &mut call.rx => match response {
-                Ok(Ok(ServerResult::CallToolResult(result))) => Ok(result),
-                Ok(Err(rmcp::ServiceError::McpError(error))) => Err(error),
-                _ => Err(unavailable()),
-            }
-        }
+        forward_call_tool(&self.backends[route.backend].client, request, &context).await
     }
 }
 
@@ -673,5 +869,203 @@ mod tests {
         }
         fs::remove_file(record(&dir, &health).unwrap()).unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn validates_http_and_rejects_unsupported_mcp_servers() {
+        use agent_client_protocol::v1::schema::{HttpHeader, McpServerSse};
+
+        let mut command = Command::new("polytoken");
+        let invalid_url = McpServer::Http(McpServerHttp::new("albedo", "not-a-url"));
+        assert!(matches!(
+            Bridge::prepare(&mut command, Path::new("/"), vec![invalid_url]),
+            Err(Error::InvalidServerUrl)
+        ));
+
+        let non_http = McpServer::Http(McpServerHttp::new("albedo", "file:///etc/passwd"));
+        assert!(matches!(
+            Bridge::prepare(&mut command, Path::new("/"), vec![non_http]),
+            Err(Error::InvalidServerUrl)
+        ));
+
+        let invalid_header = McpServer::Http(
+            McpServerHttp::new("albedo", "http://127.0.0.1:9999/mcp")
+                .headers(vec![HttpHeader::new("bad header", "value")]),
+        );
+        assert!(matches!(
+            Bridge::prepare(&mut command, Path::new("/"), vec![invalid_header]),
+            Err(Error::InvalidHeader)
+        ));
+
+        let sse = McpServer::Sse(McpServerSse::new("legacy", "http://127.0.0.1:9999/sse"));
+        assert!(matches!(
+            Bridge::prepare(&mut command, Path::new("/"), vec![sse]),
+            Err(Error::UnsupportedServer)
+        ));
+
+        let dup_stdio = McpServer::Stdio(McpServerStdio::new("albedo", "/unused"));
+        let dup_http = McpServer::Http(McpServerHttp::new("albedo", "http://127.0.0.1:9999/mcp"));
+        assert!(matches!(
+            Bridge::prepare(&mut command, Path::new("/"), vec![dup_stdio, dup_http]),
+            Err(Error::DuplicateServerName)
+        ));
+    }
+
+    async fn connect_bridge_client(socket: &Path, route: &Route) -> RunningService<RoleClient, ()> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut stream = UnixStream::connect(socket)
+            .await
+            .expect("bridge socket must accept connection");
+        let bytes = serde_json::to_vec(route).expect("route must serialize");
+        stream
+            .write_all(&u16::try_from(bytes.len()).unwrap().to_be_bytes())
+            .await
+            .expect("route length write must succeed");
+        stream
+            .write_all(&bytes)
+            .await
+            .expect("route payload write must succeed");
+        ().serve(stream.into_split())
+            .await
+            .expect("MCP client handshake over bridge must succeed")
+    }
+
+    #[tokio::test]
+    async fn bridges_http_mcp_server_over_remaining_and_dedicated_routes() {
+        use agent_client_protocol::v1::schema::HttpHeader;
+        use serde_json::{Value, json};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let server = Arc::new(
+            tiny_http::Server::http("127.0.0.1:0").expect("local HTTP test server must bind"),
+        );
+        let addr = server.server_addr().to_ip().expect("IP address expected");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let server_thread = server.clone();
+
+        let handle = std::thread::spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                let Ok(Some(mut request)) = server_thread.recv_timeout(Duration::from_millis(20))
+                else {
+                    continue;
+                };
+                let auth = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.as_str().to_owned());
+                if auth.as_deref() != Some("Bearer test-token") {
+                    let _ = request.respond(tiny_http::Response::empty(401));
+                    continue;
+                }
+                if *request.method() != tiny_http::Method::Post {
+                    let _ = request.respond(tiny_http::Response::empty(405));
+                    continue;
+                }
+                let mut body = String::new();
+                request
+                    .as_reader()
+                    .read_to_string(&mut body)
+                    .expect("HTTP request body must be UTF-8");
+                let msg: Value = serde_json::from_str(&body).expect("JSON-RPC body expected");
+                let Some(id) = msg.get("id").cloned() else {
+                    let _ = request.respond(tiny_http::Response::empty(202));
+                    continue;
+                };
+                let result = match msg["method"].as_str() {
+                    Some("initialize") => json!({
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "albedo-test", "version": "1.0.0"}
+                    }),
+                    Some("tools/list") => json!({
+                        "tools": [{
+                            "name": "python",
+                            "description": "Run Python",
+                            "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}}
+                        }]
+                    }),
+                    Some("tools/call") => {
+                        let code = msg["params"]["arguments"]["code"]
+                            .as_str()
+                            .unwrap_or_default();
+                        json!({
+                            "content": [{"type": "text", "text": format!("ran:{code}")}],
+                            "isError": false
+                        })
+                    }
+                    other => panic!("unexpected JSON-RPC method: {other:?}"),
+                };
+                let payload = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+                let response = tiny_http::Response::from_string(payload).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json")
+                        .expect("valid header"),
+                );
+                let _ = request.respond(response);
+            }
+        });
+
+        let http_server = McpServer::Http(
+            McpServerHttp::new("albedo", format!("http://{addr}/mcp"))
+                .headers(vec![HttpHeader::new("Authorization", "Bearer test-token")]),
+        );
+        let mut command = Command::new("polytoken");
+        let bridge = Bridge::prepare(&mut command, Path::new("/"), vec![http_server])
+            .expect("HTTP MCP bridge prepare must succeed")
+            .expect("bridge must be created");
+
+        // Catch-all --remaining route prefixes tool names with the server name.
+        let remaining = connect_bridge_client(&bridge.socket, &Route::Remaining(vec![])).await;
+        let tools = remaining
+            .list_all_tools()
+            .await
+            .expect("remaining route must list tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name.as_ref(), "albedo_python");
+        let call = remaining
+            .call_tool(CallToolRequestParams::new("albedo_python").with_arguments(
+                serde_json::from_value(json!({"code": "1+1"})).expect("object args"),
+            ))
+            .await
+            .expect("remaining route tool call must succeed");
+        assert_eq!(
+            call.content[0].as_text().map(|t| t.text.as_str()),
+            Some("ran:1+1")
+        );
+        let _ = remaining.cancel().await;
+
+        // Dedicated --server route preserves server info and unprefixed tool names.
+        let dedicated =
+            connect_bridge_client(&bridge.socket, &Route::Server("albedo".to_owned())).await;
+        assert_eq!(
+            dedicated
+                .peer_info()
+                .map(|i| i.server_info.name.clone())
+                .as_deref(),
+            Some("albedo-test")
+        );
+        let tools = dedicated
+            .list_all_tools()
+            .await
+            .expect("dedicated route must list tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name.as_ref(), "python");
+        let call = dedicated
+            .call_tool(CallToolRequestParams::new("python").with_arguments(
+                serde_json::from_value(json!({"code": "2+2"})).expect("object args"),
+            ))
+            .await
+            .expect("dedicated route tool call must succeed");
+        assert_eq!(
+            call.content[0].as_text().map(|t| t.text.as_str()),
+            Some("ran:2+2")
+        );
+        let _ = dedicated.cancel().await;
+
+        drop(bridge);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().expect("test HTTP server thread must exit");
     }
 }

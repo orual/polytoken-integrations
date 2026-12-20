@@ -20,7 +20,7 @@ See [ACP adapter guide](docs/acp.md) for Zed setup, session controls, and ACP-sp
 
 ### Petal integration (`petal-acp`)
 
-Runs Polytoken as a custom route inside Petal (including per-model catalog generation with `--print-petal-config`), wraps `petal acp` with optional `--project-memory` search across past conversations in a directory, and bridges client-provided stdio MCP servers into Polytoken.
+Runs Polytoken as a custom route inside Petal (including per-model catalog generation with `--print-petal-config`), wraps `petal acp` with optional `--project-memory` search across past conversations in a directory, and bridges client-provided stdio and HTTP MCP servers into Polytoken.
 
 See [Petal integration guide](docs/petal.md) for configuration and MCP bridge setup.
 
