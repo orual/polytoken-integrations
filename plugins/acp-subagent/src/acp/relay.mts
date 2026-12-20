@@ -19,11 +19,12 @@ export class ToolRelay {
   readonly path = `/mcp/${crypto.randomUUID()}`;
   private phase: Phase;
   private queue = Promise.resolve();
-  private summary = "";
+  private summary?: string;
   private tools: FunctionTool[];
 
   constructor(response: ServerResponse, tools: FunctionTool[]) {
     this.tools = tools;
+    if (tools.some(tool => tool.name === "exit_tool")) this.summary = "";
     this.phase = { kind: "streaming", stream: responseStream(response, this.controller) };
     this.controller.signal.addEventListener("abort", () => {
       if (this.phase.kind === "waiting") this.phase.reject(this.controller.signal.reason);
@@ -39,7 +40,7 @@ export class ToolRelay {
   }
 
   text(delta: string) {
-    this.summary += delta;
+    if (this.summary !== undefined) this.summary += delta;
     const phase = this.phase;
     if (phase.kind === "waiting") phase.buffered += delta;
     else if (phase.kind === "streaming") phase.stream.text(delta);
@@ -59,11 +60,13 @@ export class ToolRelay {
     const phase = this.phase;
     this.phase = { kind: "closed" };
     if (phase.kind === "waiting") phase.reject(error ?? new Error("ACP ended during a tool call"));
-    if (phase.kind === "streaming" || phase.kind === "exiting") {
+    if (this.summary === undefined && phase.kind === "streaming") {
+      phase.stream.finish(usage, error);
+    } else if (phase.kind === "streaming" || phase.kind === "exiting") {
       let result: Exit;
       if (error) result = { success: false, summary: error.message };
       else if (phase.kind === "exiting") result = phase.result;
-      else if (this.summary.trim()) result = { success: true, summary: this.summary };
+      else if (this.summary?.trim()) result = { success: true, summary: this.summary };
       else result = { success: false, summary: "ACP returned no text" };
       phase.stream.call("exit_tool", result, `call_${crypto.randomUUID()}`, usage);
     }

@@ -26,6 +26,10 @@ async function useTools(id, blocks) {
   const read = tools.find(t => t.name === "mcp__files__read");
   if (!read || blocks[0].text !== "internal") throw Error("Missing tool or instructions");
   const result = await call("tools/call", { name: read.name, arguments: { path: "probe.txt" } });
+  if (!tools.some(t => t.name === "exit_tool")) {
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: result.content[0] } } });
+    return send({ id, result: { stopReason: "end_turn", usage: { totalTokens: 40, inputTokens: 31, outputTokens: 9 } } });
+  }
   const error = await call("tools/call", { name: "exit_tool", arguments: { result: "wrong" } });
   if (!error.isError) throw Error("Malformed exit succeeded");
   const exit = await call("tools/call", { name: "exit_tool", arguments: { success: true, summary: result.content[0].text } });
@@ -135,11 +139,34 @@ test("the generated catalog preserves per-model effort and Responses applies mod
   assert.equal(rejected.exit.success, false);
 });
 
-async function eventsFor(response) {
+test("primary conversations stream text, resume tools, and surface upstream failures", async t => {
+  const { request } = await setup(t);
+  const selection = { model: "agy/advanced", effort: "low", tools: [] };
+  const reply = await eventsFor(await request("selection", selection));
+  const text = reply.filter(e => e.type === "response.output_text.delta").map(e => e.delta).join("");
+  assert.equal(text, "advanced/lowcancelled");
+  assert.deepEqual(reply.at(-1).response.output.map(item => item.content[0].text), [text]);
+
+  const tools = [{ type: "function", name: "mcp__files__read" }];
+  const first = await eventsFor(await request("tools", { tools }));
+  const [call] = first.at(-1).response.output;
+  assert.equal(call.name, tools[0].name);
+  const history = [call, { type: "function_call_output", call_id: call.call_id, output: "marker" }];
+  const resumed = await eventsFor(await request("tools", { tools, history }));
+  const { output, usage } = resumed.at(-1).response;
+  assert.deepEqual(output.map(item => item.content[0].text), ["marker"]);
+  assert.equal(usage.total_tokens, 40);
+
+  const failed = await eventsFor(await request("fail", selection), "response.failed");
+  assert.match(failed.at(-1).response.error.message, /max_tokens/);
+  assert.equal(failed.at(-1).response.output[0].status, "incomplete");
+});
+
+async function eventsFor(response, terminal = "response.completed") {
   assert.equal(response.status, 200);
   const events = (await response.text()).split("\n").filter(line => line.startsWith("data: {"))
     .map(line => JSON.parse(line.slice(6)));
-  assert.equal(events.at(-1).type, "response.completed");
+  assert.equal(events.at(-1).type, terminal, events.at(-1).response.error?.message);
   return events;
 }
 
@@ -177,7 +204,7 @@ test("MCP results resume the right concurrent ACP prompt; invalid exits can be c
 test("authenticated requests stream only the intended agent text and grant one-time permission", async t => {
   const { request } = await setup(t, async tool => tool.title === "Edit");
   assert.equal((await request("task", { key: "wrong" })).status, 401);
-  assert.equal((await request("main session", { tools: [] })).status, 400);
+  assert.equal((await request("invalid tool", { tools: [{ type: "function", name: "" }] })).status, 400);
   const { chunks, exit } = await result(await request("task"));
   assert.deepEqual(chunks, ["task", "once"]);
   assert.deepEqual(exit, { success: true, summary: "taskonce" });

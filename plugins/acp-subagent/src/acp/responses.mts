@@ -43,7 +43,7 @@ const request = z.object({
   model: z.string().min(1),
   reasoning: z.object({ effort: z.string() }).optional(),
   instructions: z.string().optional(),
-  tools: z.array(tool).refine(tools => tools.some(t => t.name === "exit_tool"), "Missing subagent exit_tool"),
+  tools: z.array(tool).default([]),
   input: z.array(inputItem).nonempty(),
 });
 
@@ -77,6 +77,7 @@ export async function readTurn(req: IncomingMessage, waiting: (id: string) => bo
 
 function tokenUsage(usage: Usage) {
   return {
+    total_tokens: usage.totalTokens,
     input_tokens: usage.inputTokens,
     output_tokens: usage.outputTokens,
     input_tokens_details: { cached_tokens: usage.cachedReadTokens ?? 0, cache_write_tokens: usage.cachedWriteTokens ?? 0 },
@@ -91,31 +92,60 @@ export function responseStream(response: ServerResponse, controller: AbortContro
     clearInterval(heartbeat);
     if (!response.writableEnded) controller.abort();
   });
+  let sequence = 0;
   function event(type: string, fields: object) {
-    response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+    response.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...fields })}\n\n`);
   }
+  const base = { id: `resp_${crypto.randomUUID()}`, object: "response", created_at: Math.floor(Date.now() / 1000) };
   const message = { type: "message", role: "assistant", id: `msg_${crypto.randomUUID()}` };
-  let writing = false;
-  response.flushHeaders();
+  const position = { item_id: message.id, output_index: 0, content_index: 0 };
+  const part = { type: "output_text", text: "", annotations: [], logprobs: [] };
+  const output: object[] = [];
+  event("response.created", { response: { ...base, status: "in_progress", output } });
+
+  function finishMessage(status: "completed" | "incomplete") {
+    if (!part.text) return;
+    event("response.output_text.done", { ...position, text: part.text, logprobs: [] });
+    event("response.content_part.done", { ...position, part });
+    const item = { ...message, status, content: [part] };
+    output.push(item);
+    event("response.output_item.done", { output_index: 0, item });
+  }
+  function end(usage?: Usage, error?: Error) {
+    const status = error ? "failed" : "completed";
+    event(`response.${status}`, { response: {
+      ...base, status, output, usage: usage && tokenUsage(usage),
+      error: error ? { code: "server_error", message: error.message } : null,
+    } });
+    response.end("data: [DONE]\n\n");
+  }
   return {
     text(delta: string) {
-      if (!writing) event("response.output_item.added", { output_index: 0, item: message });
-      writing = true;
-      event("response.output_text.delta", { output_index: 0, content_index: 0, delta });
+      if (!delta) return;
+      if (!part.text) {
+        event("response.output_item.added", { output_index: 0, item: { ...message, status: "in_progress", content: [] } });
+        event("response.content_part.added", { ...position, part });
+      }
+      part.text += delta;
+      event("response.output_text.delta", { ...position, delta, logprobs: [] });
+    },
+    finish(usage?: Usage, error?: Error) {
+      if (!part.text.trim()) error ??= new Error("ACP returned no text");
+      finishMessage(error ? "incomplete" : "completed");
+      end(usage, error);
     },
     call(name: string, args: object, call_id: string, usage?: Usage) {
-      const output_index = writing ? 1 : 0;
+      finishMessage("completed");
+      const output_index = output.length;
       const item = { type: "function_call", name, call_id, id: `fc_${crypto.randomUUID()}` };
       const serialized = JSON.stringify(args);
-      if (writing) event("response.output_item.done", { output_index: 0, item: message });
-      event("response.output_item.added", { output_index, item });
-      event("response.function_call_arguments.delta", { output_index, delta: serialized });
-      event("response.function_call_arguments.done", { output_index, arguments: serialized });
-      event("response.output_item.done", { output_index, item: { ...item, arguments: serialized } });
-      event("response.completed", { response: {
-        id: `resp_${crypto.randomUUID()}`, status: "completed", usage: usage && tokenUsage(usage),
-      } });
-      response.end("data: [DONE]\n\n");
+      event("response.output_item.added", { output_index, item: { ...item, status: "in_progress", arguments: "" } });
+      event("response.function_call_arguments.delta", { output_index, item_id: item.id, delta: serialized });
+      event("response.function_call_arguments.done", { output_index, item_id: item.id, arguments: serialized, name });
+      const completed = { ...item, status: "completed", arguments: serialized };
+      output.push(completed);
+      event("response.output_item.done", { output_index, item: completed });
+      end(usage);
     },
   };
 }
