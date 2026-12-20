@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Draft } from "./draft";
+import { acpCommands } from "./acpCommands";
 import { Attribution } from "./attribution";
 import { CommentAnchors } from "./commentAnchors";
 import { chooseProject, native, openTui, resumeSession, Sessions, type SessionRef } from "./sessions";
@@ -146,6 +147,7 @@ export async function activate(context: vscode.ExtensionContext) {
     review,
     plans,
     setupCommand(refresh),
+    acpCommands(),
     vscode.commands.registerCommand("polytoken.installCommentPlugin", async () => {
       const folder = await chooseProject();
       if (!folder) return;

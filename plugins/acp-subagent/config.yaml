@@ -1,0 +1,5 @@
+providers:
+  acp-bridge:
+    kind: { type: custom_open_ai_responses }
+    url: http://127.0.0.1:8743/v1
+    auth: { type: static_key, key: "${POLYTOKEN_ACP_TOKEN}" }

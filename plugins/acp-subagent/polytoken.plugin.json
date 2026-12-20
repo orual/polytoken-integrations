@@ -1,0 +1,7 @@
+{
+  "name": "acp-subagent",
+  "version": "0.2.0",
+  "description": "ACP subagents for Polytoken.",
+  "capabilities": [],
+  "tools": []
+}

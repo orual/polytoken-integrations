@@ -33,3 +33,6 @@ rustc-ice-*.txt
 /vscode/*.vsix
 /vscode/LICENSE
 /plugins/comment/dist/
+/plugins/acp-subagent/dist/
+/plugins/acp-subagent/node_modules/
+/plugins/acp-subagent/*.tgz

@@ -47,6 +47,22 @@
     INSTALLER
   '';
   testPkgs = pkgs // {curl = installerCurl;};
+  testBridge = pkgs.runCommand "test-acp-bridge" {meta.mainProgram = "polytoken-acp-subagent";} ''
+    mkdir -p "$out/bin"
+    cat > "$out/bin/polytoken-acp-subagent" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ $1 == --config ]] || exit 1
+    [[ "$POLYTOKEN_ACP_AGENTS" == agy,claude ]] || exit 1
+    [[ -x "$POLYTOKEN_CLAUDE_ACP" && -x "$POLYTOKEN_CLAUDE_CODE" ]] || exit 1
+    exec "$POLYTOKEN_AGY"
+    EOF
+    cat > "$out/bin/polytoken-install-acp-subagent" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ $1 == --replace && -x $HOME/.local/bin/polytoken ]] || exit 1
+    printf '%s\n' "$2" >> "$HOME/installed"
+    EOF
+    chmod +x "$out/bin/"*
+  '';
   shared = {
     enable = true;
     servers = {
@@ -118,6 +134,30 @@
         ];
     };
   homes = {
+    subagent = mkHome {
+      enable = true;
+      acp.subagent = {
+        enable = true;
+        package = testBridge;
+        agy = {
+          enable = true;
+          package = pkgs.writeShellScriptBin "agy" ''cat "$HOME/agy.yaml"'';
+        };
+        claude = {
+          enable = true;
+          package = pkgs.writeShellScriptBin "claude-agent-acp" "exit 0";
+          cliPackage = pkgs.writeShellScriptBin "claude" "exit 0";
+        };
+        allowUnsignedLocal = true;
+        projects = ["/@POLYTOKEN_TEST_HOME@/some project"];
+      };
+      settings =
+        declared
+        // {
+          config_command_substitution = true;
+          modelgroups.agy = "agy/test(low)";
+        };
+    };
     desktop = mkHome {
       enable = true;
       vscode.enable = true;
@@ -225,8 +265,10 @@
         fi
       }
       ${(home.config.home.activation.checkPolytokenConfig or {data = "";}).data}
+      ${(home.config.home.activation.polytokenAcpToken or {data = "";}).data}
       ${(home.config.home.activation.polytokenSettings or {data = "";}).data}
       ${(home.config.home.activation.polytokenBootstrap or {data = "";}).data}
+      ${(home.config.home.activation.polytokenAcpProjects or {data = "";}).data}
       ${(home.config.home.activation.polytokenVSCodeServer or {data = "";}).data}
       ${(home.config.home.activation.petalSettings or {data = "";}).data}
       ${(home.config.home.activation.polytokenPetal or {data = "";}).data}
@@ -241,6 +283,8 @@
   };
 in
   assert rejected "bad__name" {};
+  assert builtins.all (a: a.assertion) homes.subagent.config.assertions;
+  assert !(homes.subagent.config.home.activation ? polytokenPetal);
   assert rejected "legacy" {type = "sse";};
   assert rejected "broken" {headers.Authorization = "{env:bad-ref}";};
   assert !(homes.direct.config.home.activation ? polytokenPetal);

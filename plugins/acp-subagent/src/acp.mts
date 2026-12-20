@@ -1,0 +1,178 @@
+import type { PromptRequest, PromptResponse } from "@agentclientprotocol/sdk/unstable";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { access, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { configure, discoverModels, withSession, type AgentOptions } from "./acp/agent.mjs";
+import { serveTools } from "./acp/mcp.mjs";
+import { ToolRelay } from "./acp/relay.mjs";
+import { readTurn } from "./acp/responses.mjs";
+
+interface BridgeOptions {
+  agents: AgentOptions[];
+  approve?: AgentOptions["approve"];
+  token: string;
+  port?: number;
+}
+
+export async function bridgeToken(): Promise<string | undefined> {
+  if (process.env.POLYTOKEN_ACP_TOKEN) return process.env.POLYTOKEN_ACP_TOKEN;
+  const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  try {
+    return (await readFile(join(data, "polytoken", "acp-subagent", "token"), "utf8")).trim();
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+}
+
+export async function antigravity(cwd: string, command = process.env.POLYTOKEN_AGY || "agy", args = ["acp"]): Promise<AgentOptions> {
+  const profile = new URL("../antigravity/", import.meta.url);
+  // agy silently uses its default agent if --agent is a filename or isn't discovered.
+  await access(new URL(".agents/agents/polytoken-acp.md", profile));
+  return { kind: "agy", cwd, command, args: [...args, "--add-dir", fileURLToPath(profile), "--agent", "polytoken-acp"] };
+}
+
+export function claude(cwd: string, command = process.env.POLYTOKEN_CLAUDE_ACP || "claude-agent-acp", args: string[] = []): AgentOptions {
+  return { kind: "claude", cwd, command, args };
+}
+
+export function configuredAgents(cwd: string, names = process.env.POLYTOKEN_ACP_AGENTS ?? "agy") {
+  return Promise.all(names.split(",").map(name => {
+    if (name === "agy") return antigravity(cwd);
+    if (name === "claude") return claude(cwd);
+    throw new Error(`Unknown ACP subagent: ${name}`);
+  }));
+}
+
+// session/new omits limits. These are usage_update.size measurements from
+// Antigravity 1.5.29, refreshed for the running bridge by live agent turns.
+const windows = new Map<string, number>([
+  ["gemini-4-neon", 1048576], ["gemini-4-carbon", 1048576],
+  ["gemini-helium", 1048576], ["gemini-4-hydrogen", 1048576],
+  ["gemini-pro-orchestrator-neon", 1048576], ["gemini-pro-orchestrator", 1048576],
+  ["claude-opus-5-5", 1000000], ["claude-sonnet-5-5", 1000000],
+]);
+
+function contextWindow(agent: AgentOptions, id: string) {
+  // claude-agent-acp uses 1M until the backend returns account-specific usage.
+  return windows.get(`${agent.kind}/${id}`) ?? (agent.kind === "claude" ? 1000000 : windows.get(id));
+}
+
+// Brackets and parentheses introduce Polytoken selector options. Escape
+// them only in the local key, never in the ID sent to the ACP agent.
+function modelKey(agent: AgentOptions, id: string) {
+  return `${agent.kind}/${id.replace(/[%()[\]]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+}
+
+export async function modelConfig(agents: AgentOptions[], template: string, signal = new AbortController().signal) {
+  const groups: string[] = [];
+  const entries: string[] = [];
+  for (const agent of agents) {
+    const models = await discoverModels(agent, signal);
+    const active = models.find(model => model.active);
+    if (!active) throw new Error(`${agent.command} did not report an active model.`);
+    groups.push(`  ${agent.kind}: ${JSON.stringify(modelKey(agent, active.id))}`);
+    for (const { id, effort } of models) {
+      const reasoning = effort && {
+        type: "effort", effort_set: "custom", can_disable: effort.values.includes("none"),
+        levels: effort.values, default_level: effort.current,
+      };
+      const entry = {
+        provider: "acp-bridge", provider_name: `${agent.kind}/${id}`, class: "full", variant: "other",
+        tool_loading: "eager", context_window: contextWindow(agent, id) ?? "SET_MODEL_CONTEXT_WINDOW", reasoning,
+      };
+      entries.push(`  ${JSON.stringify(modelKey(agent, id))}: ${JSON.stringify(entry)}`);
+    }
+  }
+  return `${template.trimEnd()}\nmodelgroups:\n${groups.join("\n")}\nmodels:\n${entries.join("\n")}\n`;
+}
+
+export async function startBridge(options: BridgeOptions) {
+  if (!/^[!-~]{32,}$/.test(options.token)) throw new Error("Set POLYTOKEN_ACP_TOKEN to at least 32 random ASCII characters.");
+  const relays = new Map<string, ToolRelay>();
+  const shutdown = new AbortController();
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const mcp = relays.get(req.url ?? "");
+    if (mcp) return serveTools(mcp, req, res);
+    if (req.headers.authorization !== `Bearer ${options.token}`) return res.writeHead(401).end();
+    if (req.method === "GET" && req.url === "/v1/models") {
+      const connection = new AbortController();
+      res.once("close", () => connection.abort());
+      const signal = AbortSignal.any([connection.signal, shutdown.signal]);
+      const catalogs = await Promise.all(options.agents.map(async agent => {
+        const models = await discoverModels(agent, signal);
+        return models.map(({ id, effort }) => ({
+          id: `${agent.kind}/${id}`, object: "model", owned_by: agent.command, effort, context_window: contextWindow(agent, id),
+        }));
+      }));
+      const data = catalogs.flat();
+      return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ object: "list", data }));
+    }
+    if (req.method !== "POST" || req.url !== "/v1/responses") return res.writeHead(404).end();
+
+    const waiting = (id: string) => [...relays.values()].find(relay => relay.pendingCall === id);
+    const turn = await readTurn(req, id => !!waiting(id));
+    if (turn.kind === "result") {
+      const relay = waiting(turn.callId);
+      if (!relay) return res.writeHead(409).end("Tool call already completed");
+      return relay.resume(res, turn.tools, turn.output);
+    }
+    if (res.destroyed || shutdown.signal.aborted) return;
+    const named = options.agents.find(agent => turn.model.startsWith(`${agent.kind}/`));
+    const target = named ?? (options.agents.length === 1 ? options.agents[0] : undefined);
+    if (!target) return res.writeHead(400).end(`No ACP agent configured for ${turn.model}`);
+    const model = named ? turn.model.slice(target.kind.length + 1) : turn.model;
+    const relay = new ToolRelay(res, turn.tools);
+    relays.set(relay.path, relay);
+    const signal = relay.controller.signal;
+    try {
+      const result = await withSession<PromptResponse>({ ...target, approve: options.approve }, {
+        signal,
+        toolsUrl: `http://127.0.0.1:${req.socket.localPort}${relay.path}`,
+        update(update) {
+          if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
+            relay.text(update.content.text);
+          } else if (update.sessionUpdate === "usage_update") {
+            windows.set(`${target.kind}/${model}`, update.size);
+          }
+        },
+      }, async (agent, session) => {
+        await configure(agent, session, model, turn.effort);
+        signal.throwIfAborted();
+        const request: PromptRequest = { sessionId: session.sessionId, prompt: turn.prompt };
+        return agent.request("session/prompt", request);
+      });
+      const error = result.stopReason === "end_turn" ? undefined : new Error(`ACP stopped: ${result.stopReason}`);
+      relay.finish(result.usage ?? undefined, error);
+    } catch (error) {
+      relay.finish(undefined, error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      relays.delete(relay.path);
+    }
+  }
+
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(error => {
+      if (res.headersSent) return res.destroy();
+      if (error instanceof z.ZodError) return res.writeHead(400).end(z.prettifyError(error));
+      if (error instanceof SyntaxError) return res.writeHead(400).end("Invalid JSON");
+      res.writeHead(502).end(String(error));
+    });
+  });
+  server.listen(options.port ?? 8743, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    address: server.address(),
+    dispose() {
+      shutdown.abort();
+      for (const relay of relays.values()) relay.controller.abort();
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}

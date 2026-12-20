@@ -76,6 +76,40 @@ class PolytokenModuleTest(unittest.TestCase):
         self.assertTrue(trust["allow_unsigned_local"])
         self.assertEqual(trust["trusted_publishers"], [existing, publisher])
 
+    def test_acp_subagent_refreshes_models_without_replacing_other_providers(self):
+        catalogue = self.home / "agy.yaml"
+        catalogue.write_text(
+            'providers:\n  acp-bridge: {url: "http://127.0.0.1:8743/v1", auth: {type: static_key}}\n'
+            'modelgroups: {agy: "agy/test"}\n'
+            'models:\n  agy/test: {provider: acp-bridge, context_window: 1048576}\n'
+        )
+        self.config.write_text(
+            'modelgroups: {claude: "claude/old", custom: personal}\n'
+            'models:\n  personal: {provider: other}\n  claude/old: {provider: acp-bridge}\n'
+            '  fixture: {enabled: true}\n  agy/test: {provider: acp-bridge, reasoning: {levels: [stale]}}\n'
+        )
+        token = self.home / ".local/share/polytoken/acp-subagent/token"
+        self.activate("subagent", dry_run=True)
+        self.assertFalse(token.exists())
+        self.activate("subagent")
+        value = token.read_text()
+        self.assertEqual(len(value), 64)
+        self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
+        self.activate("subagent")
+        self.assertEqual(token.read_text(), value)
+        self.assertNotIn(value, self.config.read_text())
+        config = self.read_config()
+        self.assertIn("cat", config["providers"]["acp-bridge"]["auth"]["key"])
+        self.assertEqual(set(config["models"]), {"personal", "fixture", "agy/test"})
+        self.assertTrue(config["models"]["fixture"]["enabled"])
+        self.assertNotIn("reasoning", config["models"]["agy/test"])
+        self.assertEqual(config["modelgroups"], {"agy": "agy/test(low)", "custom": "personal"})
+        self.assertTrue(config["plugin_trust"]["allow_unsigned_local"])
+        self.assertEqual((self.home / "installed").read_text().splitlines(), [str(self.home / "some project")] * 2)
+        catalogue.write_text("broken: [")
+        self.activate("subagent", success=False)
+        self.assertEqual(self.read_config(), config)
+
     def test_server_install_waits_for_first_connection_and_is_idempotent(self):
         self.activate("server")
         self.assertFalse((self.home / ".vscode-server").exists())

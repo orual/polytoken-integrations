@@ -30,15 +30,54 @@
     // lib.optionalAttrs (shared != {}) {
       mcp_servers = declared // lib.mapAttrs (import ./mcp.nix {inherit lib pkgs;}) shared;
     };
-  # Never carry credentials or arguments from a previous server into a
-  # new shared command or URL of the same name.
+  subagent = cfg.acp.subagent;
+  manageConfig = settings != {} || subagent.enable;
+  staticSettings =
+    if subagent.enable
+    then (pkgs.formats.json {}).generate "polytoken-settings.json" settings
+    else yaml.generate "polytoken-settings.yaml" settings;
+  jaq = lib.getExe pkgs.jaq;
+  readSettings = pkgs.writeShellScript "read-polytoken-settings" ''
+    set -euo pipefail
+    if [[ "$1" != ${lib.escapeShellArg staticSettings} ]]; then
+      exec ${jaq} --from yaml -c '.' "$1"
+    fi
+    export PATH="${config.home.profileDirectory}/bin:$HOME/.local/bin:$PATH"
+    ${lib.toShellVars (lib.getAttrs (
+        ["POLYTOKEN_ACP_AGENTS"]
+        ++ lib.optional subagent.agy.enable "POLYTOKEN_AGY"
+        ++ lib.optionals subagent.claude.enable ["POLYTOKEN_CLAUDE_ACP" "POLYTOKEN_CLAUDE_CODE"]
+      )
+      config.home.sessionVariables)}
+    export POLYTOKEN_ACP_AGENTS POLYTOKEN_AGY POLYTOKEN_CLAUDE_ACP POLYTOKEN_CLAUDE_CODE
+    cd "$HOME"
+    ${lib.getExe subagent.package} --config | ${jaq} --from yaml -c --slurpfile settings "$1" '
+        . * $settings[0]
+        | if any(.models[]; .provider == "acp-bridge" and (.context_window | type) != "number")
+        then error("Unknown ACP context window; configure it in programs.polytoken.settings.models")
+        else . end
+      '
+  '';
   merge =
     builtins.readFile ./merge.jq
+    # Replace discovered effort lists, not unrelated hand-edited models.
+    + lib.optionalString subagent.enable ''
+      | .models |= (with_entries(select(.value.provider != "acp-bridge"))
+          + ($static.models | with_entries(select(.value.provider == "acp-bridge"))))
+      | .modelgroups |= with_entries(
+          .key as $key
+          | select(($key != "agy" and $key != "claude")
+              or $static.modelgroups[$key] != null
+              or ($dynamic.models[.value].provider? != "acp-bridge")))
+    ''
+    # Never carry credentials or arguments into a new shared server.
     + lib.optionalString (shared != {}) ''
       | reduce (${builtins.toJSON (builtins.attrNames shared)}[]) as $name
           (.; .mcp_servers[$name] = $static.mcp_servers[$name])
     '';
 in {
+  imports = [./acp-subagent.nix];
+
   options.programs.polytoken = {
     enable = lib.mkEnableOption "Polytoken";
     vscode.enable = lib.mkEnableOption "the Polytoken extension in Home Manager's default VS Code profile";
@@ -112,7 +151,7 @@ in {
         (builtins.fromJSON (builtins.readFile ../../plugins/comment/publisher.json))
       ];
     })
-    (lib.mkIf (settings != {}) {
+    (lib.mkIf manageConfig {
       home.activation.checkPolytokenConfig = lib.hm.dag.entryBefore ["writeBoundary"] ''
         for other in ${lib.escapeShellArgs (map (name: "${configDirectory}/${name}") otherConfigNames)}; do
           if [[ -e "$other" || -L "$other" ]]; then
@@ -128,7 +167,11 @@ in {
           empty = "{}";
           mode = "600";
           path = configPath;
-          staticSettings = yaml.generate "polytoken-settings.yaml" settings;
+          inherit staticSettings;
+          reader =
+            if subagent.enable
+            then toString readSettings
+            else null;
           jqOperation = merge;
         }
       );
@@ -137,7 +180,7 @@ in {
       home.sessionPath = ["${config.home.homeDirectory}/.local/bin"];
       home.activation.polytokenBootstrap =
         lib.hm.dag.entryAfter
-        (["writeBoundary"] ++ lib.optional (settings != {}) "polytokenSettings")
+        (["writeBoundary"] ++ lib.optional manageConfig "polytokenSettings")
         ''
           target=${lib.escapeShellArg binaryPath}
           if [[ -e "$target" || -L "$target" ]]; then

@@ -61,6 +61,8 @@ Type `/` to browse commands with completion, or use the bottom bar to switch mod
 
 ![Polytoken session tab in VS Code: the café manager answers a question, switches models and facets, and watches three subagents fan out to check the rota](screenshots/planning.gif)
 
+To delegate to Antigravity or Claude Code, install the [standalone ACP bridge](https://github.com/orual/polytoken-integrations/tree/main/plugins/acp-subagent) on the workspace host. Run **Polytoken: Install ACP Subagent Plugin…** and **Polytoken: Start ACP Subagent Bridge…**. Polytoken handles permissions for inherited tools. **Polytoken: Stop ACP Subagent Bridge** cancels active requests.
+
 Type `@` to reference files, directories, skills, models, model groups, or subagents (`@skill:`/`@s:`, `@model:`/`@m:`, `@modelgroup:`/`@mg:`, `@subagent:`/`@a:`, with prefix-based search for those and files). With a model highlighted, press `[` or `]` to set the reasoning level.
 
 ### Session shortcuts

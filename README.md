@@ -30,6 +30,12 @@ Manages the `polytoken` CLI, merges declarative settings into writable `config.y
 
 See [Home Manager module reference](modules/polytoken/README.md) for all options.
 
+### ACP subagents
+
+Delegate a normal Polytoken `subagent` job to Antigravity (`agy acp`) or Claude Code (`claude-agent-acp`). Run the bridge from VS Code or a terminal, or install it with Home Manager.
+
+See [ACP subagent setup](plugins/acp-subagent/README.md) for configuration, permissions, and other ACP agents.
+
 ### Comment plugin
 
 Optional Polytoken plugin (`plugin__comment__reply`) that lets agents reply inline to VS Code file review comments. Currently distributed as an unsigned preview while Sigstore verification is sorted out upstream.

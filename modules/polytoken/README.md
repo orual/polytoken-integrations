@@ -83,6 +83,39 @@ programs.polytoken.vscode.commentPlugin.allowUnsignedLocal = true;
 
 Enabling `allowUnsignedLocal` permits **all unsigned local plugins across all projects** for your account on this host (Polytoken still asks for approval). To revoke it later, disable the option and explicitly set `programs.polytoken.settings.plugin_trust.allow_unsigned_local = false;`. See [Comment plugin](../../plugins/comment/README.md) for facet setup.
 
+## ACP subagents
+
+Enable `acp.subagent` independently of `acp.enable`, Petal, and VS Code:
+
+```nix
+programs.polytoken = {
+  enable = true;
+  acp.subagent = {
+    enable = true;
+    agy.enable = true;
+    claude.enable = true;
+    allowUnsignedLocal = true;
+    projects = [ "/home/me/src/project" ];
+  };
+  settings = {
+    config_command_substitution = true;
+    modelgroups.agy = "agy/gemini-4-carbon(low)"; # optional
+  };
+};
+```
+
+`agy.enable` installs `antigravity-cli`. `claude.enable` installs `claude-code` and `claude-agent-acp`. Enable either or both. The module allows the two unfree CLIs in a private nixpkgs import without changing your system policy. Override `agy.package`, `claude.package` (the adapter), or `claude.cliPackage` if needed.
+
+By default the bridge serves the agents you enabled, or `agy` from `PATH` when neither package is managed. Set `agents = [ "agy" "claude" ];` to use both with existing installations. Sign in on the workspace host before discovery. Enabling a package does not sign you in.
+
+Activation runs `polytoken-acp-subagent --config` against each selected agent. It refreshes the `acp-bridge` models and effort levels. Each model group (`agy` or `claude`) uses the agent's active model unless you override it in `settings.modelgroups`. Keep your normal main model as `settings.modelgroups."polytoken:default_model_full"`. The bridge only handles subagent jobs. To set a model's context size, use `settings.models."agy/<model>".context_window` or `settings.models."claude/<model>".context_window`.
+
+With `settings.config_command_substitution = true`, activation creates a private token under `$XDG_DATA_HOME/polytoken/acp-subagent/` if missing. The CLI and VS Code read it at runtime. Command substitution allows Polytoken to run shell commands from configuration. To leave it disabled, export `POLYTOKEN_ACP_TOKEN` before starting Polytoken or the bridge instead. Never put the token in Nix.
+
+`projects` defaults to `[]`. Activation installs or updates the plugin in each listed project after the CLI bootstrap. For other projects run `polytoken-install-acp-subagent /absolute/path/to/project` (add `--replace` to update). `allowUnsignedLocal` permits unsigned plugins for **all projects** on the host. Polytoken asks you to approve each package on first load and after changes.
+
+Run `polytoken-acp-subagent` in the workspace or use **Polytoken: Start ACP Subagent Bridge…** in VS Code. Delegate to `acp-subagent:agy` or `acp-subagent:claude` with the normal `subagent` tool. See [ACP subagents](../../plugins/acp-subagent/README.md) for model overrides and permissions.
+
 ## ACP, Petal, and Zed
 
 ```nix

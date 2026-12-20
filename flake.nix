@@ -51,6 +51,7 @@
       polytoken-attach-acp = package nixpkgs.legacyPackages.${system};
       vscode = nixpkgs.legacyPackages.${system}.callPackage ./vscode {};
       comment-plugin = nixpkgs.legacyPackages.${system}.callPackage ./plugins/comment {};
+      acp-subagent = nixpkgs.legacyPackages.${system}.callPackage ./plugins/acp-subagent {};
       petal = inputs.petal.packages.${system}.petal.overrideAttrs (old: {
         patches = (old.patches or []) ++ [./patches/petal-polytoken-history.patch];
         # The property test's deadline includes seeding five SQLite archives
@@ -79,7 +80,7 @@
     homeModules = self.homeManagerModules;
 
     checks = forSystems (system: {
-      inherit (self.packages.${system}) polytoken-attach-acp vscode;
+      inherit (self.packages.${system}) polytoken-attach-acp vscode acp-subagent;
       home-manager = import ./tests/polytoken.nix {inherit inputs system;};
     });
 
