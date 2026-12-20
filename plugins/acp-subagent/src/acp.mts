@@ -99,6 +99,7 @@ class Keeper {
   readonly path = `/mcp/${crypto.randomUUID()}`;
   readonly controller = new AbortController();
   readonly ready: Promise<ActiveSession>;
+  readonly kind: AgentOptions["kind"];
   active?: {
     relay: ToolRelay;
     session: string | undefined;
@@ -111,6 +112,7 @@ class Keeper {
   idle?: NodeJS.Timeout;
 
   constructor(readonly launch: string, options: AgentOptions, port: number, remove: () => void) {
+    this.kind = options.kind;
     const { signal } = this.controller;
     signal.addEventListener("abort", () => {
       clearTimeout(this.idle);
@@ -147,7 +149,7 @@ export async function startBridge(options: BridgeOptions) {
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const mcp = endpoints.get(req.url ?? "");
-    if (mcp) return serveTools(req, res, mcp.catalog, mcp.active?.relay);
+    if (mcp) return serveTools(req, res, mcp.kind, mcp.catalog, mcp.active?.relay);
     if (req.headers.authorization !== `Bearer ${options.token}`) return res.writeHead(401).end();
     if (req.method === "GET" && req.url === "/v1/models") {
       const connection = new AbortController();

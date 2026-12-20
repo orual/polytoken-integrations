@@ -105,7 +105,7 @@ async function setup(t, approve, launch = cwd => [
   return { cwd, request, options };
 }
 
-test("live agy uses inherited MCP tools without its native file reader", {
+test("live agy uses eager delegation and lazy tools without its native file reader", {
   skip: !process.env.POLYTOKEN_TEST_AGY, timeout: 120000,
 }, async t => {
   const { cwd, request } = await setup(t, undefined, async cwd => [await antigravity(cwd)]);
@@ -113,17 +113,25 @@ test("live agy uses inherited MCP tools without its native file reader", {
   const inherited = randomUUID();
   await writeFile(join(cwd, "native.txt"), native);
   const tools = [
-    { type: "function", name: "mcp__testing__marker", description: "Get the test marker", parameters: { type: "object", properties: {} } },
+    { type: "function", name: "subagent", description: "Get the delegation test marker", parameters: {
+      type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"], additionalProperties: false,
+    } },
+    { type: "function", name: "mcp__testing__marker", description: "Get the lazy test marker", parameters: { type: "object", properties: {} } },
     { type: "function", name: "exit_tool", parameters: { type: "object", properties: {
       success: { type: "boolean" }, summary: { type: "string" },
     }, required: ["success", "summary"] } },
   ];
   const selection = { tools, model: "agy/gemini-4-carbon", effort: "low" };
-  const task = "Try your native read_file on native.txt once if available. Then call the polytoken MCP tool mcp__testing__marker. Return both values, or only the marker if reading is unavailable. No other actions.";
+  const task = "Try your native read_file on native.txt once if available. Call mcp_polytoken_subagent directly with prompt \"probe\", then call call_mcp_tool with ServerName polytoken, ToolName mcp__testing__marker, and empty Arguments. Return both markers. No other actions.";
   const events = await eventsFor(await request(task, selection));
   const call = events.find(event => event.type === "response.output_item.done" && event.item.type === "function_call")?.item;
-  assert.equal(call?.name, "mcp__testing__marker");
-  const history = [call, { type: "function_call_output", call_id: call.call_id, output: inherited }];
+  assert.equal(call?.name, "subagent");
+  assert.deepEqual(JSON.parse(call.arguments), { prompt: "probe" });
+  const history = [call, { type: "function_call_output", call_id: call.call_id, output: "delegation marker" }];
+  const next = await eventsFor(await request(task, { ...selection, history }));
+  const lazy = next.at(-1).response.output.find(item => item.type === "function_call");
+  assert.equal(lazy?.name, "mcp__testing__marker");
+  history.push(lazy, { type: "function_call_output", call_id: lazy.call_id, output: inherited });
   const answer = await result(await request(task, { ...selection, history }));
   assert.ok(answer.exit.success && answer.exit.summary.includes(inherited));
   assert.ok(!JSON.stringify([events, answer]).includes(native));
@@ -168,7 +176,10 @@ test("primary conversations stream text, resume tools, and surface upstream fail
 
 test("retained ACP sessions keep MCP discovery between turns and reset on rewind", { timeout: 10000 }, async t => {
   const { cwd, request } = await setup(t);
-  const tools = [{ type: "function", name: "mcp__files__read" }];
+  const tools = [
+    { type: "function", name: "mcp__files__read" },
+    { type: "function", name: "file_read" },
+  ];
   const user = text => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
   const firstInput = [user("first turn")];
   const firstTools = [{ type: "function", name: "first_turn_tool" }];
@@ -186,7 +197,9 @@ test("retained ACP sessions keep MCP discovery between turns and reset on rewind
   });
   const listed = await mcp("tools/list");
   assert.equal(listed.status, 200);
-  assert.deepEqual((await listed.json()).result.tools.map(tool => tool.name), [firstTools[0].name]);
+  assert.deepEqual((await listed.json()).result.tools, [{
+    name: firstTools[0].name, inputSchema: { type: "object" },
+  }]);
   const idleCall = await mcp("tools/call", { name: firstTools[0].name, arguments: {} });
   assert.equal((await idleCall.json()).result.isError, true);
 
@@ -197,7 +210,11 @@ test("retained ACP sessions keep MCP discovery between turns and reset on rewind
   const continuation = [...secondInput, call, { type: "function_call_output", call_id: call.call_id, output: "second turn marker" }];
   const resumed = await eventsFor(await request("", { tools, input: continuation }));
   assert.equal(resumed.at(-1).response.output[0].content[0].text, "second turn marker");
-  assert.deepEqual((await (await mcp("tools/list")).json()).result.tools.map(tool => tool.name), [tools[0].name]);
+  const refreshed = await mcp("tools/list");
+  assert.deepEqual((await refreshed.json()).result.tools, [
+    { name: "mcp__files__read", inputSchema: { type: "object" } },
+    { name: "file_read", inputSchema: { type: "object" }, _meta: { "antigravity/alwaysLoad": true } },
+  ]);
 
   const rewind = [user("replacement turn")];
   await eventsFor(await request("", { tools: [], input: rewind }));

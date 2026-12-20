@@ -39,6 +39,8 @@ Each job starts a fresh ACP session. The bridge sends instructions, message hist
 
 The CLI and VS Code launch `agy acp` with the bundled [polytoken-acp profile](antigravity/.agents/agents/polytoken-acp.md). It excludes Antigravity's default tools and keeps MCP enabled. The bridge adds the profile directory with `--add-dir` and selects the profile by name. It does not install a global agent or change your workspace files.
 
+The bridge asks Antigravity to load common file, search, shell, and delegation tools, plus Albedo Python when available, as direct `mcp_polytoken_…` calls. Other tools stay on the `polytoken` MCP server for `call_mcp_tool`. Antigravity shares its eager schema budget with other customizations.
+
 Polytoken checks permissions for tools it executes. The profile is a tool selection, not an OS sandbox. Antigravity may still expose internal helpers and its configured MCP servers. For separate ACP permission requests, VS Code and the interactive CLI offer one-time approval. Without a terminal the CLI declines those requests. Stop the bridge to cancel all active prompts, including prompts waiting for a tool result.
 
 Claude Code sessions pass `tools: []` to the adapter and allow the `polytoken` MCP server so that Polytoken checks each action. Other MCP servers retain their own policies. The bridge uses the adapter's initial 1,000,000-token estimate for Claude Code. The actual window depends on the account and model. Override `context_window` if it differs.
