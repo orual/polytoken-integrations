@@ -765,6 +765,71 @@ for line in sys.stdin:
 
 #[test]
 #[ignore = "requires polytoken and petal on PATH"]
+fn petal_bypass_is_scoped_to_new_sessions() {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    mock_model(root, vec![]);
+    let generated = project
+        .command(env!("CARGO_BIN_EXE_polytoken-attach-acp"))
+        .arg("--print-petal-config")
+        .output()
+        .unwrap();
+    assert!(generated.status.success());
+    let config = root.join("petal.toml");
+    fs::write(&config, generated.stdout).unwrap();
+    let launch = |bypass: bool| {
+        let mut command = project.command("petal");
+        command
+            .args([
+                "acp",
+                "polytoken/second",
+                "--account",
+                "polytoken",
+                "--config",
+            ])
+            .arg(&config);
+        if bypass {
+            command.env("POLYTOKEN_ACP_NEW_SESSION_BYPASS", "1");
+        }
+        Editor::launch(command)
+    };
+    let mut regular = launch(false);
+    let regular_new = regular.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let regular_id = regular_new["sessionId"].as_str().unwrap();
+    let mut marked = launch(true);
+    let marked_new = marked.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let marked_id = marked_new["sessionId"].as_str().unwrap();
+    let mode = |editor: &mut Editor, id: &str| {
+        editor.request(
+            "session/prompt",
+            json!({"sessionId":id,"prompt":[{"type":"text","text":"/permissions"}]}),
+        );
+        editor
+            .updates
+            .iter()
+            .filter_map(|u| u["content"]["text"].as_str())
+            .collect::<String>()
+    };
+    let regular_mode = mode(&mut regular, regular_id);
+    let marked_mode = mode(&mut marked, marked_id);
+    marked.request(
+        "session/load",
+        json!({"sessionId":regular_id,"cwd":root,"mcpServers":[]}),
+    );
+    let loaded_mode = mode(&mut marked, regular_id);
+    drop(marked);
+    drop(regular);
+    let [_, _, regular_native] = serde_json::from_str::<[String; 3]>(regular_id).unwrap();
+    let [_, _, marked_native] = serde_json::from_str::<[String; 3]>(marked_id).unwrap();
+    project.stop(&regular_native);
+    project.stop(&marked_native);
+    assert!(regular_mode.contains("standard"), "{regular_mode}");
+    assert!(marked_mode.contains("bypass"), "{marked_mode}");
+    assert!(loaded_mode.contains("standard"), "{loaded_mode}");
+}
+
+#[test]
+#[ignore = "requires polytoken and petal on PATH"]
 fn petal_model_route_selects_nondefault_model() {
     let project = Project(tempfile::tempdir().unwrap());
     let root = project.0.path();

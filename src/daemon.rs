@@ -141,6 +141,13 @@ impl Launch {
                 }
             }
             if requested.is_none() && self.0.existing.is_none() {
+                if std::env::var_os("POLYTOKEN_ACP_NEW_SESSION_BYPASS").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+                {
+                    daemon
+                        .configure("/permission-monitor", json!({"mode":"bypass"}))
+                        .await?;
+                }
                 daemon
                     .set_client_context(json!({"harness_type":"acp","orchestrators":[]}))
                     .await?;
