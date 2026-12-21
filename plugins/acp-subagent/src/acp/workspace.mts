@@ -9,6 +9,10 @@ import { setTimeout as delay } from "node:timers/promises";
 const sessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const conversation = /^pt-thread-[a-f0-9]{64}(?:\.([A-Za-z0-9_-]+:[A-Za-z0-9_-]+))?$/;
 
+export function ephemeralConversation(session: string | undefined, thread: string | undefined): boolean {
+  return session !== undefined && thread?.startsWith(`${session}.eph-`) === true;
+}
+
 export async function launchWorkspace(headers: IncomingHttpHeaders, signal: AbortSignal): Promise<string> {
   const session = headers["x-polytoken-session"];
   const thread = headers["x-polytoken-conversation"];
@@ -16,14 +20,15 @@ export async function launchWorkspace(headers: IncomingHttpHeaders, signal: Abor
     throw new Error("Missing or invalid Polytoken session headers");
   }
   const match = conversation.exec(thread);
-  if (!match) throw new Error("Invalid Polytoken conversation header");
+  if (!match && !ephemeralConversation(session, thread)) throw new Error("Invalid Polytoken conversation header");
+  const handle = match?.[1];
   const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
   const directory = join(data, "polytoken", "sessions-v1", session);
   const deadline = Date.now() + 3000;
   do {
     signal.throwIfAborted();
     try {
-      if (!match[1]) {
+      if (!handle) {
         const record = JSON.parse(await readFile(join(directory, "record.json"), "utf8"));
         if (record.session_id !== session || typeof record.project_path !== "string" || !isAbsolute(record.project_path)) {
           throw new Error("Invalid Polytoken session record");
@@ -41,7 +46,7 @@ export async function launchWorkspace(headers: IncomingHttpHeaders, signal: Abor
             throw error;
           }
           const message = entry.message;
-          if (message?.type === "subagent_spawn_v2" && message.handle === match[1]) {
+          if (message?.type === "subagent_spawn_v2" && message.handle === handle) {
             if (typeof message.launch?.cwd !== "string" || !isAbsolute(message.launch.cwd)) {
               throw new Error("Invalid Polytoken subagent launch workspace");
             }
@@ -56,5 +61,5 @@ export async function launchWorkspace(headers: IncomingHttpHeaders, signal: Abor
     }
     await delay(50, undefined, { signal });
   } while (Date.now() < deadline);
-  throw new Error(`Polytoken launch workspace not found for ${session}${match[1] ? ` / ${match[1]}` : ""}`);
+  throw new Error(`Polytoken launch workspace not found for ${session}${handle ? ` / ${handle}` : ""}`);
 }

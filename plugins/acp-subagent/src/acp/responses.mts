@@ -47,23 +47,26 @@ const request = z.object({
   input: z.array(inputItem).nonempty(),
 });
 
-export async function readTurn(req: IncomingMessage, waiting: (id: string) => boolean) {
+export async function readTurn(req: IncomingMessage, waiting: (id: string) => boolean, ephemeral: boolean) {
   const body = request.parse(await json(req));
   const { tools, model, instructions, reasoning } = body;
   const input = body.input.filter(item => item.type !== "reasoning");
   const history = input.map(item => JSON.stringify(item.type === "message"
     ? [item.role, parts(item.content)] : item));
-  // Only the most recent output can resume an outstanding call. Earlier
-  // results are transcript history, including when forking a previous job.
-  const last = input.find(item => item.type === "function_call_output" && waiting(item.call_id));
-  if (last?.type === "function_call_output") {
-    const output = parts(last.output);
-    for (const item of input.slice(input.indexOf(last) + 1)) {
-      if (item.type === "message") output.push(...parts(item.content));
+  // Polytoken compacts by replaying history in a tool-free ephemeral request.
+  // Its tool outputs are history even when a matching call is still pending.
+  const scratch = ephemeral && tools.length === 0;
+  if (!scratch) {
+    const result = input.find(item => item.type === "function_call_output" && waiting(item.call_id));
+    if (result?.type === "function_call_output") {
+      const output = parts(result.output);
+      for (const item of input.slice(input.indexOf(result) + 1)) {
+        if (item.type === "message") output.push(...parts(item.content));
+      }
+      return { kind: "result" as const, tools, callId: result.call_id, output, history };
     }
-    return { kind: "result" as const, tools, callId: last.call_id, output, history };
   }
-  return { kind: "task" as const, tools, model, effort: reasoning?.effort, history, instructions,
+  return { kind: "task" as const, scratch, tools, model, effort: reasoning?.effort, history, instructions,
     prompt: (offset: number) => render(input.slice(offset), offset ? undefined : instructions) };
 }
 

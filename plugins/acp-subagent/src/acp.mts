@@ -10,7 +10,7 @@ import { configure, discoverModels, withSession, type AgentOptions } from "./acp
 import { serveTools } from "./acp/mcp.mjs";
 import { ToolRelay } from "./acp/relay.mjs";
 import { readTurn } from "./acp/responses.mjs";
-import { launchWorkspace } from "./acp/workspace.mjs";
+import { ephemeralConversation, launchWorkspace } from "./acp/workspace.mjs";
 
 interface BridgeOptions {
   agents: AgentOptions[];
@@ -111,7 +111,7 @@ class Keeper {
   effort?: string;
   idle?: NodeJS.Timeout;
 
-  constructor(readonly launch: string, options: AgentOptions, port: number, remove: () => void) {
+  constructor(readonly launch: string, options: AgentOptions, toolPort: number | undefined, remove: () => void) {
     this.kind = options.kind;
     const { signal } = this.controller;
     signal.addEventListener("abort", () => {
@@ -120,7 +120,7 @@ class Keeper {
     }, { once: true });
     this.ready = new Promise((resolve, reject) => {
       void withSession(options, {
-        signal, toolsUrl: `http://127.0.0.1:${port}${this.path}`,
+        signal, toolsUrl: toolPort === undefined ? undefined : `http://127.0.0.1:${toolPort}${this.path}`,
         update: update => {
           if (!this.active) return;
           if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
@@ -174,7 +174,7 @@ export async function startBridge(options: BridgeOptions) {
         if (active?.relay.pendingCall === id) return active;
       }
     }
-    const turn = await readTurn(req, id => !!waiting(id));
+    const turn = await readTurn(req, id => !!waiting(id), ephemeralConversation(session, conversation));
     if (turn.kind === "result") {
       const entry = waiting(turn.callId);
       if (!entry) return res.writeHead(409).end("Tool call already completed");
@@ -195,7 +195,7 @@ export async function startBridge(options: BridgeOptions) {
       ? await launchWorkspace(req.headers, AbortSignal.any([connection.signal, shutdown.signal]))
       : target.cwd;
     if (res.destroyed || shutdown.signal.aborted) return;
-    const identified = session && conversation && !turn.tools.some(tool => tool.name === "exit_tool");
+    const identified = !turn.scratch && session && conversation && !turn.tools.some(tool => tool.name === "exit_tool");
     const key = identified ? JSON.stringify([session, conversation]) : crypto.randomUUID();
     const launch = JSON.stringify([target.kind, cwd, turn.instructions]);
     let keeper = sessions.get(key);
@@ -206,12 +206,14 @@ export async function startBridge(options: BridgeOptions) {
       keeper = undefined;
     }
     if (!keeper) {
-      const created = new Keeper(launch, { ...target, cwd, approve: options.approve }, req.socket.localPort!, () => {
+      const toolPort = turn.scratch ? undefined : req.socket.localPort!;
+      const agent = { ...target, cwd, approve: turn.scratch ? undefined : options.approve };
+      const created = new Keeper(launch, agent, toolPort, () => {
         sessions.delete(key);
         endpoints.delete(created.path);
       });
       sessions.set(key, created);
-      endpoints.set(created.path, created);
+      if (toolPort !== undefined) endpoints.set(created.path, created);
       keeper = created;
     }
     clearTimeout(keeper.idle);

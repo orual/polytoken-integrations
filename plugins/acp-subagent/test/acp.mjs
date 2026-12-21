@@ -114,10 +114,10 @@ async function setup(t, approve, launch = cwd => [
   const bridge = await startBridge(options);
   const url = `http://127.0.0.1:${bridge.address.port}/v1`;
   t.after(() => bridge.dispose());
-  function request(text, { key = token, signal, tools = [standardExit], model = "agy/basic", effort, history = [], input, session = "session-a", conversation = "conversation-a" } = {}) {
+  function request(text, { key = token, signal, tools = [standardExit], model = "agy/basic", effort, history = [], input, instructions = "internal", session = "session-a", conversation = "conversation-a" } = {}) {
     return fetch(`${url}/responses`, {
       method: "POST", headers: { Authorization: `Bearer ${key}`, "x-polytoken-session": session, "x-polytoken-conversation": conversation }, signal,
-      body: JSON.stringify({ model, reasoning: effort && { effort }, stream: true, tools, instructions: "internal",
+      body: JSON.stringify({ model, reasoning: effort && { effort }, stream: true, tools, instructions,
         input: input ?? [{ type: "message", role: "user", content: [{ type: "input_text", text }] }, ...history] }),
     });
   }
@@ -191,6 +191,42 @@ test("primary conversations stream text, resume tools, and surface upstream fail
   const failed = await eventsFor(await request("fail", selection), "response.failed");
   assert.match(failed.at(-1).response.error.message, /max_tokens/);
   assert.equal(failed.at(-1).response.output[0].status, "incomplete");
+});
+
+test("compaction replays pending tool results in a separate tool-free ACP session", { timeout: 10000 }, async t => {
+  const { cwd, request } = await setup(t, async () => true);
+  const text = (role, content) => ({ type: "message", role, content });
+  const tools = [{ type: "function", name: "mcp__files__read" }];
+  const input = [text("user", "tools")];
+  const first = await eventsFor(await request("", { tools, input }));
+  const [call] = first.at(-1).response.output;
+  assert.equal(call.name, tools[0].name);
+  const continuation = [...input, call, {
+    type: "function_call_output", call_id: call.call_id, output: "tool result marker",
+  }];
+  const summarized = await eventsFor(await request("", {
+    conversation: "session-a.eph-20261220_211854805_a44c2e",
+    instructions: "You are a session compaction assistant.",
+    tools: [], input: [...continuation, text("assistant", "summary source")],
+  }));
+  assert.equal(summarized.at(-1).response.output[0].content[0].text, "summary sourcecancelled");
+  const resumed = await eventsFor(await request("", { tools, input: continuation }));
+  assert.equal(resumed.at(-1).response.output[0].content[0].text, "tool result marker");
+  await eventsFor(await request("", {
+    conversation: "post-compaction-thread", tools,
+    input: [text("user", "summary source"), text("user", "next request")],
+  }));
+
+  const events = (await readFile(join(cwd, "acp-events.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  const sessions = events.filter(event => event.method === "session/new");
+  assert.equal(sessions.length, 3);
+  assert.ok(sessions[0].mcpUrl);
+  assert.equal(sessions[1].mcpUrl, undefined);
+  assert.ok(sessions[2].mcpUrl);
+  const prompts = events.filter(event => event.method === "session/prompt");
+  assert.ok(prompts[1].prompt.some(part => part.text === "tool result marker"));
+  assert.ok(prompts[2].prompt.some(part => part.text === "summary source"));
+  assert.ok(!prompts[2].prompt.some(part => part.text === "tool result marker"));
 });
 
 test("retained ACP sessions keep MCP discovery between turns and reset on rewind", { timeout: 10000 }, async t => {
@@ -353,11 +389,13 @@ test("session routing uses recorded launch workspaces and rejects missing identi
     body: JSON.stringify({ model: "agy/basic", stream: true, input: [{ type: "message", role: "user", content: "task" }] }),
   });
   await eventsFor(await request(thread));
+  await eventsFor(await request("session-123.eph-20261220_211854805_a44c2e"));
   const pending = request(`${thread}.general-purpose:child`);
   await appendFile(join(directory, "log.jsonl"), JSON.stringify({ message: { type: "subagent_spawn_v2", handle: "general-purpose:child", launch: { cwd: child } } }) + "\n");
   await eventsFor(await pending);
   const seen = (await readFile(process.env.POLYTOKEN_TEST_CWD_LOG, "utf8")).trim().split("\n").map(JSON.parse);
-  assert.deepEqual(seen, [{ cwd: parent, processCwd: parent }, { cwd: child, processCwd: child }]);
+  assert.deepEqual(seen, [parent, parent, child].map(cwd => ({ cwd, processCwd: cwd })));
+  assert.equal((await request("other-session.eph-20261220_211854805_a44c2e")).status, 502);
   assert.equal((await request(`${thread}.../../invalid`)).status, 502);
   assert.equal((await request(`${thread}.general-purpose:missing`)).status, 502);
 });
