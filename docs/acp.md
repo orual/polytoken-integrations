@@ -62,7 +62,7 @@ Pressing **Stop** interrupts the active turn and clears queued prompts and pendi
 ## Scope and limitations
 
 - Connects only to loopback daemons for trusted local projects; no automatic reconnect or remote daemon support.
-- Prompts sent from other attached clients are not mirrored live; reopen the session to see them.
+- ACP v1 clients that advertise `clientCapabilities._meta["albedo.backgroundTurn"]: true` receive live parent replies that have no matching editor prompt, including follow-ups after a subagent finishes. `_albedo/background_turn` carries the session and turn IDs with `running`, `text`, and a terminal state (`completed`, `cancelled`, or `failed`). `_albedo/cancel_background_turn` stops only that turn. Child replies and user prompts are not mirrored by this extension.
 - Live file edits produce native ACP diffs when the adapter can snapshot the files before and after, without writing to editor buffers. History replay uses the daemon's stored previews.
 - Subagent child threads are read-only in the editor; ask the parent agent to steer a running worker with `message_subagent`.
 - Treat editor transcripts as sensitive: common credential keys are masked in structured tool data, but commands, output, and file contents can still contain secrets.

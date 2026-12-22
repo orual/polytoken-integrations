@@ -83,7 +83,11 @@ impl Editor {
         Self::launch(project.command(env!("CARGO_BIN_EXE_polytoken-attach-acp")))
     }
 
-    fn launch(mut command: Command) -> Self {
+    fn launch(command: Command) -> Self {
+        Self::launch_with_meta(command, json!({}))
+    }
+
+    fn launch_with_meta(mut command: Command, meta: Value) -> Self {
         let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -109,7 +113,11 @@ impl Editor {
         };
         editor.request(
             "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{"session":{"notices":{},"compaction":{}},"plan":{},"subagents":{},"elicitation":{"form":{}}}}),
+            json!({"protocolVersion":1,"clientCapabilities":{
+                "_meta":meta,
+                "session":{"notices":{},"compaction":{}},
+                "plan":{},"subagents":{},"elicitation":{"form":{}}
+            }}),
         );
         editor
     }
@@ -272,7 +280,8 @@ models:
         while let Ok(Some(mut request)) = server.recv_timeout(Duration::from_secs(30)) {
             // Background title inference must not consume the next scripted tool.
             let payload: Value = serde_json::from_reader(request.as_reader()).unwrap();
-            if unavailable && payload["messages"].to_string().contains("retry fixture") {
+            let messages = payload["messages"].to_string();
+            if unavailable && messages.contains("retry fixture") {
                 unavailable = false;
                 request.respond(tiny_http::Response::from_string(
                     r#"{"type":"error","error":{"type":"api_error","message":"temporary provider failure"}}"#
@@ -283,15 +292,15 @@ models:
             if !held_once
                 && !tools.is_empty()
                 && !tools.iter().any(|t| t["name"] == "_infer_title")
-                && payload["messages"]
-                    .to_string()
-                    .contains("hold for interrupt")
+                && (messages.contains("hold for interrupt")
+                    || (messages.contains("hold background")
+                        && messages.contains("fixture answer")))
             {
                 held_once = true;
                 hold.send(request).unwrap();
                 continue;
             }
-            if payload["messages"].to_string().contains("exercise MCP")
+            if messages.contains("exercise MCP")
                 && !tools.is_empty()
                 && !tools.iter().any(|t| t["name"] == "_infer_title")
             {
@@ -320,14 +329,11 @@ models:
                 events.clone()
             };
             if response[1]["content_block"]["type"] == "text"
-                && payload["messages"]
-                    .to_string()
-                    .contains("report selected model")
+                && messages.contains("report selected model")
             {
                 response[2]["delta"]["text"] = payload["model"].clone();
             }
             if response[1]["content_block"]["name"] == "job_block" {
-                let messages = payload["messages"].to_string();
                 let id = messages
                     .split_once("backgrounded as job ")
                     .expect("missing background job handle")
@@ -340,6 +346,12 @@ models:
                         .unwrap();
                 args["job_id"] = json!(id);
                 response[2]["delta"]["partial_json"] = json!(args.to_string());
+            }
+            let mut response = Vec::from(response);
+            if response[1]["content_block"]["type"] == "text" && messages.contains("split answer") {
+                response[2]["delta"]["text"] = json!("fixture ");
+                response.insert(3, response[2].clone());
+                response[3]["delta"]["text"] = json!("answer");
             }
             let body: String = response
                 .iter()
@@ -1774,12 +1786,10 @@ fn new_list_load_and_resume() {
     project.stop(id);
 }
 
-#[test]
-#[ignore = "requires polytoken 0.10.3 on PATH"]
-fn delegation_links_and_progress() {
+fn delegation_project() -> (Project, mpsc::Receiver<tiny_http::Request>) {
     let project = Project(tempfile::tempdir().unwrap());
     let root = project.0.path();
-    mock_model(
+    let held = mock_model(
         root,
         vec![(
             "subagent",
@@ -1793,6 +1803,131 @@ fn delegation_links_and_progress() {
         "---\nname: critic\npolytoken:\n  tools: []\n---\nReview the fixture.\n",
     )
     .unwrap();
+    (project, held)
+}
+
+fn start_delegation(project: &Project, prompt: &str) -> (Editor, String) {
+    let mut editor = Editor::launch_with_meta(
+        project.command(env!("CARGO_BIN_EXE_polytoken-attach-acp")),
+        json!({"albedo.backgroundTurn":true}),
+    );
+    let new = editor.request(
+        "session/new",
+        json!({"cwd":project.0.path(),"mcpServers":[]}),
+    );
+    let id = new["sessionId"].as_str().unwrap();
+    editor.request(
+        "session/set_config_option",
+        json!({"sessionId":id,"configId":"model","value":"second"}),
+    );
+    let result = editor.request(
+        "session/prompt",
+        json!({"sessionId":id,"prompt":[{"type":"text","text":prompt}]}),
+    );
+    assert_eq!(result["stopReason"], "end_turn");
+    (editor, id.to_owned())
+}
+
+#[test]
+#[ignore = "requires polytoken on PATH"]
+fn delegation_cancel_background_turn() {
+    let (project, held) = delegation_project();
+    let (mut editor, id) = start_delegation(&project, "Delegate review, hold background");
+    let slow = held.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut started = None;
+    let mut cancelled = None;
+    let mut reply = None;
+    while let Ok(msg) = editor.messages.recv_timeout(Duration::from_secs(10)) {
+        if msg["method"] == "_albedo/background_turn" {
+            let turn = &msg["params"]["turnId"];
+            match msg["params"]["state"].as_str() {
+                Some("running") => {
+                    started = Some(turn.clone());
+                    let input = editor.process.stdin.as_mut().unwrap();
+                    writeln!(
+                        input,
+                        "{}",
+                        json!({"jsonrpc":"2.0","method":"session/prompt","id":2,
+                        "params":{"sessionId":id,"prompt":[{"type":"text","text":"Next request"}]}})
+                    )
+                    .unwrap();
+                    writeln!(
+                        input,
+                        "{}",
+                        json!({"jsonrpc":"2.0","method":"_albedo/cancel_background_turn",
+                        "params":{"sessionId":id,"turnId":turn}})
+                    )
+                    .unwrap();
+                }
+                Some("cancelled") => cancelled = Some(turn.clone()),
+                _ => {}
+            }
+        } else if msg["id"] == 2 {
+            reply = Some(msg["result"]["stopReason"].clone());
+            break;
+        }
+    }
+    drop(slow);
+    drop(editor);
+    project.stop(&id);
+    assert!(started.is_some());
+    assert_eq!(cancelled, started);
+    assert_eq!(reply, Some(json!("end_turn")));
+}
+
+#[test]
+#[ignore = "requires polytoken on PATH"]
+fn delegation_background_turn() {
+    let (project, _) = delegation_project();
+    let (editor, id) = start_delegation(&project, "Delegate review, split answer");
+    let foreground = editor
+        .updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|u| u["content"]["text"].as_str())
+        .filter(|text| matches!(*text, "fixture " | "answer"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut events = Vec::new();
+    loop {
+        let msg = editor
+            .messages
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        if msg["method"] == "_albedo/background_turn" {
+            assert!(msg.get("id").is_none());
+            events.push(msg["params"].clone());
+            if msg["params"]["state"] == "completed" {
+                break;
+            }
+        } else if !events.is_empty() && msg["params"]["sessionId"] == id {
+            assert_ne!(
+                msg["params"]["update"]["sessionUpdate"],
+                "agent_message_chunk"
+            );
+        }
+    }
+    drop(editor);
+    project.stop(&id);
+    assert_eq!(foreground, ["fixture ", "answer"]);
+    let turn = events[0]["turnId"].as_str().unwrap();
+    assert!(!turn.is_empty());
+    assert_eq!(
+        json!(events),
+        json!([
+            {"sessionId":id,"turnId":turn,"state":"running"},
+            {"sessionId":id,"turnId":turn,"state":"text","text":"fixture "},
+            {"sessionId":id,"turnId":turn,"state":"text","text":"answer"},
+            {"sessionId":id,"turnId":turn,"state":"completed"}
+        ])
+    );
+}
+
+#[test]
+#[ignore = "requires polytoken 0.10.3 on PATH"]
+fn delegation_links_and_progress() {
+    let (project, _) = delegation_project();
+    let root = project.0.path();
     let mut editor = Editor::open(&project);
     let new = editor.request("session/new", json!({"cwd":root,"mcpServers":[]}));
     let id = new["sessionId"].as_str().unwrap();

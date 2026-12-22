@@ -131,6 +131,38 @@ type Reply = agent_client_protocol::v1::Responder<acp::PromptResponse>;
 
 const QUEUE_LIMIT: usize = 8;
 
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcNotification,
+)]
+#[notification(method = "_albedo/background_turn")]
+#[serde(rename_all = "camelCase")]
+struct BackgroundTurn {
+    session_id: String,
+    turn_id: String,
+    #[serde(flatten)]
+    state: BackgroundState,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum BackgroundState {
+    Running,
+    Text { text: String },
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcNotification,
+)]
+#[notification(method = "_albedo/cancel_background_turn")]
+#[serde(rename_all = "camelCase")]
+struct CancelBackgroundTurn {
+    session_id: String,
+    turn_id: String,
+}
+
 struct Turn {
     id: PromptId,
     reply: Box<Reply>,
@@ -171,6 +203,7 @@ enum Command {
     Enqueue(Queued),
     Slash(slash::Invocation, Box<Reply>),
     Cancel,
+    CancelBackground(PromptId),
 }
 
 impl Command {
@@ -182,7 +215,7 @@ impl Command {
         match rejected.into_inner() {
             Self::Enqueue(item) => item.reject(err),
             Self::Slash(_, reply) => reply.respond_with_error(err),
-            Self::Cancel => Err(err),
+            Self::Cancel | Self::CancelBackground(_) => Err(err),
         }
     }
 }
@@ -372,6 +405,31 @@ impl Session<'_> {
         Ok(())
     }
 
+    async fn cancel(&self, target: Option<&PromptId>) -> Result<Option<PromptId>> {
+        match self.daemon.cancel(target).await {
+            Ok(cancelled) => Ok(cancelled),
+            Err(err) => {
+                self.status(
+                    "cancel",
+                    acp::NoticeSeverity::Warning,
+                    format!(
+                        "Could not confirm cancellation: {err}. Check Polytoken before retrying."
+                    ),
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn background(&self, id: &str, state: BackgroundState) -> Result<()> {
+        self.client.send_notification(BackgroundTurn {
+            session_id: self.id.to_owned(),
+            turn_id: id.to_owned(),
+            state,
+        })?;
+        Ok(())
+    }
+
     fn message(&self, text: &str) -> Result<()> {
         let update = acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(text.into()));
         self.client
@@ -493,9 +551,15 @@ impl Session<'_> {
         events: reqwest::Response,
         mut commands: mpsc::Receiver<Command>,
         replayed_children: history::Children,
+        background: &mut Option<PromptId>,
     ) -> Result<()> {
         let mut stream = events.bytes_stream().eventsource();
         let mut turn: Option<Turn> = None;
+        let stream_background = self
+            .capabilities
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.get("albedo.backgroundTurn") == Some(&Value::Bool(true)));
         let mut queue = VecDeque::<Queued>::new();
         let mut next_attempt = tokio::time::Instant::now();
         let mut activity = activity::Activity::new(&self.daemon.root);
@@ -572,6 +636,11 @@ impl Session<'_> {
                             item.reject(Error::invalid_params().data("Session queue full; request not submitted"))?;
                         }
                         Some(Command::Enqueue(item)) => queue.push_back(item),
+                        Some(Command::CancelBackground(id)) => {
+                            if background.as_ref() == Some(&id) && turn.is_none() && cancelling.is_none() {
+                                cancelling = self.cancel(Some(&id)).await?;
+                            }
+                        }
                         Some(Command::Cancel) => {
                             let local_only = local_reply.is_some() || !queue.is_empty();
                             if let Some(responder) = local_reply.take() {
@@ -582,15 +651,10 @@ impl Session<'_> {
                                 queued.cancel()?;
                             }
                             if cancelling.is_none() && (turn.is_some() || !local_only) {
-                                match self.daemon.cancel(turn.as_ref().map(|t| &t.id)).await {
-                                    Ok(Some(id)) => {
-                                        forms.abort_all();
-                                        pending.clear();
-                                        cancelling=Some(id);
-                                    }
-                                    Ok(None) => {}
-                                    Err(err) => self.status("cancel", acp::NoticeSeverity::Warning,
-                                        format!("Could not confirm cancellation: {err}. Check Polytoken before retrying."))?,
+                                cancelling = self.cancel(turn.as_ref().map(|t| &t.id)).await?;
+                                if cancelling.is_some() {
+                                    forms.abort_all();
+                                    pending.clear();
                                 }
                             }
                         }
@@ -721,6 +785,16 @@ impl Session<'_> {
             // editor's turn ends. Visibility is session-wide; only the matching
             // turn can resolve the editor's outstanding request.
             let current = turn.as_ref().is_some_and(|t| event["prompt_id"] == t.id.0);
+            let unsolicited = event["prompt_id"]
+                .as_str()
+                .filter(|id| stream_background && !child && !current && !id.is_empty());
+            if let Some(id) = unsolicited
+                && matches!(kind, "message_start" | "content_block_delta")
+                && background.as_ref().is_none_or(|active| active.0 != id)
+            {
+                self.background(id, BackgroundState::Running)?;
+                *background = Some(PromptId(id.to_owned()));
+            }
             activity.display = *self.daemon.display.borrow();
             for update in activity.updates(self.id, self.capabilities.subagents.is_some(), event) {
                 send_activity(&self.client, serde_json::from_value(update)?)?;
@@ -761,11 +835,19 @@ impl Session<'_> {
                     )?;
                 }
                 "content_block_delta" if !child && event["delta"]["type"] == "text" => {
-                    self.message(
-                        event["delta"]["text"]
-                            .as_str()
-                            .ok_or(AdapterError::InvalidTextDelta)?,
-                    )?;
+                    let text = event["delta"]["text"]
+                        .as_str()
+                        .ok_or(AdapterError::InvalidTextDelta)?;
+                    if let Some(id) = unsolicited {
+                        self.background(
+                            id,
+                            BackgroundState::Text {
+                                text: text.to_owned(),
+                            },
+                        )?;
+                    } else {
+                        self.message(text)?;
+                    }
                 }
                 "interrogative_withdrawn" => {
                     if let Some(handle) =
@@ -816,7 +898,22 @@ impl Session<'_> {
                     if cancelled {
                         cancelling = None;
                     }
-                    if !current || (kind == "session_idle" && !cancelled) {
+                    if kind == "session_idle" && !cancelled {
+                        continue;
+                    }
+                    if let Some(id) = unsolicited
+                        && background.as_ref().is_some_and(|active| active.0 == id)
+                    {
+                        let state = match event["outcome"].as_str() {
+                            _ if cancelled => BackgroundState::Cancelled,
+                            Some("completed") => BackgroundState::Completed,
+                            Some("cancelled") => BackgroundState::Cancelled,
+                            _ => BackgroundState::Failed,
+                        };
+                        self.background(id, state)?;
+                        *background = None;
+                    }
+                    if !current {
                         continue;
                     }
                     let result =
@@ -928,15 +1025,18 @@ impl Bridge {
         let session_id = id.clone();
         let capabilities = caps.clone();
         client.spawn(async move {
-            let result = Session {
+            let session = Session {
                 id: &session_id,
                 client: connection,
                 daemon: &daemon,
                 capabilities: &capabilities,
-            }
-            .run(events, rx, children)
-            .await;
+            };
+            let mut background = None;
+            let result = session.run(events, rx, children, &mut background).await;
             bridge.sessions.lock().await.remove(&session_id);
+            if let Some(id) = background {
+                let _ = session.background(&id.0, BackgroundState::Failed);
+            }
             if result.is_err() {
                 eprintln!(
                     "Polytoken session {session_id} disconnected. Check its state before retrying."
@@ -971,6 +1071,7 @@ pub async fn run_adapter() -> Result<()> {
     let resume = bridge.clone();
     let configure = bridge.clone();
     let run = bridge.clone();
+    let stop = bridge.clone();
     Agent
         .v1()
         .name("polytoken-attach-acp")
@@ -1102,6 +1203,17 @@ pub async fn run_adapter() -> Result<()> {
                 command.send(&tx)
             },
             agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |req: CancelBackgroundTurn, _| {
+                if let Some(tx) = stop.sender(&req.session_id).await {
+                    tx.send(Command::CancelBackground(PromptId(req.turn_id)))
+                        .await
+                        .map_err(|_| Error::internal_error())?;
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_notification(
             async move |req: acp::CancelNotification, _| {
