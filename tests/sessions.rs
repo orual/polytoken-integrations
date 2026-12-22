@@ -205,6 +205,24 @@ impl Editor {
     }
 }
 
+fn answer_events() -> [Value; 6] {
+    [
+        json!({"type":"message_start","message":{"id":"msg_test","role":"assistant","type":"message","model":"test","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fixture answer"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+        json!({"type":"message_stop"}),
+    ]
+}
+
+fn event_stream(response: &[Value]) -> String {
+    response
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect()
+}
+
 fn mock_model(
     root: &Path,
     calls: Vec<(&'static str, Value)>,
@@ -258,14 +276,7 @@ models:
     )
     .unwrap();
     thread::spawn(move || {
-        let events = [
-            json!({"type":"message_start","message":{"id":"msg_test","role":"assistant","type":"message","model":"test","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fixture answer"}}),
-            json!({"type":"content_block_stop","index":0}),
-            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
-            json!({"type":"message_stop"}),
-        ];
+        let events = answer_events();
         let mut responses = calls.into_iter().enumerate().map(|(index, (name, input))| {
             let mut call = events.clone();
             call[1]["content_block"] =
@@ -353,10 +364,7 @@ models:
                 response.insert(3, response[2].clone());
                 response[3]["delta"]["text"] = json!("answer");
             }
-            let body: String = response
-                .iter()
-                .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
-                .collect();
+            let body = event_stream(&response);
             let _ = request.respond(
                 tiny_http::Response::from_string(body).with_header(
                     "Content-Type: text/event-stream"
@@ -373,6 +381,93 @@ models:
 #[ignore = "requires polytoken on PATH"]
 fn interrupt_then_prompt() {
     exercise_interrupt(Scenario::Provider);
+}
+
+#[test]
+#[ignore = "requires polytoken on PATH"]
+fn resume_continues_active_turn() {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    let held = mock_model(root, vec![]);
+    let mut editor = Editor::open(&project);
+    let new = editor.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let id = new["sessionId"].as_str().unwrap();
+    let prompt = |key, text: &str| {
+        json!({"jsonrpc":"2.0","id":key,"method":"session/prompt",
+            "params":{"sessionId":id,"prompt":[{"type":"text","text":text}]}})
+    };
+    writeln!(
+        editor.process.stdin.as_mut().unwrap(),
+        "{}",
+        prompt(2, "hold for interrupt")
+    )
+    .unwrap();
+    let request = held.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(editor);
+
+    let mut editor = Editor::launch_with_meta(
+        project.command(env!("CARGO_BIN_EXE_polytoken-attach-acp")),
+        json!({"albedo.backgroundTurn":true}),
+    );
+    let params = json!({"cwd":root,"sessionId":id,"mcpServers":[]});
+    editor.request("session/resume", params.clone());
+    let mut resume = prompt(3, "continuation placeholder");
+    resume["params"]["_meta"] = json!({"albedo.continueActiveTurn":true});
+    let input = editor.process.stdin.as_mut().unwrap();
+    writeln!(input, "{resume}\n{}", prompt(4, "report selected model")).unwrap();
+    // Wait for the session loop to handle both prompts before releasing the model.
+    editor.request("session/prompt", prompt(1, "/model")["params"].clone());
+
+    let events = answer_events();
+    let start = event_stream(&events[..3]);
+    let end = event_stream(&events[3..]);
+    let mut writer = request.into_writer();
+    write!(
+        writer,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{start}",
+        start.len() + end.len()
+    )
+    .unwrap();
+    writer.flush().unwrap();
+    let mut writer = Some(writer);
+    let mut observed = Vec::new();
+    while let Ok(msg) = editor.messages.recv_timeout(Duration::from_secs(10)) {
+        let update = &msg["params"]["update"];
+        if update["sessionUpdate"] == "agent_message_chunk" {
+            observed.push(update["content"]["text"].clone());
+        } else if msg["id"].is_number() {
+            observed.push(json!([msg["id"], msg["result"]["stopReason"]]));
+        } else if msg["method"] == "_albedo/background_turn" {
+            observed.push(msg["params"].clone());
+        } else {
+            continue;
+        }
+        // Withhold message_stop until the client sees the first chunk.
+        if let Some(mut writer) = writer.take() {
+            writer.write_all(end.as_bytes()).unwrap();
+            writer.flush().unwrap();
+        }
+        if msg["id"] == 4 {
+            break;
+        }
+    }
+    drop(writer);
+    drop(editor);
+    let mut replay = Editor::open(&project);
+    replay.request("session/load", params);
+    let prompts: Vec<_> = replay
+        .updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "user_message_chunk")
+        .map(|u| u["content"]["text"].clone())
+        .collect();
+    drop(replay);
+    project.stop(id);
+    assert_eq!(
+        json!(observed),
+        json!(["fixture answer", [3, "end_turn"], "test", [4, "end_turn"]])
+    );
+    assert_eq!(prompts, ["hold for interrupt", "report selected model"]);
 }
 
 #[test]

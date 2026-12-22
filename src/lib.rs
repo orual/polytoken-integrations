@@ -147,6 +147,7 @@ struct BackgroundTurn {
 #[serde(tag = "state", rename_all = "snake_case")]
 enum BackgroundState {
     Running,
+    Attached,
     Text { text: String },
     Completed,
     Failed,
@@ -175,6 +176,7 @@ enum Queued {
         body: Value,
         reply: Box<Reply>,
         goal_changed: bool,
+        continue_active: bool,
     },
     Switch(slash::Invocation, Box<Reply>),
     Config(acp::SetSessionConfigOptionRequest, Box<ConfigReply>),
@@ -509,6 +511,7 @@ impl Session<'_> {
                 body,
                 reply,
                 goal_changed,
+                ..
             } => {
                 match self.submit(body, snapshot).await {
                     Ok(id) => return Ok(Some(Turn { id, reply })),
@@ -572,6 +575,7 @@ impl Session<'_> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh_state(&mut activity, &mut display).await?;
         let mut cancelling: Option<PromptId> = None;
+        let mut settled = None;
         let mut forms = JoinSet::new();
         // Keep processing the daemon stream while a command waits for a form.
         let mut local = FuturesUnordered::new();
@@ -635,6 +639,26 @@ impl Session<'_> {
                         Some(Command::Enqueue(item)) if queue.len() >= QUEUE_LIMIT => {
                             item.reject(Error::invalid_params().data("Session queue full; request not submitted"))?;
                         }
+                        Some(Command::Enqueue(item @ Queued::Prompt { continue_active: true, .. }))
+                            if stream_background && turn.is_none()
+                            && queue.is_empty() && cancelling.is_none() && local_reply.is_none() => {
+                            // The daemon may emit the outcome before releasing the active slot.
+                            let snapshot = self.daemon.get("/sync").await;
+                            if let Ok(snapshot) = snapshot
+                                && snapshot["turn"]["phase"].as_str().is_some_and(|phase| phase != "idle")
+                                && let Some(id) = snapshot["turn"]["prompt_id"].as_str()
+                                && !id.is_empty() && settled.as_deref() != Some(id)
+                                && let Queued::Prompt { reply, .. } = item
+                            {
+                                if background.as_ref().is_some_and(|active| active.0 == id) {
+                                    self.background(id, BackgroundState::Attached)?;
+                                    *background = None;
+                                }
+                                turn = Some(Turn { id: PromptId(id.to_owned()), reply });
+                            } else {
+                                queue.push_back(item);
+                            }
+                        }
                         Some(Command::Enqueue(item)) => queue.push_back(item),
                         Some(Command::CancelBackground(id)) => {
                             if background.as_ref() == Some(&id) && turn.is_none() && cancelling.is_none() {
@@ -679,7 +703,7 @@ impl Session<'_> {
                         }
                         slash::Outcome::Prompt {message,text} => {
                             self.message(&format!("{message}\n\n"))?;
-                            queue.push_front(Queued::Prompt{body:json!({"content":text}),reply:responder,goal_changed:true});
+                            queue.push_front(Queued::Prompt{body:json!({"content":text}),reply:responder,goal_changed:true,continue_active:false});
                         }
                         slash::Outcome::Detach(message) => {
                             self.message(&message)?;
@@ -900,6 +924,9 @@ impl Session<'_> {
                     }
                     if kind == "session_idle" && !cancelled {
                         continue;
+                    }
+                    if let Some(id) = event["prompt_id"].as_str() {
+                        settled = Some(id.to_owned());
                     }
                     if let Some(id) = unsolicited
                         && background.as_ref().is_some_and(|active| active.0 == id)
@@ -1188,11 +1215,17 @@ pub async fn run_adapter() -> Result<()> {
                         Command::Slash(command, Box::new(responder))
                     }
                 } else {
+                    let continue_active =
+                        matches!(req.prompt.as_slice(), [acp::ContentBlock::Text(_)])
+                            && req.meta.as_ref().is_some_and(|meta| {
+                                meta.get("albedo.continueActiveTurn") == Some(&Value::Bool(true))
+                            });
                     match prompt_body(req.prompt) {
                         Ok(body) => Command::Enqueue(Queued::Prompt {
                             body,
                             reply: Box::new(responder),
                             goal_changed: false,
+                            continue_active,
                         }),
                         Err(err) => {
                             return responder
