@@ -286,6 +286,41 @@ test("retained ACP sessions keep MCP discovery between turns and reset on rewind
   assert.ok(prompts[2].prompt.some(part => part.text === "replacement turn"));
 });
 
+test("large agy replay keeps the latest request and reuses the session on the next turn", { timeout: 10000 }, async t => {
+  const { cwd, request } = await setup(t);
+  const message = (role, content) => ({ type: "message", role, content });
+  const input = [
+    message("user", "old discussion"),
+    message("assistant", "old output " + "é".repeat(270_000)),
+    message("assistant", "recent decision"),
+    message("user", "selection"),
+  ];
+  const options = { tools: [], model: "agy/advanced", effort: "low" };
+  const first = await eventsFor(await request("", { ...options, input }));
+  const [answer] = first.at(-1).response.output;
+  assert.match(answer.content[0].text, /^advanced\/low/);
+  await eventsFor(await request("", {
+    ...options, input: [...input, answer, message("user", "follow-up")],
+  }));
+  const events = (await readFile(join(cwd, "acp-events.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  const prompts = events.filter(event => event.method === "session/prompt");
+  assert.equal(events.filter(event => event.method === "session/new").length, 1);
+  const replay = prompts[0].prompt.map(part => part.text).join("\n");
+  assert.ok(Buffer.byteLength(replay) < 192_000);
+  assert.match(replay, /recent decision/);
+  assert.doesNotMatch(replay, /old discussion|old output/);
+  assert.match(replay, /selection$/);
+  assert.deepEqual(prompts[1].prompt, [{ type: "text", text: "follow-up" }]);
+});
+
+test("agy reports an error instead of clipping an oversized current request", { timeout: 10000 }, async t => {
+  const { cwd, request } = await setup(t);
+  const events = await eventsFor(await request("é".repeat(100_000), { tools: [] }), "response.failed");
+  assert.match(events.at(-1).response.error.message, /current agy input/);
+  const acp = (await readFile(join(cwd, "acp-events.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  assert.ok(!acp.some(event => event.method === "session/prompt"));
+});
+
 async function eventsFor(response, terminal = "response.completed") {
   assert.equal(response.status, 200);
   const events = (await response.text()).split("\n").filter(line => line.startsWith("data: {"))

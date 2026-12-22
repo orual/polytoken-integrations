@@ -67,23 +67,59 @@ export async function readTurn(req: IncomingMessage, waiting: (id: string) => bo
     }
   }
   return { kind: "task" as const, scratch, tools, model, effort: reasoning?.effort, history, instructions,
-    prompt: (offset: number) => render(input.slice(offset), offset ? undefined : instructions) };
+    prompt: (offset: number, boundReplay: boolean) =>
+      render(input.slice(offset), offset ? undefined : instructions, boundReplay && !scratch) };
 }
 
-function render(input: z.infer<typeof inputItem>[], instructions?: string) {
-  const prompt: Part[] = [];
-  if (instructions) prompt.push({ type: "text", text: instructions });
-  for (const item of input) {
+function render(input: z.infer<typeof inputItem>[], instructions: string | undefined, boundReplay: boolean) {
+  const lead: Part[] = instructions ? [{ type: "text", text: instructions }] : [];
+  let latestUser = -1;
+  const items = input.map((item, index): Part[] => {
     if (item.type === "message") {
-      if (input.length > 1) prompt.push({ type: "text", text: `${item.role}:\n` });
-      prompt.push(...parts(item.content));
-    } else if (item.type === "function_call") {
-      prompt.push({ type: "text", text: `${item.name}(${item.arguments})` });
-    } else if (item.type === "function_call_output") {
-      prompt.push({ type: "text", text: `Tool result ${item.call_id}:\n` }, ...parts(item.output));
+      if (item.role === "user") latestUser = index;
+      const blocks = parts(item.content);
+      if (input.length > 1) blocks.unshift({ type: "text", text: `${item.role}:\n` });
+      return blocks;
     }
+    if (item.type === "function_call") return [{ type: "text", text: `${item.name}(${item.arguments})` }];
+    if (item.type === "function_call_output") return [
+      { type: "text", text: `Tool result ${item.call_id}:\n` }, ...parts(item.output),
+    ];
+    return [];
+  });
+  if (!boundReplay || !items.length) return lead.concat(items.flat());
+  return keepRecent(lead, items, latestUser);
+}
+
+// agy clips the tail of a large ACP prompt. Leave room below its observed
+// 192,001-byte cut for the envelope it adds; count text, not inline image data.
+const agyReplayBytes = 160 * 1024;
+const omitted: Part = { type: "text", text: "[Some earlier conversation history was omitted to fit this prompt.]\n" };
+
+function textBytes(parts: Part[]) {
+  return parts.reduce((bytes, part) => bytes + (part.type === "text" ? Buffer.byteLength(part.text) + 2 : 0), 0);
+}
+
+function keepRecent(lead: Part[], items: Part[][], latestUser: number): Part[] {
+  const sizes = items.map(textBytes);
+  const available = agyReplayBytes - textBytes(lead);
+  if (sizes.reduce((sum, bytes) => sum + bytes, 0) <= available) return lead.concat(items.flat());
+
+  // The last item may be a new tool result on a recovered turn. Keep it
+  // alongside the latest user message even if there is a gap between them.
+  const last = items.length - 1;
+  const keep = new Set([last]);
+  if (latestUser >= 0) keep.add(latestUser);
+  let remaining = available - textBytes([omitted]);
+  for (const index of keep) remaining -= sizes[index];
+  if (remaining < 0) throw new Error("The current agy input and instructions exceed the ACP replay budget");
+  for (let index = last - 1; index >= 0; index--) {
+    if (keep.has(index)) continue;
+    if (sizes[index] > remaining) break;
+    keep.add(index);
+    remaining -= sizes[index];
   }
-  return prompt;
+  return lead.concat(omitted, items.filter((_, index) => keep.has(index)).flat());
 }
 
 function tokenUsage(usage: Usage) {

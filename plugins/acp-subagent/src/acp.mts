@@ -230,7 +230,7 @@ export async function startBridge(options: BridgeOptions) {
         keeper.effort = turn.effort;
       }
       keeper.controller.signal.throwIfAborted();
-      const request: PromptRequest = { sessionId: acp.sessionId, prompt: turn.prompt(keeper.history.length) };
+      const request: PromptRequest = { sessionId: acp.sessionId, prompt: turn.prompt(keeper.history.length, target.kind === "agy") };
       const result: PromptResponse = await agent.request("session/prompt", request);
       relay.controller.signal.removeEventListener("abort", stop);
       const error = result.stopReason === "end_turn" ? undefined : new Error(`ACP stopped: ${result.stopReason}`);
