@@ -68,6 +68,7 @@ struct Editor {
     messages: mpsc::Receiver<Value>,
     updates: Vec<Value>,
     titles: std::collections::HashMap<String, String>,
+    hello: Value,
 }
 
 impl Drop for Editor {
@@ -110,8 +111,9 @@ impl Editor {
             messages,
             updates: vec![],
             titles: Default::default(),
+            hello: Value::Null,
         };
-        editor.request(
+        editor.hello = editor.request(
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{
                 "_meta":meta,
@@ -364,6 +366,13 @@ models:
                 response.insert(3, response[2].clone());
                 response[3]["delta"]["text"] = json!("answer");
             }
+            if response[1]["content_block"]["type"] == "text"
+                && messages.contains("steering fixture input")
+                && messages.contains("steering fixture tool output")
+            {
+                assert_eq!(messages.matches("steering fixture input").count(), 1);
+                response[2]["delta"]["text"] = json!("answer after steering");
+            }
             let body = event_stream(&response);
             let _ = request.respond(
                 tiny_http::Response::from_string(body).with_header(
@@ -468,6 +477,123 @@ fn resume_continues_active_turn() {
         json!(["fixture answer", [3, "end_turn"], "test", [4, "end_turn"]])
     );
     assert_eq!(prompts, ["hold for interrupt", "report selected model"]);
+}
+
+#[test]
+#[ignore = "requires polytoken on PATH"]
+fn steering_reaches_the_next_model_request() {
+    exercise_steering(false);
+}
+
+#[test]
+#[ignore = "requires polytoken and Polytoken test Petal on PATH"]
+fn steering_reaches_the_next_model_request_through_petal() {
+    exercise_steering(true);
+}
+
+fn exercise_steering(through_petal: bool) {
+    let project = Project(tempfile::tempdir().unwrap());
+    let root = project.0.path();
+    fs::write(root.join("probe.txt"), "steering fixture tool output").unwrap();
+    let held = mock_model(root, vec![]);
+    let mut editor = if through_petal {
+        let config = root.join("petal.toml");
+        let other = root.join("other.py");
+        fs::write(&other, r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    result = {'protocolVersion':1,'agentCapabilities':{}} if request['method'] == 'initialize' else {'sessionId':'fixture'}
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#).unwrap();
+        let config_text = include_str!("../petal.example.toml").replace(
+            "polytoken-attach-acp",
+            env!("CARGO_BIN_EXE_polytoken-attach-acp"),
+        );
+        fs::write(&config, format!("{config_text}\n[[accounts]]\nname='fixture'\n[[accounts.models]]\nid='fixture/default'\ncommand=['python3',{other:?}]\n")).unwrap();
+        let mut command = project.command(env!("CARGO_BIN_EXE_petal-acp"));
+        command.arg("--config").arg(config);
+        Editor::launch_with_meta(command, json!({"albedo.backgroundTurn":true}))
+    } else {
+        Editor::launch_with_meta(
+            project.command(env!("CARGO_BIN_EXE_polytoken-attach-acp")),
+            json!({"albedo.backgroundTurn":true}),
+        )
+    };
+    let new = editor.request("session/new", json!({"cwd":root,"mcpServers":[]}));
+    let id = new["sessionId"].as_str().unwrap();
+    if through_petal {
+        assert!(id.starts_with("petal-"));
+        editor.request(
+            "session/set_config_option",
+            json!({"sessionId":id,"configId":"model","value":"polytoken/default"}),
+        );
+    }
+    let support = editor.request("_albedo/steering_supported", json!({"sessionId":id}));
+    let params = |text: &str| json!({"sessionId":id,"prompt":[{"type":"text","text":text}]});
+    writeln!(editor.process.stdin.as_mut().unwrap(), "{}", json!({
+        "jsonrpc":"2.0", "id":2, "method":"session/prompt", "params":params("hold for interrupt")
+    })).unwrap();
+    let request = held.recv_timeout(Duration::from_secs(10)).unwrap();
+    let admitted = editor.request("_session/steering", params("steering fixture input"));
+    let mut events = answer_events();
+    events[1]["content_block"] =
+        json!({"type":"tool_use","id":"toolu_steering","name":"file_read","input":{}});
+    events[2]["delta"] =
+        json!({"type":"input_json_delta","partial_json":r#"{"path":"probe.txt"}"#});
+    events[4]["delta"]["stop_reason"] = json!("tool_use");
+    request
+        .respond(
+            tiny_http::Response::from_string(event_stream(&events)).with_header(
+                "Content-Type: text/event-stream"
+                    .parse::<tiny_http::Header>()
+                    .unwrap(),
+            ),
+        )
+        .unwrap();
+    let mut text = String::new();
+    let mut background = false;
+    let terminal = loop {
+        let frame = editor
+            .messages
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        if frame["id"] == 2 {
+            break frame;
+        }
+        let update = &frame["params"]["update"];
+        if update["sessionUpdate"] == "agent_message_chunk" {
+            text.push_str(update["content"]["text"].as_str().unwrap());
+        }
+        background |= frame["method"] == "_albedo/background_turn";
+    };
+    let idle = editor.request("_session/steering", params("do not submit"));
+    let supports_steering = editor.hello["_meta"]["steering"]["supported"].clone();
+    drop(editor);
+    let rows = project
+        .command("polytoken")
+        .args(["sessions", "--format", "json"])
+        .output()
+        .unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&rows.stdout).unwrap();
+    assert_eq!(rows.len(), 1);
+    project.stop(rows[0]["session_id"].as_str().unwrap());
+    assert_eq!(
+        supports_steering,
+        if through_petal {
+            Value::Null
+        } else {
+            json!(true)
+        }
+    );
+    assert_eq!(support["supported"], true);
+    assert_eq!(admitted["outcome"], "injected");
+    assert_eq!(idle["outcome"], "promptRequired");
+    assert_eq!(terminal["result"]["stopReason"], "end_turn");
+    assert_eq!(text, "answer after steering");
+    assert!(!background);
 }
 
 #[test]

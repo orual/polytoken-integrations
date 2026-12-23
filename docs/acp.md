@@ -55,7 +55,9 @@ Questions, confirmations, goal proposals, and plan handoffs use ACP forms. Destr
 
 ## Prompt queuing and stopping
 
-Sending a message while a turn is running queues it behind the current turn (up to eight waiting requests per session in memory; they do not survive disconnects). Model, facet, reasoning, and model-option changes share the same queue, so sending a message, switching models, and sending another message runs each prompt on its intended model.
+Sending another `session/prompt` while a turn is running queues it behind the current turn (up to eight waiting requests per session in memory; they do not survive disconnects). Model, facet, reasoning, and model-option changes share the same queue, so sending a message, switching models, and sending another message runs each prompt on its intended model.
+
+Clients that see `_meta.steering.supported` on initialization or session open can instead send `_session/steering` with the same `sessionId` and `prompt` blocks. `injected` means Polytoken accepted the input for its next safe boundary, usually after the next tool result. The original ACP prompt stays open through the follow-up. `promptRequired` means no input was submitted; the client can send a normal prompt. After an unconfirmed delivery, check the session before resending. A client using Petal’s model picker can query the selected route with `_albedo/steering_supported` and `sessionId`.
 
 Pressing **Stop** interrupts the active turn and clears queued prompts and pending model switches. For a waiting tool such as `job_block`, Stop interrupts the wait without killing the underlying background job. Avoid prompting or changing model options from two clients at once.
 

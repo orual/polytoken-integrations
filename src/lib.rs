@@ -164,6 +164,40 @@ struct CancelBackgroundTurn {
     turn_id: String,
 }
 
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcRequest,
+)]
+#[request(method = "_session/steering", response = SteeringOutcome)]
+#[serde(rename_all = "camelCase")]
+struct SteeringRequest {
+    session_id: String,
+    prompt: Vec<acp::ContentBlock>,
+}
+
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcResponse,
+)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+enum SteeringOutcome {
+    Injected,
+    PromptRequired,
+}
+
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcRequest,
+)]
+#[request(method = "_albedo/steering_supported", response = Value)]
+#[serde(rename_all = "camelCase")]
+struct SteeringSupportedRequest {
+    session_id: String,
+}
+
+fn steering_capability() -> acp::Meta {
+    serde_json::Map::from_iter([("steering".into(), json!({"supported": true}))])
+}
+
+type SteeringReply = agent_client_protocol::v1::Responder<SteeringOutcome>;
+
 struct Turn {
     id: PromptId,
     reply: Box<Reply>,
@@ -204,6 +238,7 @@ impl Queued {
 enum Command {
     Enqueue(Queued),
     Slash(slash::Invocation, Box<Reply>),
+    Steer(Value, Box<SteeringReply>),
     Cancel,
     CancelBackground(PromptId),
 }
@@ -217,6 +252,7 @@ impl Command {
         match rejected.into_inner() {
             Self::Enqueue(item) => item.reject(err),
             Self::Slash(_, reply) => reply.respond_with_error(err),
+            Self::Steer(_, reply) => reply.respond_with_error(err),
             Self::Cancel | Self::CancelBackground(_) => Err(err),
         }
     }
@@ -472,6 +508,34 @@ impl Session<'_> {
         ))
     }
 
+    async fn steer(&self, turn: &mut Turn, body: Value) -> Result<SteeringOutcome> {
+        let snapshot = self.daemon.get("/sync").await?;
+        let active = &snapshot["turn"];
+        if active.is_null() || active["phase"] == "idle" {
+            return Ok(SteeringOutcome::PromptRequired);
+        }
+        if active["prompt_id"] != turn.id.0 || active["cancel_requested"] == true {
+            return Err(Error::invalid_params()
+                .data("The active Polytoken prompt changed")
+                .into());
+        }
+        let accepted = self.daemon.prompt(body, snapshot).await?;
+        if accepted["session_id"] != self.id {
+            return Err(AdapterError::SessionMismatch);
+        }
+        // If the native turn finished between /sync and admission, its new
+        // prompt already owns this input. Follow it without posting it again.
+        if accepted["queued_item"].is_null() {
+            turn.id = PromptId(
+                accepted["prompt_id"]
+                    .as_str()
+                    .ok_or(AdapterError::MissingPromptId)?
+                    .to_owned(),
+            );
+        }
+        Ok(SteeringOutcome::Injected)
+    }
+
     async fn submit(&self, body: Value, snapshot: Value) -> Result<PromptId> {
         let accepted = self.daemon.prompt(body, snapshot).await?;
         if accepted["session_id"] != self.id {
@@ -660,6 +724,14 @@ impl Session<'_> {
                             }
                         }
                         Some(Command::Enqueue(item)) => queue.push_back(item),
+                        Some(Command::Steer(body, reply)) => {
+                            let outcome = match turn.as_mut() {
+                                Some(turn) if cancelling.is_none() => self.steer(turn, body).await,
+                                Some(_) => Err(Error::request_cancelled().into()),
+                                None => Ok(SteeringOutcome::PromptRequired),
+                            };
+                            reply.respond_with_result(outcome.map_err(error))?;
+                        }
                         Some(Command::CancelBackground(id)) => {
                             if background.as_ref() == Some(&id) && turn.is_none() && cancelling.is_none() {
                                 cancelling = self.cancel(Some(&id)).await?;
@@ -943,6 +1015,17 @@ impl Session<'_> {
                     if !current {
                         continue;
                     }
+                    if !cancelled
+                        && kind == "turn_outcome_v1"
+                        && event["outcome"] == "completed"
+                        && let Some(next) =
+                            event["superseded_by"].as_str().filter(|id| !id.is_empty())
+                        && let Some(turn) = turn.as_mut()
+                        && turn.id.0 != next
+                    {
+                        turn.id = PromptId(next.to_owned());
+                        continue;
+                    }
                     let result =
                         match event["outcome"].as_str() {
                             _ if cancelled => Ok(acp::StopReason::Cancelled),
@@ -1099,6 +1182,8 @@ pub async fn run_adapter() -> Result<()> {
     let configure = bridge.clone();
     let run = bridge.clone();
     let stop = bridge.clone();
+    let steer = bridge.clone();
+    let steering_supported = bridge.clone();
     Agent
         .v1()
         .name("polytoken-attach-acp")
@@ -1106,17 +1191,19 @@ pub async fn run_adapter() -> Result<()> {
             async move |req: acp::InitializeRequest, responder, _| {
                 let _ = init.capabilities.set(req.client_capabilities);
                 responder.respond(
-                    acp::InitializeResponse::new(ProtocolVersion::V1).agent_capabilities(
-                        acp::AgentCapabilities::new()
-                            .load_session(true)
-                            .mcp_capabilities(acp::McpCapabilities::new().http(true))
-                            .session_capabilities(
-                                acp::SessionCapabilities::new()
-                                    .list(acp::SessionListCapabilities::new())
-                                    .resume(acp::SessionResumeCapabilities::new()),
-                            )
-                            .prompt_capabilities(acp::PromptCapabilities::new().image(true)),
-                    ),
+                    acp::InitializeResponse::new(ProtocolVersion::V1)
+                        .meta(steering_capability())
+                        .agent_capabilities(
+                            acp::AgentCapabilities::new()
+                                .load_session(true)
+                                .mcp_capabilities(acp::McpCapabilities::new().http(true))
+                                .session_capabilities(
+                                    acp::SessionCapabilities::new()
+                                        .list(acp::SessionListCapabilities::new())
+                                        .resume(acp::SessionResumeCapabilities::new()),
+                                )
+                                .prompt_capabilities(acp::PromptCapabilities::new().image(true)),
+                        ),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -1127,7 +1214,9 @@ pub async fn run_adapter() -> Result<()> {
                     new.open(&req.cwd, Open::New, req.mcp_servers, client)
                         .await
                         .map(|(id, options)| {
-                            acp::NewSessionResponse::new(id).config_options(options)
+                            acp::NewSessionResponse::new(id)
+                                .config_options(options)
+                                .meta(steering_capability())
                         })
                         .map_err(error),
                 )
@@ -1150,7 +1239,11 @@ pub async fn run_adapter() -> Result<()> {
                         client,
                     )
                     .await
-                    .map(|(_, options)| acp::LoadSessionResponse::new().config_options(options))
+                    .map(|(_, options)| {
+                        acp::LoadSessionResponse::new()
+                            .config_options(options)
+                            .meta(steering_capability())
+                    })
                     .map_err(error),
                 )
             },
@@ -1168,7 +1261,9 @@ pub async fn run_adapter() -> Result<()> {
                         )
                         .await
                         .map(|(_, options)| {
-                            acp::ResumeSessionResponse::new().config_options(options)
+                            acp::ResumeSessionResponse::new()
+                                .config_options(options)
+                                .meta(steering_capability())
                         })
                         .map_err(error),
                 )
@@ -1234,6 +1329,29 @@ pub async fn run_adapter() -> Result<()> {
                     }
                 };
                 command.send(&tx)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: SteeringSupportedRequest, responder, _| {
+                if steering_supported.sender(&req.session_id).await.is_none() {
+                    return responder.respond_with_error(Error::invalid_params());
+                }
+                responder.respond(json!({"supported": true}))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: SteeringRequest, responder, _| {
+                let Some(tx) = steer.sender(&req.session_id).await else {
+                    return responder.respond_with_error(Error::invalid_params());
+                };
+                match prompt_body(req.prompt) {
+                    Ok(body) => Command::Steer(body, Box::new(responder)).send(&tx),
+                    Err(err) => {
+                        responder.respond_with_error(Error::invalid_params().data(err.to_string()))
+                    }
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
